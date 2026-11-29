@@ -40,6 +40,11 @@ int bfpilot_smb_validate_path(const char *path) {
   return strncmp(path, share, strlen(share)) ? -EINVAL : 0;
 }
 
+int bfpilot_io_virtual_path(const char *path) { return bfpilot_smb_path(path); }
+int bfpilot_io_validate_virtual_path(const char *path) {
+  return bfpilot_smb_validate_path(path);
+}
+
 struct bfpilot_io { int active; };
 
 int bfpilot_io_endpoint(const char *path, bfpilot_io_t **out) {

@@ -10,6 +10,8 @@ typedef struct bfpilot_io_dir bfpilot_io_dir_t;
 /* One worker owns each endpoint and its handles. All failures are -errno. */
 int bfpilot_io_endpoint(const char *path, bfpilot_io_t **out);
 int bfpilot_io_virtual_path(const char *path);
+int bfpilot_io_validate_virtual_path(const char *path);
+int bfpilot_io_network_path(const char *path);
 #ifdef BFPILOT_ENABLE_NET_READ
 #include "net_io.h"
 int bfpilot_io_network_endpoint(const char *root, const bfpilot_net_config_t *,

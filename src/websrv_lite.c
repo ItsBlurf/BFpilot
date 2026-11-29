@@ -803,6 +803,10 @@ dispatch_request(const http_request_t *req, const char *initial_body,
     if(!strcmp(req->path, "/api/fs/copy") ||
        !strcmp(req->path, "/api/fs/smb/save") ||
        !strcmp(req->path, "/api/fs/smb/remove") ||
+#ifdef BFPILOT_ENABLE_NET_READ
+       !strcmp(req->path, "/api/fs/net/save") ||
+       !strcmp(req->path, "/api/fs/net/remove") ||
+#endif
        !strcmp(req->path, "/api/fs/move") ||
        !strcmp(req->path, "/api/fs/delete") ||
        !strcmp(req->path, "/api/fs/chmod") ||

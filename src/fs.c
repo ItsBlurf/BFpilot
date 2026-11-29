@@ -22,7 +22,7 @@
 #include "fs.h"
 #include "mime.h"
 #include "path_ops.h"
-#include "smb.h"
+#include "remote_io.h"
 #include "transfer.h"
 #include "websrv.h"
 
@@ -451,7 +451,7 @@ fs_request(const http_request_t *req, const char *url) {
     return websrv_send_error_json(req->fd, 400, "unsafe path");
   }
 
-  if(bfpilot_smb_path(path)) return transfer_remote_file_request(req, path);
+  if(bfpilot_io_virtual_path(path)) return transfer_remote_file_request(req, path);
 
   if(stat(path, &st) != 0) {
     return websrv_send_error_json(req->fd, 404, strerror(errno));

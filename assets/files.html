@@ -39,6 +39,9 @@
       color:var(--ink); background:var(--paper); border:1px solid #3b4d60;
       border-radius:4px; font:inherit;
     }
+    #smb-form [hidden] { display:none !important; }
+    #smb-options { display:grid;gap:12px; }
+    #smb-message { margin:0;overflow-wrap:anywhere; }
     #archive-overlay [hidden], #job-results[hidden] { display:none !important; }
     #results-overlay[hidden] { display:none !important; }
     #results-cards article { border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere; }
@@ -1301,19 +1304,24 @@
     <form id="smb-form" style="max-width:520px;margin:20px auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:20px;display:grid;gap:12px;">
       <h2 id="smb-title">SMB Connections</h2>
       <label>Saved connection <select id="smb-record"><option value="">New connection</option></select></label>
+      <label id="network-protocol-wrap" hidden>Connection type <select id="network-protocol"></select></label>
       <label>Name <input id="smb-label" required maxlength="127" autocomplete="off"></label>
       <label>Server <input id="smb-server" required maxlength="255" placeholder="hostname or IP, optional :port" autocomplete="off" spellcheck="false"></label>
-      <label>Username <input id="smb-user" maxlength="127" autocomplete="off" spellcheck="false"></label>
-      <label>Domain <input id="smb-domain" maxlength="127" autocomplete="off" spellcheck="false"></label>
+      <label id="network-base-wrap" hidden>Starting folder <input id="network-base" maxlength="1023" placeholder="/" autocomplete="off" spellcheck="false"></label>
+      <label>Username <input id="smb-user" maxlength="255" autocomplete="off" spellcheck="false"></label>
       <label>Password <input id="smb-password" type="password" maxlength="255" autocomplete="new-password"></label>
       <label><input id="smb-keep-password" type="checkbox"> Keep saved password when editing</label>
-      <label>Protocol <select id="smb-dialect"><option value="0">SMB2 / SMB3 automatic</option><option value="2">SMB2</option><option value="3">SMB3</option></select></label>
-      <label><input id="smb-encrypt" type="checkbox"> Require SMB3 encryption</label>
-      <label><input id="smb-unsigned" type="checkbox"> Allow unsigned guest / older NAS connections</label>
-      <p class="muted">Saved credentials stay on the PS5. Connections require signing or SMB3 encryption. Choose a saved connection to browse its shared folders.</p>
+      <div id="smb-options">
+        <label>Domain <input id="smb-domain" maxlength="127" autocomplete="off" spellcheck="false"></label>
+        <label>SMB dialect <select id="smb-dialect"><option value="0">SMB2 / SMB3 automatic</option><option value="2">SMB2</option><option value="3">SMB3</option></select></label>
+        <label><input id="smb-encrypt" type="checkbox"> Require SMB3 encryption</label>
+        <label><input id="smb-unsigned" type="checkbox"> Allow unsigned guest / older NAS connections</label>
+      </div>
+      <p id="network-connection-note" class="muted"></p>
       <p id="smb-message" role="status" aria-live="polite"></p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="submit" id="smb-save" class="primary">Save and Browse</button>
+        <button type="button" id="network-test">Test Saved Connection</button>
         <button type="button" id="smb-remove" class="danger">Remove</button>
         <button type="button" id="smb-close">Cancel</button>
       </div>
@@ -1566,6 +1574,7 @@
       entries: [],
       folderEntries: [],
       folderFilter: '',
+      readOnly: false,
       unavailableShortcut: '',
       places: [
         { label: formatText('Root'), path: '/', kind: 'root' },
@@ -1580,7 +1589,9 @@
       uploadAbort: false,
       uploadXhr: null,
       downloadQueue: null,
-      smbRecords: [],
+      networkProtocols: ['smb'],
+      networkRecords: [],
+      networkBusy: false,
       networkSpace: null,
       networkSpaceRequest: 0,
       networkSpacePending: false,
@@ -2126,6 +2137,11 @@
     async function refreshPlaces(quiet) {
       try {
         const data = await api('/api/fs/places');
+        state.networkProtocols = ['smb', 'ftp', 'webdav'].filter(
+          protocol => (data.networkProtocols || ['smb']).includes(protocol));
+        const title = state.networkProtocols.length > 1 ? 'Network Connections' : 'SMB Connections';
+        el('network-connections').textContent = title;
+        el('smb-title').textContent = title;
         state.places = (data.places || []).map((place) => {
           place.path = cleanPath(place.path || '/');
           return place;
@@ -2143,58 +2159,166 @@
       renderPlaces();
     }
 
-    function selectSmbRecord() {
-      const record = state.smbRecords.find(item => item.id === el('smb-record').value);
+    const networkProtocolLabels = { smb: 'SMB', ftp: 'FTP', webdav: 'WebDAV' };
+
+    function selectedNetworkRecord() {
+      return state.networkRecords.find(item => item.path === el('smb-record').value);
+    }
+
+    function showNetworkProtocol() {
+      const smb = el('network-protocol').value === 'smb';
+      el('smb-options').hidden = !smb;
+      el('network-base-wrap').hidden = smb;
+      el('smb-user').maxLength = smb ? 127 : 255;
+      el('network-connection-note').textContent = smb
+        ? 'SMB uses signing or encryption unless unsigned access is enabled.'
+        : 'FTP and HTTP WebDAV use an unencrypted connection. Saved folders are read-only.';
+    }
+
+    function updateNetworkActions() {
+      const record = selectedNetworkRecord();
+      el('smb-record').disabled = state.networkBusy;
+      el('network-protocol').disabled = state.networkBusy || Boolean(record);
+      el('smb-save').disabled = state.networkBusy;
+      el('smb-close').disabled = state.networkBusy;
+      el('network-test').disabled = state.networkBusy || !record;
+      el('smb-remove').disabled = state.networkBusy || !record;
+    }
+
+    function selectNetworkRecord() {
+      const record = selectedNetworkRecord();
+      el('network-protocol').value = record ? record.protocol : 'smb';
+      el('network-base').value = record && record.base ? displayFsText(record.base) : '/';
       for (const field of ['label', 'server', 'user', 'domain'])
         el('smb-' + field).value = record ? displayFsText(record[field] || '') : '';
       el('smb-password').value = '';
-      el('smb-keep-password').checked = Boolean(record);
-      el('smb-keep-password').disabled = !record;
+      const hasPassword = Boolean(record && (record.protocol === 'smb' || record.hasPassword));
+      el('smb-keep-password').checked = hasPassword;
+      el('smb-keep-password').disabled = !hasPassword;
       el('smb-dialect').value = String(record ? record.dialect : 0);
       el('smb-encrypt').checked = Boolean(record && record.encrypt);
       el('smb-unsigned').checked = Boolean(record && record.allowUnsigned);
-      el('smb-remove').disabled = !record;
+      el('smb-message').textContent = '';
+      showNetworkProtocol();
+      updateNetworkActions();
     }
 
-    async function openSmbConnections() {
+    async function openNetworkConnections() {
+      const button = el('network-connections');
+      if (button.disabled) return;
+      button.disabled = true;
       try {
-        const data = await api('/api/fs/smb/connections');
-        state.smbRecords = data.connections || [];
+        const loadNet = state.networkProtocols.length > 1;
+        const [smb, net] = await Promise.all([
+          api('/api/fs/smb/connections'),
+          loadNet ? api('/api/fs/net/connections') : { connections: [] }
+        ]);
+        state.networkRecords = (smb.connections || [])
+          .map(record => ({ ...record, protocol: 'smb', path: '/smb/' + record.id }))
+          .concat(net.connections || []);
+        const protocols = el('network-protocol');
+        protocols.textContent = '';
+        for (const protocol of state.networkProtocols)
+          protocols.add(new Option(networkProtocolLabels[protocol], protocol));
+        el('network-protocol-wrap').hidden = !loadNet;
         const select = el('smb-record');
         select.textContent = '';
         select.add(new Option(formatText('New connection'), ''));
-        for (const record of state.smbRecords) select.add(new Option(displayFsText(record.label), record.id));
-        const activeId = state.path.startsWith('/smb/') ? state.path.split('/')[2] : '';
-        if (state.smbRecords.some(record => record.id === activeId)) select.value = activeId;
-        selectSmbRecord();
-        el('smb-message').textContent = '';
+        for (const record of state.networkRecords) {
+          const suffix = loadNet ? ' (' + networkProtocolLabels[record.protocol] + ')' : '';
+          select.add(new Option(displayFsText(record.label) + suffix, record.path));
+        }
+        const active = state.path.split('/').slice(0, 3).join('/');
+        if (state.networkRecords.some(record => record.path === active)) select.value = active;
+        selectNetworkRecord();
         el('smb-overlay').hidden = false;
-        el('smb-label').focus();
-      } catch (err) { toast('SMB connections: ' + err.message, 'err'); }
+        select.focus();
+      } catch (err) { toast('Connections: ' + err.message, 'err'); }
+      finally { button.disabled = false; }
     }
 
-    function closeSmbConnections() {
+    function closeNetworkConnections() {
       el('smb-password').value = '';
       el('smb-overlay').hidden = true;
       el('network-connections').focus();
     }
 
-    async function saveSmbConnection(event) {
+    async function saveNetworkConnection(event) {
       event.preventDefault();
-      const fields = { id: el('smb-record').value };
-      for (const field of ['label', 'server', 'user', 'domain', 'password']) fields[field] = el('smb-' + field).value;
-      fields.dialect = el('smb-dialect').value;
-      fields.encrypt = el('smb-encrypt').checked ? '1' : '0';
-      fields.allowUnsigned = el('smb-unsigned').checked ? '1' : '0';
-      fields.replacePassword = el('smb-keep-password').checked ? '0' : '1';
-      el('smb-save').disabled = true;
+      if (state.networkBusy) return;
+      const record = selectedNetworkRecord();
+      const protocol = el('network-protocol').value;
+      const smb = protocol === 'smb';
+      const fields = { id: record ? record.id : '' };
+      for (const field of ['label', 'server', 'user', 'password']) fields[field] = el('smb-' + field).value;
+      const keepPassword = el('smb-keep-password').checked;
+      if (!smb && keepPassword && record && (fields.user !== record.user || fields.server !== record.server)) {
+        el('smb-message').textContent = 'Clear “Keep saved password” and enter the password for the new server or username.';
+        el('smb-keep-password').focus();
+        return;
+      }
+      if (smb) {
+        fields.domain = el('smb-domain').value;
+        fields.dialect = el('smb-dialect').value;
+        fields.encrypt = el('smb-encrypt').checked ? '1' : '0';
+        fields.allowUnsigned = el('smb-unsigned').checked ? '1' : '0';
+        fields.replacePassword = keepPassword ? '0' : '1';
+      } else {
+        fields.protocol = protocol;
+        fields.base = el('network-base').value || '/';
+        fields.keepPassword = keepPassword ? '1' : '0';
+      }
+      state.networkBusy = true;
+      updateNetworkActions();
+      el('smb-message').textContent = 'Saving connection…';
       try {
-        const saved = await postForm('/api/fs/smb/save', fields);
-        closeSmbConnections();
+        const saved = await postForm('/api/fs/' + (smb ? 'smb' : 'net') + '/save', fields);
+        closeNetworkConnections();
         await refreshPlaces(false);
-        await openPath('/smb/' + saved.id);
+        await openPath(smb ? '/smb/' + saved.id : saved.path);
       } catch (err) { el('smb-message').textContent = err.message; }
-      finally { fields.password = ''; el('smb-save').disabled = false; }
+      finally {
+        fields.password = '';
+        state.networkBusy = false;
+        updateNetworkActions();
+      }
+    }
+
+    async function testNetworkConnection() {
+      const record = selectedNetworkRecord();
+      if (!record || state.networkBusy) return;
+      state.networkBusy = true;
+      updateNetworkActions();
+      const message = el('smb-message');
+      message.textContent = 'Testing saved connection…';
+      try {
+        await api('/api/fs/list?path=' + encodeURIComponent(record.path));
+        message.textContent = 'Connection available.';
+      } catch (err) {
+        message.textContent = err.message;
+      } finally {
+        state.networkBusy = false;
+        updateNetworkActions();
+      }
+    }
+
+    async function removeNetworkConnection() {
+      const record = selectedNetworkRecord();
+      if (!record || state.networkBusy || !confirm('Remove "' + displayFsText(record.label) + '"?')) return;
+      state.networkBusy = true;
+      updateNetworkActions();
+      try {
+        const kind = record.protocol === 'smb' ? 'smb' : 'net';
+        await postForm('/api/fs/' + kind + '/remove', { id: record.id });
+        closeNetworkConnections();
+        await refreshPlaces(false);
+        if (state.path === record.path || state.path.startsWith(record.path + '/')) await openPath('/' + kind);
+      } catch (err) {
+        el('smb-message').textContent = err.message;
+      } finally {
+        state.networkBusy = false;
+        updateNetworkActions();
+      }
     }
 
     function activeShortcut() {
@@ -2651,7 +2775,7 @@
       status.appendChild(document.createTextNode(
         names + (count > 3 ? ' +' + (count - 3) + formatText(' more') : '')
       ));
-      el('paste').disabled = false;
+      el('paste').disabled = state.readOnly;
       el('clear-clipboard').disabled = false;
     }
 
@@ -2693,11 +2817,16 @@
       const one = entries.length === 1 ? entries[0] : null;
       const hasSelection = entries.length > 0;
       const operable = hasSelection && entries.every(entry => !entry.virtual);
+      const writable = operable && !state.readOnly;
+      for (const id of ['new-folder', 'new-text', 'upload-files', 'upload-folder']) {
+        el(id).disabled = state.readOnly;
+        el(id).title = state.readOnly ? 'This connection is read-only' : '';
+      }
       el('selection').textContent = hasSelection
         ? entries.length + formatText(' selected') : formatText('No selection');
       setContextAction('open-folder', !!(one && one.dir));
       setContextAction('save-folder-shortcut', !!(one && one.dir && !one.virtual));
-      setContextAction('rename', !!one && !one.virtual);
+      setContextAction('rename', !!one && writable);
       setContextAction('download', operable);
       el('download-options').hidden = !operable;
       setContextAction('download-mode', entries.length > 1 && operable);
@@ -2706,23 +2835,23 @@
       setContextAction('load-payload', !!(one && canLaunchPayload(one)));
       const pkgCount = entries.filter((entry) => !entry.dir && isPkgName(entry.name)).length;
       const allPackages = hasSelection && pkgCount === entries.length;
-      setContextAction('install-pkg', allPackages);
+      setContextAction('install-pkg', allPackages && !state.readOnly);
       el('install-pkg').textContent = pkgCount > 1 ? formatText('Install ') + pkgCount + formatText(' PKGs') : formatText('Install PKG');
       const onePkg = one && !one.dir && isPkgName(one.name);
-      setContextAction('pkg-info', !!onePkg);
+      setContextAction('pkg-info', !!onePkg && !state.readOnly);
       el('chmod').disabled = entries.length === 0 || entries.some(entry => entry.remote);
-      setContextAction('extract', hasSelection && entries.every(entry => !entry.dir && !entry.virtual && isArchiveName(entry.name)));
-      setContextAction('delete', operable);
+      setContextAction('extract', writable && entries.every(entry => !entry.dir && isArchiveName(entry.name)));
+      setContextAction('delete', writable);
       el('copy').disabled = !operable;
-      el('move').disabled = !operable;
+      el('move').disabled = !writable;
       el('copy-target').disabled = !operable;
-      el('move-target').disabled = !operable;
+      el('move-target').disabled = !writable;
       if (el('edit-file')) {
         const hasSelection = entries.length === 1;
         const isEditable = hasSelection && canEdit(entries[0]);
         const isViewable = hasSelection && canViewImage(entries[0]);
         setContextAction('edit-file', isEditable || isViewable);
-        el('edit-file').textContent = isViewable ? formatText('View') : formatText('Edit');
+        el('edit-file').textContent = isViewable || state.readOnly ? formatText('View') : formatText('Edit');
       }
       el('context-actions').hidden = !Array.from(
         el('context-actions').querySelectorAll('button')
@@ -3189,6 +3318,7 @@
         const data = await api('/api/fs/list?path=' + encodeURIComponent(targetPath));
         state.path = targetPath;
         state.unavailableShortcut = '';
+        state.readOnly = data.readOnly === true;
         savePath(state.path);
         if (state.path !== previousPath) {
           state.folderFilter = '';
@@ -4053,6 +4183,10 @@
 
     async function uploadFiles(files) {
       if (!files || !files.length || state.uploadBusy) return;
+      if (state.readOnly) {
+        toast('This connection is read-only', 'err');
+        return;
+      }
       if (!confirmShadowMountWrite(state.path, 'upload')) return;
       const uploads = Array.from(files).map((item) => {
         if (item && item.file) return item;
@@ -4556,10 +4690,12 @@
     }
 
     function openEditor(path) {
+      const readOnly = state.readOnly;
       editorCurrentPath = path;
       editorVersion = '';
       el('editor-textarea').value = formatText('Loading...');
       el('editor-textarea').disabled = true;
+      el('editor-textarea').readOnly = readOnly;
       el('editor-save').disabled = true;
       el('editor-title').textContent = formatText('Loading: ') + baseName(path);
       el('editor-overlay').style.display = 'flex';
@@ -4571,8 +4707,8 @@
           editorOriginalContent = text;
           el('editor-textarea').value = text;
           el('editor-textarea').disabled = false;
-          el('editor-save').disabled = false;
-          el('editor-title').textContent = formatText('Editing: ') + path;
+          el('editor-save').disabled = readOnly;
+          el('editor-title').textContent = (readOnly ? 'Viewing ' : 'Editing ') + displayFsText(path);
           el('editor-textarea').focus();
         })
         .catch(err => {
@@ -5080,10 +5216,13 @@
       el('new-text').addEventListener('click', makeTextFile);
       el('rename').addEventListener('click', renameOne);
       el('download').addEventListener('click', downloadSelected);
-      el('network-connections').addEventListener('click', openSmbConnections);
-      el('smb-record').addEventListener('change', selectSmbRecord);
-      el('smb-form').addEventListener('submit', saveSmbConnection);
-      el('smb-close').addEventListener('click', closeSmbConnections);
+      el('network-connections').addEventListener('click', openNetworkConnections);
+      el('network-protocol').addEventListener('change', showNetworkProtocol);
+      el('smb-record').addEventListener('change', selectNetworkRecord);
+      el('smb-form').addEventListener('submit', saveNetworkConnection);
+      el('smb-close').addEventListener('click', closeNetworkConnections);
+      el('network-test').addEventListener('click', testNetworkConnection);
+      el('smb-remove').addEventListener('click', removeNetworkConnection);
       el('smb-encrypt').addEventListener('change', () => {
         if (el('smb-encrypt').checked) el('smb-unsigned').checked = false;
       });
@@ -5091,23 +5230,17 @@
         if (el('smb-unsigned').checked) el('smb-encrypt').checked = false;
       });
       el('smb-overlay').addEventListener('keydown', event => {
-        if (event.key === 'Escape') { event.stopPropagation(); closeSmbConnections(); }
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          if (!state.networkBusy) closeNetworkConnections();
+        }
         if (event.key === 'Tab') {
-          const controls = Array.from(el('smb-form').querySelectorAll('input,select,button')).filter(node => !node.disabled);
+          const controls = Array.from(el('smb-form').querySelectorAll('input,select,button'))
+            .filter(node => !node.disabled && !node.closest('[hidden]'));
           const first = controls[0], last = controls[controls.length - 1];
           if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
         }
-      });
-      el('smb-remove').addEventListener('click', async () => {
-        const id = el('smb-record').value;
-        if (!id || !confirm(formatText('Remove this saved SMB connection?'))) return;
-        try {
-          await postForm('/api/fs/smb/remove', { id });
-          closeSmbConnections();
-          await refreshPlaces(false);
-          if (state.path === '/smb/' + id || state.path.startsWith('/smb/' + id + '/')) await openPath('/smb');
-        } catch (err) { el('smb-message').textContent = err.message; }
       });
       el('load-payload').addEventListener('click', loadPayloadSelected);
       el('install-pkg').addEventListener('click', () => installSelectedPkgs());

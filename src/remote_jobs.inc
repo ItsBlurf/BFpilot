@@ -316,7 +316,7 @@ static int remote_stage(struct remote_copy *copy, const char *parent,
   if (!bfpilot_io_remote(copy->destination))
     return bfpilot_stage_path_avoiding(
                parent, "network-copy",
-               bfpilot_smb_path(copy->source_path) ? NULL : copy->source_path,
+               bfpilot_io_remote(copy->source) ? NULL : copy->source_path,
                path, capacity) == 0
                ? 0
                : -errno;

@@ -1,6 +1,9 @@
 /* Bounded endpoint primitives for mixed local/SMB workers. Original local
  * transfer fast paths remain separate. No process-wide libc interposition. */
 #include "remote_io.h"
+#ifdef BFPILOT_ENABLE_NET_READ
+#include "net_records.h"
+#endif
 #include "fs_at.h"
 #include "path_ops.h"
 #include "smb.h"
@@ -59,8 +62,24 @@ struct bfpilot_io_dir {
 };
 
 int bfpilot_io_virtual_path(const char *path) {
-  return bfpilot_smb_path(path) ||
-         (path && (!strcmp(path, "/net") || !strncmp(path, "/net/", 5)));
+  return bfpilot_smb_path(path) || bfpilot_io_network_path(path);
+}
+
+int bfpilot_io_network_path(const char *path) {
+#ifdef BFPILOT_ENABLE_NET_READ
+  return bfpilot_net_path(path);
+#else
+  (void)path;
+  return 0;
+#endif
+}
+
+int bfpilot_io_validate_virtual_path(const char *path) {
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (bfpilot_net_path(path))
+    return bfpilot_net_validate_path(path);
+#endif
+  return bfpilot_smb_validate_path(path);
 }
 
 #ifdef BFPILOT_ENABLE_NET_READ
@@ -134,8 +153,23 @@ int bfpilot_io_endpoint(const char *path, bfpilot_io_t **out) {
   if (!bfpilot_path_is_safe(path) || strlen(path) >= 1024)
     return -EINVAL;
 #ifdef BFPILOT_ENABLE_NET_READ
-  if (bfpilot_io_virtual_path(path) && !bfpilot_smb_path(path))
-    return -ENOENT;  /* Saved network endpoint resolution is a separate caller. */
+  if (bfpilot_net_path(path)) {
+    int rc = bfpilot_net_validate_path(path);
+    if (rc || strlen(path) < 21)
+      return rc ? rc : -ENOENT;
+    char root[22];
+    memcpy(root, path, sizeof(root) - 1);
+    root[sizeof(root) - 1] = 0;
+    bfpilot_net_record_t record;
+    rc = bfpilot_net_record_get(root + 5, &record);
+    bfpilot_net_config_t config;
+    if (!rc)
+      rc = bfpilot_net_record_config(&record, &config);
+    if (!rc)
+      rc = bfpilot_io_network_endpoint(root, &config, out);
+    bfpilot_net_record_clear(&record);
+    return rc;
+  }
 #endif
   bfpilot_io_t *endpoint = calloc(1, sizeof(*endpoint));
   if (!endpoint)

@@ -103,7 +103,7 @@ WEB_SRCS += src/pkg_worker_client.c
 WEB_SRCS += src/pkg_source_client.c src/pkg_source_codec.c src/pkg_source_wire_io.c
 WEB_SRCS += src/appinst_direct.c
 ifneq ($(NET_CURL_ROOT),)
-WEB_SRCS += src/net_io.c third_party/yxml/yxml.c
+WEB_SRCS += src/net_io.c src/net_records.c third_party/yxml/yxml.c
 endif
 
 ARCHIVE_WORKER_SRCS := src/archive_worker.cpp

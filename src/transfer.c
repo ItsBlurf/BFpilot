@@ -32,6 +32,9 @@
 #include "mime.h"
 #include "smb.h"
 #include "remote_io.h"
+#ifdef BFPILOT_ENABLE_NET_READ
+#include "net_records.h"
+#endif
 #include "path_ops.h"
 #include "tree_chmod.h"
 #include "tree_walk.h"
@@ -234,6 +237,7 @@ static int
 path_for_list(const char *in, char *out, size_t out_sz) {
   struct stat st;
   if(!bfpilot_path_is_safe(in)) return -EINVAL;
+  if(bfpilot_io_network_path(in)) return -ENOTSUP;
   if(lstat(in, &st) == 0) {
     if(strlen(in) >= out_sz) return -ENAMETOOLONG;
     memcpy(out, in, strlen(in) + 1);
@@ -1320,7 +1324,8 @@ struct copy_arg {
 static void *
 copy_worker(void *arg) {
   struct copy_arg *a = arg;
-  if(bfpilot_smb_path(a->src)||bfpilot_smb_path(a->dst))return remote_copy_worker(arg);
+  if(bfpilot_io_virtual_path(a->src) || bfpilot_io_virtual_path(a->dst))
+    return remote_copy_worker(arg);
   struct stat src_st, dst_st, final_st;
   char final_dst[1024];
   char staging_dst[1024];
@@ -1767,6 +1772,109 @@ static int smb_list_request(const http_request_t *req,const char *path) {
   if(json_append(&b,"]}")!=0){free(b.data);return -1;}
   return serve_owned(req,200,b.data,b.len);
 }
+
+#ifdef BFPILOT_ENABLE_NET_READ
+static int net_http_status(int rc) {
+  if(rc == -EINVAL) return 400;
+  if(rc == -EACCES) return 403;
+  if(rc == -ENOENT) return 404;
+  if(rc == -ENOSPC || rc == -EEXIST || rc == -EBUSY) return 409;
+  return 502;
+}
+
+static int net_json_record(const bfpilot_net_record_t *record, int has_password,
+                           void *context) {
+  struct smb_json_entries *list = context;
+  json_buf_t *b = list->buffer;
+  char path[32];
+  snprintf(path, sizeof(path), "/net/%s", record->id);
+  if((!list->first && json_append(b, ",") != 0) ||
+     json_append(b, "{\"id\":") != 0 || json_string(b, record->id) != 0 ||
+     json_append(b, ",\"protocol\":") != 0 || json_string(b, record->protocol) != 0 ||
+     json_append(b, ",\"label\":") != 0 || json_string(b, record->label) != 0 ||
+     json_append(b, ",\"server\":") != 0 || json_string(b, record->server) != 0 ||
+     json_append(b, ",\"base\":") != 0 || json_string(b, record->base) != 0 ||
+     json_append(b, ",\"user\":") != 0 || json_string(b, record->user) != 0 ||
+     json_append(b, ",\"path\":") != 0 || json_string(b, path) != 0 ||
+     json_appendf(b, ",\"readOnly\":true,\"hasPassword\":%s}",
+                  has_password ? "true" : "false") != 0)
+    return -ENOMEM;
+  list->first = 0;
+  return 0;
+}
+
+static int net_records_request(const http_request_t *req) {
+  json_buf_t b = {0};
+  if(json_append(&b, "{\"ok\":true,\"connections\":[") != 0) return -1;
+  struct smb_json_entries list = {&b, 1, 0};
+  int rc = bfpilot_net_records(net_json_record, &list);
+  if(!rc && json_append(&b, "]}") != 0) rc = -ENOMEM;
+  if(rc) {
+    free(b.data);
+    return serve_error(req, net_http_status(rc), strerror(-rc));
+  }
+  return serve_owned(req, 200, b.data, b.len);
+}
+
+static int net_root_entry(const bfpilot_net_record_t *record, int has_password,
+                          void *context) {
+  (void)has_password;
+  bfpilot_smb_entry_t entry = {.name = record->id, .display_name = record->label,
+                             .directory = 1};
+  return smb_json_entry(&entry, context);
+}
+
+static int net_list_request(const http_request_t *req, const char *path) {
+  int rc = bfpilot_net_validate_path(path);
+  if(rc) return serve_error(req, 400, "unsafe network path");
+  int is_root = !strcmp(path, "/net") || !strcmp(path, "/net/");
+  json_buf_t b = {0};
+  if(json_append(&b, "{\"ok\":true,\"remote\":true,\"readOnly\":true,\"path\":") != 0 ||
+     json_string(&b, path) != 0)
+    rc = -ENOMEM;
+  if(!rc && !is_root) {
+    char id[17];
+    memcpy(id, path + 5, sizeof(id) - 1);
+    id[sizeof(id) - 1] = 0;
+    bfpilot_net_record_t record;
+    rc = bfpilot_net_record_get(id, &record);
+    if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
+               json_string(&b, record.protocol) != 0)) rc = -ENOMEM;
+    bfpilot_net_record_clear(&record);
+  }
+  if(!rc && json_append(&b, ",\"entries\":[") != 0) rc = -ENOMEM;
+  struct smb_json_entries list = {&b, 1, is_root};
+  bfpilot_io_t *endpoint = NULL;
+  bfpilot_io_dir_t *dir = NULL;
+  if(!rc && is_root) rc = bfpilot_net_records(net_root_entry, &list);
+  if(!rc && !is_root) rc = bfpilot_io_endpoint(path, &endpoint);
+  if(!rc && !is_root) rc = bfpilot_io_opendir(endpoint, path, &dir);
+  while(!rc && dir) {
+    char name[256];
+    struct stat st;
+    int got = bfpilot_io_readdir(dir, name, sizeof(name), &st);
+    if(got <= 0) {
+      rc = got;
+      break;
+    }
+    bfpilot_smb_entry_t entry = {.name = name, .directory = S_ISDIR(st.st_mode),
+                               .size = st.st_size, .mtime = st.st_mtime};
+    rc = smb_json_entry(&entry, &list);
+  }
+  if(dir) {
+    int closed = bfpilot_io_closedir(dir);
+    if(!rc) rc = closed;
+  }
+  bfpilot_io_end(endpoint);
+  if(!rc && json_append(&b, "]}") != 0) rc = -ENOMEM;
+  if(rc) {
+    free(b.data);
+    return serve_error(req, net_http_status(rc), strerror(-rc));
+  }
+  return serve_owned(req, 200, b.data, b.len);
+}
+#endif
+
 static int
 list_request(const http_request_t *req) {
   char path_in[1024];
@@ -1779,6 +1887,9 @@ list_request(const http_request_t *req) {
     return serve_error(req, 400, "missing or unsafe path");
   }
   if(bfpilot_smb_path(path_in))return smb_list_request(req,path_in);
+#ifdef BFPILOT_ENABLE_NET_READ
+  if(bfpilot_net_path(path_in))return net_list_request(req,path_in);
+#endif
   if(path_for_list(path_in, path, sizeof(path)) != 0) {
     return serve_error(req, 404, "path not found");
   }
@@ -1882,7 +1993,8 @@ stat_request(const http_request_t *req) {
   }
   struct stat st;
   fs_total_info_t fs = {0};
-  if(bfpilot_smb_path(path)) {
+  int remote = bfpilot_io_virtual_path(path);
+  if(remote) {
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(path,&endpoint);
     if(!rc)rc=bfpilot_io_lstat(endpoint,path,&st);
     if(!rc) {
@@ -1895,7 +2007,7 @@ stat_request(const http_request_t *req) {
   } else if(lstat(path, &st) != 0) return serve_error(req, 404, strerror(errno));
 
   json_buf_t b = {0};
-  if(!bfpilot_smb_path(path))fs_totals(path, &fs);
+  if(!remote)fs_totals(path, &fs);
   if(json_append(&b, "{\"ok\":true,\"path\":") != 0 ||
      json_string(&b, path) != 0 ||
      json_appendf(&b,
@@ -1905,10 +2017,10 @@ stat_request(const http_request_t *req) {
                   "\"usedBytes\":%llu,\"usedPercent\":%.2f,"
                   "\"usableTotalBytes\":%llu,\"usableUsedBytes\":%llu,"
                   "\"usableUsedPercent\":%.2f}",
-                  bfpilot_smb_path(path)?"true":"false",S_ISDIR(st.st_mode) ? "true" : "false",
-                  bfpilot_smb_path(path)?0:(unsigned)(st.st_mode & 07777),
+                  remote?"true":"false",S_ISDIR(st.st_mode) ? "true" : "false",
+                  remote?0:(unsigned)(st.st_mode & 07777),
                   (long)st.st_size, (long)st.st_mtime,
-                  bfpilot_smb_path(path)?0:(unsigned long)st.st_dev, fs.ok ? "true" : "false",
+                  remote?0:(unsigned long)st.st_dev, fs.ok ? "true" : "false",
                   fs.total, fs.free_bytes, fs.available, fs.reserved,
                   fs.used, fs.used_pct, fs.usable_total, fs.usable_used,
                   fs.usable_used_pct) != 0) {
@@ -1948,18 +2060,19 @@ static int du_entry(const char *path, const char *relative,
                      const struct stat *st, void *context) {
   (void)path; (void)relative;
   du_counts_t *du = context;
-  unsigned long size = st->st_size > 0 ? (unsigned long)st->st_size : 0;
+  int directory = S_ISDIR(st->st_mode);
+  unsigned long size = !directory && st->st_size > 0 ? (unsigned long)st->st_size : 0;
   if(size > ULONG_MAX - atomic_load(&du->bytes) ||
      atomic_load(&du->entries) == LONG_MAX) return -EOVERFLOW;
   atomic_fetch_add(&du->entries, 1);
   atomic_fetch_add(&du->bytes, size);
-  atomic_fetch_add(S_ISDIR(st->st_mode) ? &du->dirs : &du->files, 1);
+  atomic_fetch_add(directory ? &du->dirs : &du->files, 1);
   return 0;
 }
 static void *du_worker(void *context) {
   struct du_arg *arg = context;
   int rc;
-  if(bfpilot_smb_path(arg->path)) {
+  if(bfpilot_io_virtual_path(arg->path)) {
     bfpilot_io_t *endpoint=NULL;rc=bfpilot_io_endpoint(arg->path,&endpoint);
     if(!rc)rc=bfpilot_io_walk(endpoint,arg->path,0,du_entry,du_cancelled,&g_du.counts);
     bfpilot_io_end(endpoint);
@@ -1993,7 +2106,7 @@ static int du_request(const http_request_t *req) {
   int asynchronous = websrv_get_query_arg(req, "async", async_s, sizeof(async_s)) &&
                      !strcmp(async_s, "1");
   if(!asynchronous) {
-    if(bfpilot_smb_path(path))return serve_error(req,400,"remote folder size requires async=1");
+    if(bfpilot_io_virtual_path(path))return serve_error(req,400,"remote folder size requires async=1");
     /* Preserve quick legacy queries, but never monopolize an HTTP thread for
      * an unbounded crawl. Large callers must use the background/poll API. */
     struct stat st;
@@ -2025,7 +2138,7 @@ static int du_request(const http_request_t *req) {
     }
     struct du_arg *arg = calloc(1, sizeof(*arg));
     struct stat st={0};
-    if(!arg || (!bfpilot_smb_path(path)&&lstat(path, &st) != 0)) {
+    if(!arg || (!bfpilot_io_virtual_path(path) && lstat(path, &st) != 0)) {
       int error = arg ? errno : ENOMEM;
       free(arg); pthread_mutex_unlock(&g_du.lock);
       return serve_error(req, 500, strerror(error));
@@ -2068,7 +2181,7 @@ static pthread_mutex_t shortcuts_lock = PTHREAD_MUTEX_INITIALIZER;
 static int
 shortcut_path_valid(const char *path) {
   return path_is_safe(path) &&
-         (!bfpilot_smb_path(path) || bfpilot_smb_validate_path(path) == 0);
+         (!bfpilot_io_virtual_path(path) || bfpilot_io_validate_virtual_path(path) == 0);
 }
 
 static void
@@ -2181,7 +2294,7 @@ append_fs_place(json_buf_t *b, int *first, const char *label,
                 const char *path, const char *kind, int custom,
                 int mounted) {
   struct stat st;
-  int network=bfpilot_smb_path(path);
+  int network=bfpilot_io_virtual_path(path);
   memset(&st,0,sizeof(st));
   if(!network && (stat(path, &st) != 0 || !S_ISDIR(st.st_mode))) return 0;
 
@@ -2246,10 +2359,25 @@ static int append_smb_place(const bfpilot_smb_record_t *record,void *context) {
   struct smb_places *places=context;char path[64];snprintf(path,sizeof(path),"/smb/%s",record->id);
   return append_fs_place(places->buffer,places->first,record->label,path,"network",0,1);
 }
+#ifdef BFPILOT_ENABLE_NET_READ
+static int append_net_place(const bfpilot_net_record_t *record, int has_password,
+                            void *context) {
+  (void)has_password;
+  struct smb_places *places = context;
+  char path[32];
+  snprintf(path, sizeof(path), "/net/%s", record->id);
+  return append_fs_place(places->buffer, places->first, record->label,
+                         path, "network", 0, 1);
+}
+#endif
 static int
 places_request(const http_request_t *req) {
   json_buf_t b = {0};
-  if(json_append(&b, "{\"ok\":true,\"places\":[") != 0) return -1;
+  if(json_append(&b, "{\"ok\":true,\"networkProtocols\":[\"smb\""
+#ifdef BFPILOT_ENABLE_NET_READ
+                      ",\"ftp\",\"webdav\""
+#endif
+                      "],\"places\":[") != 0) return -1;
   int first = 1;
 
   if(append_fs_place(&b, &first, "Root", "/", "root", 0, 1) != 0 ||
@@ -2285,6 +2413,12 @@ places_request(const http_request_t *req) {
   struct smb_places network={&b,&first};
   if(append_fs_place(&b,&first,"Network","/smb","network",0,1)!=0||
      bfpilot_smb_records(append_smb_place,&network)!=0){free(b.data);return serve_error(req,500,"cannot read saved SMB connections");}
+#ifdef BFPILOT_ENABLE_NET_READ
+  if(bfpilot_net_records(append_net_place, &network) != 0) {
+    free(b.data);
+    return serve_error(req,500,"cannot read saved FTP or WebDAV connections");
+  }
+#endif
 
   shortcut_entry_t shortcuts[BFPILOT_MAX_SHORTCUTS];
   int shortcut_count = read_shortcuts(shortcuts, BFPILOT_MAX_SHORTCUTS);
@@ -2347,7 +2481,7 @@ update_shortcut_request(const http_request_t *req, enum shortcut_action action) 
 
   if(action == SHORTCUT_ADD) {
     struct stat st;
-    if(bfpilot_smb_path(path)) {
+    if(bfpilot_io_virtual_path(path)) {
       bfpilot_io_t *endpoint = NULL;
       int rc = bfpilot_io_endpoint(path, &endpoint);
       if(!rc) rc = bfpilot_io_lstat(endpoint, path, &st);
@@ -2427,6 +2561,8 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
     return serve_error(req, 400, "bad src/dst");
   }
   if(!strcmp(src, dst)) return serve_error(req, 400, "src == dst");
+  if(bfpilot_io_network_path(dst) || (is_move && bfpilot_io_network_path(src)))
+    return serve_error(req, 409, "FTP and WebDAV connections are read-only");
 
   const char *base = path_basename(src);
   char final_dst[1024];
@@ -2510,6 +2646,8 @@ delete_handler_values(const http_request_t *req, const char *path,
   if(!path_is_safe(path)) {
     return serve_error(req, 400, "bad path");
   }
+  if(bfpilot_io_network_path(path))
+    return serve_error(req, 409, "FTP and WebDAV connections are read-only");
   if(!strcmp(path, "/") || !strcmp(path, "/data") ||
      !strcmp(path, "/system_data") || !strcmp(path, "/user")) {
     return serve_error(req, 403, "refusing to delete root path");
@@ -2574,6 +2712,8 @@ mkdir_handler(const http_request_t *req) {
      !path_is_safe(path)) {
     return serve_error(req, 400, "bad path");
   }
+  if(bfpilot_io_network_path(path))
+    return serve_error(req, 409, "FTP and WebDAV connections are read-only");
   if(bfpilot_smb_path(path)) {
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(path,&endpoint);
     if(!rc)rc=bfpilot_io_mkdirs(endpoint,path,0777);bfpilot_io_end(endpoint);
@@ -2600,6 +2740,8 @@ rename_handler(const http_request_t *req) {
      !path_is_safe(src) || !path_is_safe(dst)) {
     return serve_error(req, 400, "bad src/dst");
   }
+  if(bfpilot_io_network_path(src) || bfpilot_io_network_path(dst))
+    return serve_error(req, 409, "FTP and WebDAV connections are read-only");
   if(bfpilot_smb_path(src)||bfpilot_smb_path(dst)) {
     if(!bfpilot_smb_path(src)||!bfpilot_smb_path(dst))return serve_error(req,400,"use Move for transfers between filesystems");
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(src,&endpoint);
@@ -2845,6 +2987,46 @@ static int form_get_arg(const char *body, const char *name, char *out, size_t ou
   return bfpilot_form_arg(body, name, out, out_size);
 }
 
+#ifdef BFPILOT_ENABLE_NET_READ
+static int optional_form_arg(const char *body, const char *name, char *out, size_t size) {
+  errno = 0;
+  return form_get_arg(body, name, out, size) || !errno;
+}
+
+static int net_action_request(const http_request_t *req, const char *url, char *body) {
+  bfpilot_net_record_t record = {0};
+  int save = !strcmp(url, "/api/fs/net/save");
+  int valid = optional_form_arg(body, "id", record.id, sizeof(record.id));
+  int rc = -EINVAL;
+  if(save) {
+    char keep[2] = "";
+    valid = valid && form_get_arg(body, "protocol", record.protocol, sizeof(record.protocol)) &&
+      form_get_arg(body, "server", record.server, sizeof(record.server)) &&
+      form_get_arg(body, "base", record.base, sizeof(record.base)) &&
+      form_get_arg(body, "label", record.label, sizeof(record.label)) &&
+      optional_form_arg(body, "user", record.user, sizeof(record.user)) &&
+      optional_form_arg(body, "password", record.password, sizeof(record.password)) &&
+      optional_form_arg(body, "keepPassword", keep, sizeof(keep)) &&
+      (!keep[0] || !strcmp(keep, "0") || !strcmp(keep, "1"));
+    if(valid) rc = bfpilot_net_record_save(&record, keep[0] == '1');
+  } else if(valid) {
+    rc = bfpilot_net_record_remove(record.id);
+  }
+
+  char id[sizeof(record.id)];
+  memcpy(id, record.id, sizeof(id));
+  bfpilot_net_record_clear(&record);
+  volatile unsigned char *bytes = (unsigned char *)body;
+  for(size_t i = 0; bytes[i]; ++i) bytes[i] = 0;
+  free(body);
+  if(rc) return serve_error(req, net_http_status(rc), strerror(-rc));
+  if(!save) return websrv_send_text(req->fd, 200, "application/json", "{\"ok\":true}");
+  char response[128];
+  snprintf(response, sizeof(response), "{\"ok\":true,\"id\":\"%s\",\"path\":\"/net/%s\"}", id, id);
+  return websrv_send_text(req->fd, 200, "application/json", response);
+}
+#endif
+
 
 static void
 download_free_paths(char **paths, size_t count) {
@@ -2924,11 +3106,11 @@ download_collect_paths(const char *body, char ***paths_out,
        (void)bfpilot_path_decode_byte_tokens(decoded);
        bfpilot_io_t *endpoint = NULL;
        int path_rc = -EINVAL;
-       /* SMB paths are virtual and cannot be resolved with local lstat/CI. */
+       /* Resolve shares and remote connections through their own endpoint. */
        int resolved_rc = -EINVAL;
        if(path_is_safe(decoded)) {
-         if(bfpilot_smb_path(decoded)) {
-           resolved_rc = bfpilot_smb_validate_path(decoded);
+         if(bfpilot_io_virtual_path(decoded)) {
+           resolved_rc = bfpilot_io_validate_virtual_path(decoded);
            if(!resolved_rc) snprintf(resolved, sizeof(resolved), "%s", decoded);
          } else resolved_rc = path_for_list(decoded, resolved, sizeof(resolved));
        }
@@ -3759,7 +3941,7 @@ download_stream_request(const http_request_t *req) {
   }
 
   for(size_t i = 0; i < count; i++) {
-    if(bfpilot_smb_path(paths[i])) {
+    if(bfpilot_io_virtual_path(paths[i])) {
       rc = remote_download_request(req, paths, count, buffer);
       saved_errno = rc ? (errno ? errno : EIO) : 0;
       goto done;
@@ -3878,6 +4060,10 @@ transfer_action_post_request(const http_request_t *req, const char *url,
                                        : strerror(errno));
   }
 
+#ifdef BFPILOT_ENABLE_NET_READ
+  if(!strcmp(url, "/api/fs/net/save") || !strcmp(url, "/api/fs/net/remove"))
+    return net_action_request(req, url, body);
+#endif
   int rc;
   if(!strcmp(url,"/api/fs/smb/save") || !strcmp(url,"/api/fs/smb/remove")) {
     bfpilot_smb_record_t record={0};
@@ -4085,7 +4271,7 @@ text_version_hash(const unsigned char *data, size_t size) {
 static int
 read_edit_text(const char *path, char **data_out, size_t *size_out,
                mode_t *mode_out, struct stat *identity_out) {
-  if(bfpilot_smb_path(path))
+  if(bfpilot_io_virtual_path(path))
     return remote_text_read(path, data_out, size_out, mode_out, identity_out);
   struct stat path_st, st;
   if(lstat(path, &path_st) != 0) return -1;
@@ -5041,6 +5227,9 @@ cancel_handler(const http_request_t *req) {
 int
 transfer_request(const http_request_t *req, const char *url) {
   if(!strcmp(url,"/api/fs/smb/connections"))return smb_records_request(req);
+#ifdef BFPILOT_ENABLE_NET_READ
+  if(!strcmp(url, "/api/fs/net/connections")) return net_records_request(req);
+#endif
   if(!strcmp(url, "/api/fs/list")) return list_request(req);
   if(!strncmp(url, "/api/fs/search", 14) &&
      (url[14] == 0 || url[14] == '/')) {
@@ -5239,6 +5428,12 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     websrv_conn_set_keep_alive(0);
     return serve_error(req, receipt == -EEXIST ? 409 : 503,
                        receipt == -EEXIST ? "upload ID already used" : "upload status capacity exhausted");
+  }
+  if(bfpilot_io_network_path(final_path)) {
+    const char *error = "FTP and WebDAV connections are read-only";
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, error);
+    websrv_conn_set_keep_alive(0);
+    return serve_error(req, 409, error);
   }
   if(bfpilot_smb_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,

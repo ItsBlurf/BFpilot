@@ -18,6 +18,7 @@ static void remote_path(const char *path, char *out, size_t size) {
 }
 
 int bfpilot_smb_path(const char *path) { return !strncmp(path, "/smb/", 5); }
+int bfpilot_io_network_path(const char *path) { (void)path; return 0; }
 void bfpilot_log(const char *fmt, ...) { (void)fmt; }
 void bfpilot_search_mark_stale(const char *reason) { (void)reason; }
 void websrv_conn_set_keep_alive(int on) { keep_alive = on; }
