@@ -195,6 +195,7 @@ BFPILOT_LINK_ARCHIVE_OBJS :=
 endif
 
 COMMON_LDFLAGS := -Wl,--gc-sections
+LINK_NO_AS_NEEDED := -Wl,--no-as-needed
 ARCHIVE_WORKER_DEFINES := -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_UNIX
 ARCHIVE_WORKER_DEFINES += -DPS5_PAYLOAD -DSILENT -DRAR_SMP -DNDEBUG
 ARCHIVE_SEVENZ_DEFINES := -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_UNIX
@@ -291,7 +292,7 @@ $(PKG_WORKER_BIN): $(PKG_WORKER_OBJ)
 	$(call run,$(STRIP_CMD) --strip-all $@)
 else
 $(PKG_WORKER_BIN): $(PKG_WORKER_OBJ)
-	$(call run,$(CC_CMD) $(COMMON_LDFLAGS) -o $@ $< -lSceSystemService -lSceUserService -lSceAppInstUtil -lSceNotification -lkernel_sys -lpthread)
+	$(call run,"$(CC)" $(COMMON_LDFLAGS) -o $@ $< -lSceSystemService -lSceUserService -lSceAppInstUtil -lSceNotification -lkernel_sys -lpthread)
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 
@@ -325,7 +326,7 @@ $(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARC
 	$(call run,$(STRIP_CMD) --strip-all $@)
 else
 $(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY)
-	$(call run,$(CXX_CMD) $(COMMON_LDFLAGS) -Wl,--no-as-needed -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) -lSceAppInstUtil $(ARCHIVE_WORKER_LDFLAGS))
+	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) -lSceAppInstUtil $(ARCHIVE_WORKER_LDFLAGS))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 
