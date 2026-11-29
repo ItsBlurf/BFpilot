@@ -2060,9 +2060,16 @@ static int du_request(const http_request_t *req) {
 
 typedef struct shortcut_entry {
   char label[64];
-  char path[512];
+  char path[1024];
 } shortcut_entry_t;
 
+static pthread_mutex_t shortcuts_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int
+shortcut_path_valid(const char *path) {
+  return path_is_safe(path) &&
+         (!bfpilot_smb_path(path) || bfpilot_smb_validate_path(path) == 0);
+}
 
 static void
 sanitize_shortcut_label(char *out, size_t out_size, const char *label,
@@ -2087,23 +2094,30 @@ sanitize_shortcut_label(char *out, size_t out_size, const char *label,
 static int
 read_shortcuts(shortcut_entry_t *items, int max_items) {
   FILE *file = fopen(BFPILOT_SHORTCUTS_PATH, "r");
-  if(!file) return 0;
+  if(!file) return errno == ENOENT ? 0 : -errno;
 
   int count = 0;
-  char line[700];
+  char line[sizeof(items[0].label) + sizeof(items[0].path) + 1];
   while(count < max_items && fgets(line, sizeof(line), file)) {
     char *nl = strpbrk(line, "\r\n");
+    if(!nl && !feof(file)) {
+      int ch;
+      do { ch = fgetc(file); } while(ch != '\n' && ch != EOF);
+      continue;
+    }
     if(nl) *nl = 0;
     char *tab = strchr(line, '\t');
     if(!tab) continue;
     *tab++ = 0;
-    if(!path_is_safe(tab)) continue;
+    if(strlen(tab) >= sizeof(items[count].path) || !shortcut_path_valid(tab)) continue;
     sanitize_shortcut_label(items[count].label, sizeof(items[count].label),
                             line, tab);
     snprintf(items[count].path, sizeof(items[count].path), "%s", tab);
     count++;
   }
-  fclose(file);
+  int error = ferror(file) ? (errno ? errno : EIO) : 0;
+  if(fclose(file) != 0 && !error) error = errno;
+  if(error) return -error;
   return count;
 }
 
@@ -2112,16 +2126,20 @@ static int
 write_shortcuts(const shortcut_entry_t *items, int count) {
   ensure_bfpilot_dir();
   FILE *file = fopen(BFPILOT_SHORTCUTS_TMP, "w");
-  if(!file) return -1;
+  if(!file) return -errno;
+  int error = 0;
   for(int i = 0; i < count; i++) {
     if(fprintf(file, "%s\t%s\n", items[i].label, items[i].path) < 0) {
-      fclose(file);
-      return -1;
+      error = errno ? errno : EIO;
+      break;
     }
   }
-  if(fclose(file) != 0) return -1;
-  if(rename(BFPILOT_SHORTCUTS_TMP, BFPILOT_SHORTCUTS_PATH) != 0) return -1;
-  return 0;
+  if(!error && (fflush(file) != 0 || fsync(fileno(file)) != 0)) error = errno;
+  if(fclose(file) != 0 && !error) error = errno;
+  if(!error && rename(BFPILOT_SHORTCUTS_TMP, BFPILOT_SHORTCUTS_PATH) != 0)
+    error = errno;
+  if(error) unlink(BFPILOT_SHORTCUTS_TMP);
+  return -error;
 }
 
 
@@ -2270,6 +2288,10 @@ places_request(const http_request_t *req) {
 
   shortcut_entry_t shortcuts[BFPILOT_MAX_SHORTCUTS];
   int shortcut_count = read_shortcuts(shortcuts, BFPILOT_MAX_SHORTCUTS);
+  if(shortcut_count < 0) {
+    free(b.data);
+    return serve_error(req, 500, "cannot read saved shortcuts");
+  }
   for(int i = 0; i < shortcut_count; i++) {
     if(append_fs_place(&b, &first, shortcuts[i].label, shortcuts[i].path,
                        "custom", 1, 1) != 0) {
@@ -2309,22 +2331,45 @@ places_request(const http_request_t *req) {
 }
 
 
+enum shortcut_action { SHORTCUT_ADD, SHORTCUT_REMOVE, SHORTCUT_RENAME };
+
 static int
-shortcut_add_request(const http_request_t *req) {
-  char label[128], path[512];
+update_shortcut_request(const http_request_t *req, enum shortcut_action action) {
+  char label[128] = "", path[1024];
   if(!websrv_get_query_arg(req, "path", path, sizeof(path)) ||
-     !path_is_safe(path)) {
+     !shortcut_path_valid(path)) {
     return serve_error(req, 400, "bad shortcut path");
   }
-  (void)websrv_get_query_arg(req, "label", label, sizeof(label));
+  if(action != SHORTCUT_REMOVE &&
+     !websrv_get_query_arg(req, "label", label, sizeof(label)) &&
+     action == SHORTCUT_RENAME)
+    return serve_error(req, 400, "missing shortcut label");
 
-  struct stat st;
-  if(stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
-    return serve_error(req, 404, "shortcut target is not a folder");
+  if(action == SHORTCUT_ADD) {
+    struct stat st;
+    if(bfpilot_smb_path(path)) {
+      bfpilot_io_t *endpoint = NULL;
+      int rc = bfpilot_io_endpoint(path, &endpoint);
+      if(!rc) rc = bfpilot_io_lstat(endpoint, path, &st);
+      bfpilot_io_end(endpoint);
+      if(rc)
+        return serve_error(req, rc == -EINVAL ? 400 : rc == -ENOENT ? 404 : 502,
+                           strerror(-rc));
+    } else if(stat(path, &st) != 0) {
+      return serve_error(req, 404, "shortcut target is not a folder");
+    }
+    if(!S_ISDIR(st.st_mode))
+      return serve_error(req, 404, "shortcut target is not a folder");
   }
 
   shortcut_entry_t shortcuts[BFPILOT_MAX_SHORTCUTS];
+  char updated_label[sizeof(shortcuts[0].label)];
+  pthread_mutex_lock(&shortcuts_lock);
   int count = read_shortcuts(shortcuts, BFPILOT_MAX_SHORTCUTS);
+  if(count < 0) {
+    pthread_mutex_unlock(&shortcuts_lock);
+    return serve_error(req, 500, "cannot read saved shortcuts");
+  }
   int index = -1;
   for(int i = 0; i < count; i++) {
     if(!strcmp(shortcuts[i].path, path)) {
@@ -2333,102 +2378,38 @@ shortcut_add_request(const http_request_t *req) {
     }
   }
   if(index < 0) {
+    if(action != SHORTCUT_ADD) {
+      pthread_mutex_unlock(&shortcuts_lock);
+      return serve_error(req, 404, "shortcut not found");
+    }
     if(count >= BFPILOT_MAX_SHORTCUTS) {
+      pthread_mutex_unlock(&shortcuts_lock);
       return serve_error(req, 409, "shortcut limit reached");
     }
     index = count++;
   }
-  sanitize_shortcut_label(shortcuts[index].label,
-                          sizeof(shortcuts[index].label), label, path);
-  snprintf(shortcuts[index].path, sizeof(shortcuts[index].path), "%s", path);
-
-  if(write_shortcuts(shortcuts, count) != 0) {
-    return serve_error(req, 500, strerror(errno));
-  }
-  bfpilot_log("shortcut add label=%s path=%s", shortcuts[index].label, path);
-
-  json_buf_t b = {0};
-  if(json_append(&b, "{\"ok\":true,\"label\":") != 0 ||
-     json_string(&b, shortcuts[index].label) != 0 ||
-     json_append(&b, ",\"path\":") != 0 ||
-     json_string(&b, path) != 0 ||
-     json_append(&b, "}") != 0) {
-    free(b.data);
-    return -1;
-  }
-  return serve_owned(req, 200, b.data, b.len);
-}
-
-
-static int
-shortcut_delete_request(const http_request_t *req) {
-  char path[512];
-  if(!websrv_get_query_arg(req, "path", path, sizeof(path)) ||
-     !path_is_safe(path)) {
-    return serve_error(req, 400, "bad shortcut path");
-  }
-
-  shortcut_entry_t shortcuts[BFPILOT_MAX_SHORTCUTS];
-  int count = read_shortcuts(shortcuts, BFPILOT_MAX_SHORTCUTS);
-  int out = 0;
-  int removed = 0;
-  for(int i = 0; i < count; i++) {
-    if(!strcmp(shortcuts[i].path, path)) {
-      removed = 1;
-      continue;
+  if(action == SHORTCUT_REMOVE) {
+    int out = index;
+    for(int i = index + 1; i < count; i++) {
+      if(strcmp(shortcuts[i].path, path)) shortcuts[out++] = shortcuts[i];
     }
-    if(out != i) shortcuts[out] = shortcuts[i];
-    out++;
+    count = out;
+  } else {
+    sanitize_shortcut_label(updated_label, sizeof(updated_label), label, path);
+    snprintf(shortcuts[index].label, sizeof(shortcuts[index].label), "%s", updated_label);
+    snprintf(shortcuts[index].path, sizeof(shortcuts[index].path), "%s", path);
   }
-  if(!removed) return serve_error(req, 404, "shortcut not found");
-  if(write_shortcuts(shortcuts, out) != 0) {
-    return serve_error(req, 500, strerror(errno));
-  }
-  bfpilot_log("shortcut delete path=%s", path);
+  int rc = write_shortcuts(shortcuts, count);
+  pthread_mutex_unlock(&shortcuts_lock);
+  if(rc) return serve_error(req, 500, strerror(-rc));
+  bfpilot_log("shortcut %s path=%s",
+              action == SHORTCUT_ADD ? "add" : action == SHORTCUT_RENAME ? "rename" : "delete",
+              path);
 
   json_buf_t b = {0};
-  if(json_append(&b, "{\"ok\":true,\"path\":") != 0 ||
-     json_string(&b, path) != 0 ||
-     json_append(&b, "}") != 0) {
-    free(b.data);
-    return -1;
-  }
-  return serve_owned(req, 200, b.data, b.len);
-}
-
-
-static int
-shortcut_rename_request(const http_request_t *req) {
-  char label[128], path[512];
-  if(!websrv_get_query_arg(req, "path", path, sizeof(path)) ||
-     !path_is_safe(path)) {
-    return serve_error(req, 400, "bad shortcut path");
-  }
-  if(!websrv_get_query_arg(req, "label", label, sizeof(label))) {
-    return serve_error(req, 400, "missing shortcut label");
-  }
-
-  shortcut_entry_t shortcuts[BFPILOT_MAX_SHORTCUTS];
-  int count = read_shortcuts(shortcuts, BFPILOT_MAX_SHORTCUTS);
-  int index = -1;
-  for(int i = 0; i < count; i++) {
-    if(!strcmp(shortcuts[i].path, path)) {
-      index = i;
-      break;
-    }
-  }
-  if(index < 0) return serve_error(req, 404, "shortcut not found");
-
-  sanitize_shortcut_label(shortcuts[index].label,
-                          sizeof(shortcuts[index].label), label, path);
-  if(write_shortcuts(shortcuts, count) != 0) {
-    return serve_error(req, 500, strerror(errno));
-  }
-  bfpilot_log("shortcut rename label=%s path=%s", shortcuts[index].label, path);
-
-  json_buf_t b = {0};
-  if(json_append(&b, "{\"ok\":true,\"label\":") != 0 ||
-     json_string(&b, shortcuts[index].label) != 0 ||
+  if(json_append(&b, "{\"ok\":true") != 0 ||
+     (action != SHORTCUT_REMOVE &&
+      (json_append(&b, ",\"label\":") != 0 || json_string(&b, updated_label) != 0)) ||
      json_append(&b, ",\"path\":") != 0 ||
      json_string(&b, path) != 0 ||
      json_append(&b, "}") != 0) {
@@ -5069,9 +5050,9 @@ transfer_request(const http_request_t *req, const char *url) {
   if(!strcmp(url, "/api/fs/du")) return du_request(req);
   if(!strcmp(url, "/api/fs/places")) return places_request(req);
   if(!strcmp(url, "/api/fs/usb")) return places_request(req);
-  if(!strcmp(url, "/api/fs/shortcut/add")) return shortcut_add_request(req);
-  if(!strcmp(url, "/api/fs/shortcut/delete")) return shortcut_delete_request(req);
-  if(!strcmp(url, "/api/fs/shortcut/rename")) return shortcut_rename_request(req);
+  if(!strcmp(url, "/api/fs/shortcut/add")) return update_shortcut_request(req, SHORTCUT_ADD);
+  if(!strcmp(url, "/api/fs/shortcut/delete")) return update_shortcut_request(req, SHORTCUT_REMOVE);
+  if(!strcmp(url, "/api/fs/shortcut/rename")) return update_shortcut_request(req, SHORTCUT_RENAME);
   if(!strcmp(url, "/api/fs/copy")) return spawn_copy_or_move(req, 0);
   if(!strcmp(url, "/api/fs/move")) return spawn_copy_or_move(req, 1);
   if(!strcmp(url, "/api/fs/delete")) return delete_handler(req);

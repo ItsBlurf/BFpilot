@@ -1566,6 +1566,7 @@
       entries: [],
       folderEntries: [],
       folderFilter: '',
+      unavailableShortcut: '',
       places: [
         { label: formatText('Root'), path: '/', kind: 'root' },
         { label: formatText('Homebrew'), path: '/data/homebrew', kind: 'homebrew' },
@@ -2107,7 +2108,15 @@
         const clean = cleanPath(place.path);
         if (seen.has(clean)) continue;
         seen.add(clean);
-        root.appendChild(placeButton(place, () => openPath(clean)));
+        root.appendChild(placeButton(place, async () => {
+          if (pathNavigationBlocked()) {
+            await openPath(clean);
+            return;
+          }
+          const opened = await openPath(clean);
+          state.unavailableShortcut = !opened && place.custom ? clean : '';
+          updatePlaces();
+        }));
       }
       renderTargetButtons();
       renderStorageSummary();
@@ -2189,7 +2198,7 @@
     }
 
     function activeShortcut() {
-      const current = cleanPath(state.path);
+      const current = state.unavailableShortcut || state.path;
       return state.places.find((place) =>
         place.custom && cleanPath(place.path) === current) || null;
     }
@@ -2199,7 +2208,7 @@
       if (!path || path === '/') return;
       const existing = state.places.find(place => place.custom && place.path === path);
       const label = prompt(formatText('Shortcut label'),
-        existing ? existing.label : path.split('/').filter(Boolean).pop() || path);
+        existing ? existing.label : displayFsText(baseName(path)));
       if (label === null) return;
       try {
         await api('/api/fs/shortcut/add?path=' + encodeURIComponent(path) +
@@ -2220,6 +2229,7 @@
       if (!confirm(formatText('Remove shortcut "') + (match.label || match.path) + '"?')) return;
       try {
         await api('/api/fs/shortcut/delete?path=' + encodeURIComponent(match.path));
+        state.unavailableShortcut = '';
         await refreshPlaces(false);
         toast(formatText('Shortcut removed'), 'ok');
       } catch (err) {
@@ -2604,11 +2614,13 @@
       document.querySelectorAll('#places button').forEach((button) => {
         button.classList.toggle('active', cleanPath(button.dataset.path) === state.path);
       });
-      const currentCustom = state.places.some((place) => {
-        return place.custom && cleanPath(place.path) === state.path;
-      });
-      el('remove-shortcut').disabled = !currentCustom;
-      el('customize-shortcut').disabled = !currentCustom;
+      const shortcut = activeShortcut();
+      const name = shortcut ? shortcut.label || displayFsText(shortcut.path) : '';
+      for (const id of ['remove-shortcut', 'customize-shortcut']) {
+        const button = el(id);
+        button.disabled = !shortcut;
+        button.title = name;
+      }
     }
 
     function isPkgName(name) {
@@ -2684,7 +2696,7 @@
       el('selection').textContent = hasSelection
         ? entries.length + formatText(' selected') : formatText('No selection');
       setContextAction('open-folder', !!(one && one.dir));
-      setContextAction('save-folder-shortcut', !!(one && one.dir && !one.remote && !one.virtual));
+      setContextAction('save-folder-shortcut', !!(one && one.dir && !one.virtual));
       setContextAction('rename', !!one && !one.virtual);
       setContextAction('download', operable);
       el('download-options').hidden = !operable;
@@ -3176,6 +3188,7 @@
       try {
         const data = await api('/api/fs/list?path=' + encodeURIComponent(targetPath));
         state.path = targetPath;
+        state.unavailableShortcut = '';
         savePath(state.path);
         if (state.path !== previousPath) {
           state.folderFilter = '';
