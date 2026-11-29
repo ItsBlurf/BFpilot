@@ -104,12 +104,14 @@ status_text(int status) {
   case 201: return "Created";
   case 202: return "Accepted";
   case 204: return "No Content";
+  case 206: return "Partial Content";
   case 400: return "Bad Request";
   case 403: return "Forbidden";
   case 404: return "Not Found";
   case 405: return "Method Not Allowed";
   case 409: return "Conflict";
   case 413: return "Payload Too Large";
+  case 416: return "Range Not Satisfiable";
   case 500: return "Internal Server Error";
   case 503: return "Service Unavailable";
   case 507: return "Insufficient Storage";
@@ -420,8 +422,8 @@ header_value(const char *headers, const char *name, char *out,
              size_t out_size) {
   size_t name_len;
   const char *line;
-  if(!headers || !name || !out || out_size == 0) return 0;
-  out[0] = 0;
+  if(!headers || !name || (out && !out_size)) return 0;
+  if(out) out[0] = 0;
   name_len = strlen(name);
   line = strstr(headers, "\r\n");
   if(!line) return 0;
@@ -437,6 +439,7 @@ header_value(const char *headers, const char *name, char *out,
       while(value < end && (*value == ' ' || *value == '\t')) value++;
       while(end > value && (end[-1] == ' ' || end[-1] == '\t')) end--;
       size_t value_len = (size_t)(end - value);
+      if(!out) return 1;
       if(value_len == 0 || value_len >= out_size) return 0;
       memcpy(out, value, value_len);
       out[value_len] = 0;
@@ -955,6 +958,11 @@ client_thread(void *arg) {
       goto done;
     }
     memcpy(req.path, decoded_path, strlen(decoded_path) + 1);
+    if(!strcmp(req.method, "GET") &&
+       (!strcmp(req.path, "/fs") || !strncmp(req.path, "/fs/", 4))) {
+      if(!header_value(buf, "If-Range", NULL, 0))
+        (void)header_value(buf, "Range", req.range, sizeof(req.range));
+    }
 
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
     char encodings[256];

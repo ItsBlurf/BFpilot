@@ -14,6 +14,7 @@ typedef struct http_request {
   char path[1024];
   char query[16384];
   char action[64];
+  char range[128];
 } http_request_t;
 
 typedef void (*websrv_ready_cb_t)(unsigned short port, void *arg);

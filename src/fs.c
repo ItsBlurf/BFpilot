@@ -25,6 +25,7 @@
 #include "remote_io.h"
 #include "transfer.h"
 #include "websrv.h"
+#include "web_range.h"
 
 
 /* Download path buffer — larger sequential reads reduce syscall/PFS overhead */
@@ -345,30 +346,32 @@ file_request(const http_request_t *req, const char *path) {
   }
 
   size_t file_size = (size_t)st.st_size;
-  off_t offset = 0;
-  size_t content_size = file_size;
+  size_t offset, content_size;
+  char extra[BFPILOT_RANGE_HEADERS_SIZE];
+  int status = web_file_range(req->range, file_size, &offset, &content_size, extra);
 
   /* Support ?tail=N to serve only the last N bytes of the file (for log viewing) */
   char tail_str[32];
-  if(websrv_get_query_arg(req, "tail", tail_str, sizeof(tail_str))) {
+  if(status == 200 && websrv_get_query_arg(req, "tail", tail_str, sizeof(tail_str))) {
     size_t tail_bytes = (size_t)strtoull(tail_str, NULL, 10);
     if(tail_bytes > 0 && tail_bytes < file_size) {
-      offset = (off_t)(file_size - tail_bytes);
+      offset = file_size - tail_bytes;
       content_size = tail_bytes;
     }
   }
 
   /* Seek to offset if tailing */
-  if(offset > 0 && lseek(fd, offset, SEEK_SET) < 0) {
+  if(offset > 0 && lseek(fd, (off_t)offset, SEEK_SET) < 0) {
     close(fd);
     return websrv_send_error_json(req->fd, 500, strerror(errno));
   }
 
   const char *mime = mime_get_type(path);
-  if(websrv_send_headers(req->fd, 200, mime ? mime : "application/octet-stream",
-                         content_size, NULL) != 0) {
+  int headers = websrv_send_headers(req->fd, status, mime ? mime : "application/octet-stream",
+                                     content_size, extra);
+  if(headers || !content_size || !strcmp(req->method, "HEAD")) {
     close(fd);
-    return -1;
+    return headers;
   }
 
   int buffer_aligned = 0;
@@ -380,7 +383,7 @@ file_request(const http_request_t *req, const char *path) {
 
 
 #ifdef POSIX_FADV_SEQUENTIAL
-  (void)posix_fadvise(fd, offset, (off_t)content_size,
+  (void)posix_fadvise(fd, (off_t)offset, (off_t)content_size,
                       POSIX_FADV_SEQUENTIAL);
 #endif
 

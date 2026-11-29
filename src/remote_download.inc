@@ -1,5 +1,7 @@
 /* Included after the shared download/TAR framing helpers. Only mixed/remote
  * downloads use this endpoint path; local sequential fast paths are retained. */
+#include "web_range.h"
+
 struct remote_stream {
   const http_request_t *request;
   bfpilot_io_t *endpoint;
@@ -11,14 +13,14 @@ struct remote_stream {
 };
 
 static int remote_stream_file(struct remote_stream *stream, const char *path,
-                               const struct stat *expected, off_t offset) {
+                               const struct stat *expected, off_t offset,
+                               unsigned long long left) {
   bfpilot_io_file_t *file = NULL;
   struct stat opened;
   int rc = bfpilot_io_open(stream->endpoint, path, O_RDONLY, 0, &file);
   if (!rc) rc = bfpilot_io_fstat(file, &opened);
   if (!rc && !remote_identity(expected, &opened, 1)) rc = -ESTALE;
   if (!rc && offset) rc = bfpilot_io_seek(file, offset);
-  unsigned long long left = (unsigned long long)(expected->st_size - offset);
   while (!rc && left) {
     if (stream->counted && job_cancelled()) { rc = -ECANCELED; break; }
     size_t want = left > stream->capacity ? stream->capacity : (size_t)left;
@@ -63,19 +65,26 @@ int transfer_remote_file_request(const http_request_t *req, const char *path) {
   struct stat st;
   int rc = bfpilot_io_endpoint(path, &stream.endpoint);
   if (!rc) rc = bfpilot_io_lstat(stream.endpoint, path, &st);
-  if (!rc && (!S_ISREG(st.st_mode) || st.st_size < 0)) rc = -EINVAL;
-  off_t offset = 0;
+  if (!rc && (!S_ISREG(st.st_mode) || st.st_size < 0 ||
+      (uintmax_t)st.st_size > SIZE_MAX)) rc = -EINVAL;
+  size_t offset = 0, length = 0;
+  char extra[BFPILOT_RANGE_HEADERS_SIZE];
+  int status = rc ? 400 : web_file_range(req->range, (size_t)st.st_size,
+                                        &offset, &length, extra);
   char text[32];
-  if (!rc && websrv_get_query_arg(req, "tail", text, sizeof(text))) {
+  if (!rc && status == 200 && websrv_get_query_arg(req, "tail", text, sizeof(text))) {
     char *end;
     errno = 0;
     unsigned long long tail = strtoull(text, &end, 10);
     if (errno || end == text || *end) rc = -EINVAL;
-    else if (tail && tail < (unsigned long long)st.st_size)
-      offset = st.st_size - (off_t)tail;
+    else if (tail && tail < (unsigned long long)st.st_size) {
+      offset = (size_t)st.st_size - (size_t)tail;
+      length = (size_t)tail;
+    }
   }
+  int send_body = length && strcmp(req->method, "HEAD");
   int aligned = 0;
-  if (!rc) {
+  if (!rc && send_body) {
     stream.buffer = alloc_aligned_io_buffer(stream.capacity, &aligned);
     if (!stream.buffer) rc = -ENOMEM;
   }
@@ -88,10 +97,10 @@ int transfer_remote_file_request(const http_request_t *req, const char *path) {
   }
   websrv_conn_set_keep_alive(0);
   const char *mime = mime_get_type(path);
-  if (websrv_send_headers(req->fd, 200, mime ? mime : "application/octet-stream",
-                          (size_t)(st.st_size - offset), NULL))
+  if (websrv_send_headers(req->fd, status, mime ? mime : "application/octet-stream",
+                          length, extra))
     rc = -(errno ? errno : EPIPE);
-  if (!rc) rc = remote_stream_file(&stream, path, &st, offset);
+  if (!rc && send_body) rc = remote_stream_file(&stream, path, &st, (off_t)offset, length);
   stream.stats.elapsed_ms = monotonic_ms() - start;
   stream.stats.buffer_size = stream.capacity;
   stream.stats.buffer_aligned = aligned;
@@ -124,7 +133,7 @@ static int remote_tar_entry(const char *path, const char *relative,
   atomic_fetch_add(&g_job.total_bytes, (long)st->st_size);
   if (tar_send_header(stream->request, name, st, '0', st->st_size))
     return -(errno ? errno : EPIPE);
-  int rc = remote_stream_file(stream, path, st, 0);
+  int rc = remote_stream_file(stream, path, st, 0, (unsigned long long)st->st_size);
   if (!rc && tar_send_zeros(stream->request, (512 - (st->st_size % 512)) % 512))
     rc = -(errno ? errno : EPIPE);
   return rc;
@@ -151,7 +160,8 @@ static int remote_download_request(const http_request_t *req, char **paths,
     job_set_current(paths[0]);
     if (websrv_send_headers(req->fd, 200, "application/octet-stream",
                             (size_t)first.st_size, extra)) rc = -(errno ? errno : EPIPE);
-    if (!rc) rc = remote_stream_file(&stream, paths[0], &first, 0);
+    if (!rc) rc = remote_stream_file(&stream, paths[0], &first, 0,
+                                      (unsigned long long)first.st_size);
     goto done;
   }
   bfpilot_io_end(stream.endpoint);
