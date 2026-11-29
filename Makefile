@@ -32,6 +32,16 @@ LLVM_BINDIR ?= $(shell "$(LLVM_CONFIG)" --bindir 2>/dev/null || dirname "$$(comm
 export LLVM_BINDIR
 export LLVM_CONFIG
 
+# Optional read-only FTP/WebDAV adapter, pending saved-connection UI wiring.
+ifneq ($(strip $(BFPILOT_NET_CURL_PREFIX)),)
+NET_CURL_ROOT := $(subst \,/,$(BFPILOT_NET_CURL_PREFIX))
+NET_CURL_LIBRARY := $(NET_CURL_ROOT)/lib/libcurl.a
+empty :=
+space := $(empty) $(empty)
+NET_CURL_PREREQ := $(subst $(space),\$(space),$(NET_CURL_LIBRARY))
+NET_CURL_LINK := "$(NET_CURL_LIBRARY)"
+endif
+
 ifneq ($(strip $(PS5_PAYLOAD_SDK)),)
 TOOLCHAIN_STAMP := build/toolchain.json
 TOOLCHAIN_ID := $(shell $(PYTHON) scripts/build_toolchain.py --stamp $(TOOLCHAIN_STAMP) --sdk "$(PS5_PAYLOAD_SDK)" --llvm-bindir "$(LLVM_BINDIR)")
@@ -42,7 +52,7 @@ endif
 # These values enter the main payload through CFLAGS. Keep incremental builds
 # from retaining the previous candidate's advertised version or listen port.
 APP_BUILD_STAMP := build/app-config
-APP_BUILD_CONFIG := $(VERSION_TAG) $(BUILD_VERSION) $(WEB_PORT)
+APP_BUILD_CONFIG := $(VERSION_TAG) $(BUILD_VERSION) $(WEB_PORT) $(NET_CURL_ROOT)
 ifneq ($(APP_BUILD_CONFIG),$(file <$(APP_BUILD_STAMP)))
 $(file >$(APP_BUILD_STAMP),$(APP_BUILD_CONFIG))
 endif
@@ -92,6 +102,9 @@ WEB_SRCS += src/pkg_remote.c
 WEB_SRCS += src/pkg_worker_client.c
 WEB_SRCS += src/pkg_source_client.c src/pkg_source_codec.c src/pkg_source_wire_io.c
 WEB_SRCS += src/appinst_direct.c
+ifneq ($(NET_CURL_ROOT),)
+WEB_SRCS += src/net_io.c third_party/yxml/yxml.c
+endif
 
 ARCHIVE_WORKER_SRCS := src/archive_worker.cpp
 
@@ -184,6 +197,10 @@ BFPILOT_CFLAGS += -DBFPILOT_DEBUG_NOTIFICATIONS=0
 BFPILOT_CFLAGS += -DBFPILOT_BOOT_NOTIFY=0
 BFPILOT_CFLAGS += -DBFPILOT_FULL_ARCHIVE_EMBED=1
 BFPILOT_CFLAGS += -Ithird_party/libsmb2/include
+ifneq ($(NET_CURL_ROOT),)
+BFPILOT_CFLAGS += -DBFPILOT_ENABLE_NET_READ=1 -DCURL_STATICLIB
+BFPILOT_CFLAGS += -I"$(NET_CURL_ROOT)/include" -Ithird_party/yxml
+endif
 # Tile registration and the embedded PKG worker are always in this one file.
 # Match established PS5 payloads by linking AppInst together with SceIpmi.
 BFPILOT_CFLAGS += -DBFPILOT_ENABLE_INTEGRATED_ARCHIVE=$(ENABLE_ARCHIVE)
@@ -320,13 +337,13 @@ build/bfpilot-archive/%.o: %.c Makefile compile_wrapper.py
 	$(call run,$(CC_CMD) $(ARCHIVE_WORKER_CFLAGS) $(ARCHIVE_WORKER_DEFINES) $(ARCHIVE_SEVENZ_DEFINES) $(ARCHIVE_WORKER_INCLUDES) -DBFPILOT_ARCHIVE_INTEGRATED=1 -c $< -o $@)
 
 ifeq ($(HOST_IS_WINDOWS),1)
-$(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY)
-	$(file >build/bfpilot-link.rsp,$(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY))
+$(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ)
+	$(file >build/bfpilot-link.rsp,$(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK))
 	$(call run,$(WINDOWS_CXX_LD_CMD) -o $@ $(WINDOWS_CXX_LINK_PREFIX) @build/bfpilot-link.rsp $(WINDOWS_CXX_LINK_SUFFIX))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 else
-$(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY)
-	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) -lSceAppInstUtil $(ARCHIVE_WORKER_LDFLAGS))
+$(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ)
+	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) -lSceAppInstUtil $(ARCHIVE_WORKER_LDFLAGS))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 

@@ -9,6 +9,12 @@ typedef struct bfpilot_io_file bfpilot_io_file_t;
 typedef struct bfpilot_io_dir bfpilot_io_dir_t;
 /* One worker owns each endpoint and its handles. All failures are -errno. */
 int bfpilot_io_endpoint(const char *path, bfpilot_io_t **out);
+int bfpilot_io_virtual_path(const char *path);
+#ifdef BFPILOT_ENABLE_NET_READ
+#include "net_io.h"
+int bfpilot_io_network_endpoint(const char *root, const bfpilot_net_config_t *,
+                               bfpilot_io_t **out);
+#endif
 void bfpilot_io_end(bfpilot_io_t *endpoint);
 int bfpilot_io_remote(const bfpilot_io_t *endpoint);
 const char *bfpilot_io_root(const bfpilot_io_t *endpoint);

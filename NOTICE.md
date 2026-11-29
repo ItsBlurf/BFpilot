@@ -18,6 +18,12 @@ their own licenses and notices.
   LGPL-2.1-or-later and its bundled per-file terms. Keep the corresponding
   library source, local changes and complete build/relink inputs available.
   The BFpilot SMB adapter is independently authored under BFpilot's MIT license.
+- **Yoran Heling:** `third_party/yxml` is MIT-licensed and pinned to
+  [57497cd](https://github.com/getdnsapi/yxml/commit/57497cdcacb6e5538e6bf6dad0b274896d9b3962).
+  Its source and notice are included as separate dependency files.
+- **Daniel Stenberg and curl contributors:** the optional FTP/WebDAV adapter
+  was built with [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0).
+  libcurl retains the [curl license](https://curl.se/docs/copyright.html).
 
 ## References and acknowledgments
 

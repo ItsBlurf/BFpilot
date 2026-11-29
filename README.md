@@ -62,6 +62,15 @@ make inspect-imports
 Windows: set `PS5_PAYLOAD_SDK` and run `build.cmd` from a configured toolchain
 environment. Output: `bfpilot.elf`.
 
+To build the optional read-only FTP/WebDAV adapter for development, download
+the official [curl 8.23.0 source archive](https://github.com/curl/curl/releases/tag/curl-8_23_0).
+On Linux or WSL, run `bash scripts/build_net_curl.sh ps5 curl-8.23.0.tar.xz <new-build-directory>`
+with the PS5 SDK and LLVM configured. The script checks the archive SHA-256 and
+keeps the build outside the SDK. Pass the resulting `install` directory as
+`BFPILOT_NET_CURL_PREFIX` when running Make (or `build.cmd` with a Windows-readable
+prefix). The adapter currently supports plain FTP with MLSD and HTTP WebDAV.
+Saved connections and file-manager routes for these backends are still pending.
+
 ## Documentation
 
 - [Archives](docs/ARCHIVE_EXTRACTION.md)
