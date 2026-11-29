@@ -92,6 +92,40 @@ int main(int argc, char **argv) {
   assert(!bfpilot_io_remove(endpoint, destination, 0));
   bfpilot_io_end(endpoint);
 
+  char source_path[160] = "/tmp/bfpilot-webdav-copy-XXXXXX";
+  int source = mkstemp(source_path);
+  assert(source >= 0 && write(source, payload, length) == (ssize_t)length);
+  assert(!close(source));
+  struct copy_arg copy = {0};
+  snprintf(copy.src, sizeof(copy.src), "%s", source_path);
+  snprintf(copy.dst, sizeof(copy.dst), "%s", root);
+  assert(job_begin("copy") && remote_copy_run(&copy) == 0);
+  job_end(0, NULL);
+  assert(atomic_load(&g_job.done_files) == 1);
+  assert(atomic_load(&g_job.written_bytes) == (long)length);
+  char copied_path[256];
+  assert(join_path_checked(copied_path, sizeof(copied_path), root,
+                           path_basename(source_path)) == 0);
+  assert(!bfpilot_io_endpoint(copied_path, &endpoint));
+  assert(!bfpilot_io_open(endpoint, copied_path, O_RDONLY, 0, &file));
+  assert(bfpilot_io_read(file, readback, length) == (ssize_t)length);
+  assert(!memcmp(payload, readback, length));
+  assert(!bfpilot_io_close(file));
+  assert(!bfpilot_io_remove(endpoint, copied_path, 0));
+  bfpilot_io_end(endpoint);
+
+  copy.is_move = 1;
+  assert(job_begin("move") && remote_copy_run(&copy) == 0);
+  job_end(0, NULL);
+  assert(access(source_path, F_OK) && errno == ENOENT);
+  assert(!bfpilot_io_endpoint(copied_path, &endpoint));
+  assert(!bfpilot_io_open(endpoint, copied_path, O_RDONLY, 0, &file));
+  assert(bfpilot_io_read(file, readback, length) == (ssize_t)length);
+  assert(!memcmp(payload, readback, length));
+  assert(!bfpilot_io_close(file));
+  assert(!bfpilot_io_remove(endpoint, copied_path, 0));
+  bfpilot_io_end(endpoint);
+
   bfpilot_net_t *net = NULL;
   bfpilot_net_config_t config;
   assert(!bfpilot_net_record_config(&record, &config) && !bfpilot_net_open(&config, &net));
@@ -100,6 +134,6 @@ int main(int argc, char **argv) {
   bfpilot_net_close(net);
   assert(!bfpilot_net_record_remove(record.id));
   assert(!atomic_load(&g_job.busy));
-  puts("PASS real WebDAV upload, lost HTTP reply receipt, no-clobber, disconnect, exact bytes and stage cleanup");
+  puts("PASS WebDAV lost-reply upload, no-clobber, disconnect, local copy/move, exact bytes and stage cleanup");
   return 0;
 }

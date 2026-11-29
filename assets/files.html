@@ -2789,7 +2789,8 @@
       status.appendChild(document.createTextNode(
         names + (count > 3 ? ' +' + (count - 3) + formatText(' more') : '')
       ));
-      el('paste').disabled = state.readOnly;
+      el('paste').disabled = state.readOnly &&
+        (!state.networkActions.upload || clipboard.entries.some(entry => entry.dir));
       el('clear-clipboard').disabled = false;
     }
 
@@ -3430,6 +3431,11 @@
           }
         } catch (err) {
           if (err.errno === 17 || err.message === 'destination already exists') {
+            if (state.networkProtocols.length > 1 && /^\/net(\/|$)/.test(target)) {
+              toast('Choose an unused destination filename', 'err');
+              completed = false;
+              break;
+            }
             const filename = entry.name;
             const isDir = entry.dir;
             const typeStr = isDir ? formatText('Folder') : formatText('File');

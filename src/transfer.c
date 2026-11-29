@@ -2567,8 +2567,10 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
     return serve_error(req, 400, "bad src/dst");
   }
   if(!strcmp(src, dst)) return serve_error(req, 400, "src == dst");
-  if(bfpilot_io_network_path(dst) || (is_move && bfpilot_io_network_path(src)))
-    return serve_error(req, 409, "FTP and WebDAV connections are read-only");
+  if(is_move && bfpilot_io_network_path(src))
+    return serve_error(req, 409, "Move from FTP or WebDAV is currently unavailable. Copy the file first.");
+  if(overwrite && bfpilot_io_network_path(dst))
+    return serve_error(req, 409, "This connection requires an unused destination filename");
 
   const char *base = path_basename(src);
   char final_dst[1024];

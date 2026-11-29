@@ -71,12 +71,24 @@ static const struct stat *remote_record_find(struct remote_copy *copy,
   }
   return NULL;
 }
+#ifdef BFPILOT_ENABLE_NET_READ
+static ssize_t remote_copy_upload_read(void *buffer, size_t size, void *context) {
+  if (job_cancelled()) return -ECANCELED;
+  ssize_t count = bfpilot_io_read(context, buffer, size);
+  if (count > 0) {
+    atomic_fetch_add(&g_job.read_bytes, (long)count);
+    atomic_fetch_add(&g_job.copied_bytes, (long)count);
+  }
+  return count;
+}
+#endif
+
 static int remote_copy_file(struct remote_copy *copy, const char *source,
                             const char *destination,
                             const struct stat *expected) {
   bfpilot_io_file_t *in = NULL, *out = NULL;
   unsigned char *buffer = NULL;
-  int rc = 0, created = 0;
+  int rc = 0, created = 0, streamed = 0;
   if (expected->st_size < 0 ||
       expected->st_size > LONG_MAX - atomic_load(&g_job.total_bytes) ||
       atomic_load(&g_job.total_files) == INT_MAX)
@@ -117,7 +129,26 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     if (!rc && !remote_identity(expected, &opened, 1))
       rc = -EAGAIN;
   }
-  if (!rc) {
+#ifdef BFPILOT_ENABLE_NET_READ
+  streamed = bfpilot_io_can_create_file(copy->destination);
+  if (!rc && streamed) {
+    rc = bfpilot_io_store_new(copy->destination, destination, expected->st_size,
+                              remote_copy_upload_read, remote_cancelled, in);
+    if (!rc) {
+      created = 1;
+      if (!strcmp(destination, copy->stage))
+        copy->stage_owned = 1;
+      atomic_fetch_add(&g_job.written_bytes, (long)expected->st_size);
+      struct stat staged;
+      rc = bfpilot_io_lstat(copy->destination, destination, &staged);
+      if (!rc && (!S_ISREG(staged.st_mode) || staged.st_size != expected->st_size))
+        rc = -EIO;
+    } else if (rc == -EINPROGRESS) {
+      bfpilot_log("network stage publication unconfirmed stage=%s", destination);
+    }
+  }
+#endif
+  if (!rc && !streamed) {
     rc = bfpilot_io_open(copy->destination, destination,
                          O_WRONLY | O_CREAT | O_EXCL, 0600, &out);
     if (!rc) {
@@ -126,13 +157,13 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
         copy->stage_owned = 1;
     }
   }
-  if (!rc) {
+  if (!rc && !streamed) {
     buffer = malloc(1024U * 1024U);
     if (!buffer)
       rc = -ENOMEM;
   }
   unsigned long long done = 0;
-  while (!rc && done < (unsigned long long)expected->st_size) {
+  while (!rc && !streamed && done < (unsigned long long)expected->st_size) {
     if (job_cancelled()) {
       rc = -ECANCELED;
       break;
@@ -174,9 +205,9 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     if (!rc && !remote_identity(expected, &opened, 1))
       rc = -EAGAIN;
   }
-  if (!rc)
+  if (!rc && !streamed)
     rc = bfpilot_io_chmod_file(out, 0777);
-  if (!rc) {
+  if (!rc && !streamed) {
     rc = bfpilot_io_sync(out);
     if (!rc)
       atomic_fetch_add(&g_job.writeback_syncs, 1);
@@ -196,7 +227,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     job_set_error("source changed during transfer: %s", source);
   if (rc) {
     atomic_fetch_add(&g_job.failed_files, 1);
-    if (created)
+    if (created && (!streamed || !copy->stage_owned))
       (void)bfpilot_io_remove(copy->destination, destination, 0);
   } else {
     atomic_fetch_add(&g_job.done_files, 1);
@@ -344,6 +375,14 @@ static int remote_copy_run(struct copy_arg *arg) {
     rc = bfpilot_io_endpoint(arg->dst, &copy.destination);
   if (!rc)
     rc = bfpilot_io_lstat(copy.source, arg->src, &source);
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && bfpilot_io_network_path(arg->dst) &&
+      (!bfpilot_io_can_create_file(copy.destination) ||
+       !S_ISREG(source.st_mode) || arg->overwrite)) {
+    job_set_error("WebDAV transfers require a regular file and an unused destination");
+    rc = -ENOTSUP;
+  }
+#endif
   if (!rc && arg->is_move && !strcmp(arg->src, bfpilot_io_root(copy.source)))
     rc = -EPERM;
   if (!rc && !S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode))
