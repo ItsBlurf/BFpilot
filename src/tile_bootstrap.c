@@ -16,12 +16,12 @@ static atomic_int g_tile_started;
 static atomic_int g_tile_busy;
 
 static void *
-tile_thread(void *unused) {
-  (void)unused;
+tile_thread(void *argument) {
+  unsigned short port = (unsigned short)(uintptr_t)argument;
   bfpilot_appinst_result_t result;
   bfpilot_launcher_diag_t diag;
   memset(&diag, 0, sizeof(diag));
-  int rc = bfpilot_appinst_install_tile(&result);
+  int rc = bfpilot_appinst_install_tile(port, &result);
 
   diag.launcher_enabled = 1;
   diag.launcher_attempted = 1;
@@ -54,7 +54,7 @@ tile_thread(void *unused) {
 }
 
 void
-bfpilot_tile_bootstrap_try(void) {
+bfpilot_tile_bootstrap_try(unsigned short port) {
   int expected = 0;
   if(!atomic_compare_exchange_strong(&g_tile_started, &expected, 1)) return;
   atomic_store(&g_tile_busy, 1);
@@ -73,7 +73,7 @@ bfpilot_tile_bootstrap_try(void) {
     bfpilot_log("tile bootstrap: could not initialize thread attributes rc=%d",
                 rc);
   }
-  rc = pthread_create(&thread, thread_attr, tile_thread, NULL);
+  rc = pthread_create(&thread, thread_attr, tile_thread, (void *)(uintptr_t)port);
   if(thread_attr) pthread_attr_destroy(&attr);
   if(rc == 0) {
     pthread_detach(thread);

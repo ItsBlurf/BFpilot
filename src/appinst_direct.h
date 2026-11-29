@@ -29,7 +29,7 @@ typedef struct bfpilot_appinst_result {
   bfpilot_pkg_outcome_t pkg_outcome;
 } bfpilot_appinst_result_t;
 
-int bfpilot_appinst_install_tile(bfpilot_appinst_result_t *result);
+int bfpilot_appinst_install_tile(unsigned short port, bfpilot_appinst_result_t *result);
 int bfpilot_appinst_install_pkg(const char *path, const char *content_name,
                                 bfpilot_appinst_result_t *result);
 int bfpilot_appinst_busy(void);

@@ -5392,7 +5392,8 @@
         const status = el('status');
         status.classList.add('ready');
         status.querySelector('span:last-child').textContent = formatText('Ready');
-        el('build').textContent = (info.tag || 'bfpilot') + formatText(' / port 5905');
+        const port = info.port || window.location.port;
+        el('build').textContent = (info.tag || 'bfpilot') + (port ? ' / port ' + port : '');
       }).catch(() => {
         el('status').querySelector('span:last-child').textContent = formatText('Offline');
       });

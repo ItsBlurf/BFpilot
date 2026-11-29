@@ -26,6 +26,7 @@
 #include "appinst_direct.h"
 #include "diag.h"
 #include "fs.h"
+#include "listener_start.h"
 #include "path_ops.h"
 #include "pkg_install.h"
 #include "tile_bootstrap.h"
@@ -60,7 +61,7 @@ static __thread int g_tls_keep_alive = 0;
 static int             g_websrv_srvfd = -1;
 static pthread_mutex_t g_websrv_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int g_websrv_exit_requested;
-static unsigned short  g_websrv_port = BFPILOT_WEB_PORT;
+static atomic_ushort   g_websrv_port = BFPILOT_WEB_PORT;
 static pthread_mutex_t g_launcher_lock = PTHREAD_MUTEX_INITIALIZER;
 static bfpilot_launcher_diag_t g_launcher_diag = {
   .launcher_enabled = 1,
@@ -86,14 +87,6 @@ websrv_set_launcher_diag(const bfpilot_launcher_diag_t *diag) {
   g_launcher_diag = *diag;
   g_launcher_diag.launcher_enabled = diag->launcher_enabled;
   pthread_mutex_unlock(&g_launcher_lock);
-}
-
-
-void
-websrv_set_runtime_port(unsigned short port) {
-  if(port != 0) {
-    g_websrv_port = port;
-  }
 }
 
 
@@ -978,12 +971,10 @@ done:
 
 
 int
-websrv_listen(unsigned short port, websrv_ready_cb_t ready_cb,
+websrv_listen(unsigned short port, unsigned short last_port,
+              websrv_ready_cb_t ready_cb,
               void *ready_arg) {
-  struct sockaddr_in server_addr;
   int srvfd;
-
-  websrv_set_runtime_port(port);
 
   signal(SIGPIPE, SIG_IGN);
 
@@ -1006,10 +997,6 @@ websrv_listen(unsigned short port, websrv_ready_cb_t ready_cb,
     close(srvfd);
     return -err;
   }
-
-#ifdef SO_REUSEPORT
-  setsockopt(srvfd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
-#endif
 
   /*
    * SO_RCVBUF on the LISTENING socket (before bind/listen).
@@ -1045,13 +1032,10 @@ websrv_listen(unsigned short port, websrv_ready_cb_t ready_cb,
     }
   }
 
-  memset(&server_addr, 0, sizeof(server_addr));
-  server_addr.sin_family = AF_INET;
-  server_addr.sin_addr.s_addr = htonl(INADDR_ANY);
-  server_addr.sin_port = htons(port);
-
-  if(bind(srvfd, (struct sockaddr *)&server_addr, sizeof(server_addr)) != 0) {
-    int err = errno;
+  unsigned short requested_port = port;
+  int bind_rc = bfpilot_bind_web_port(srvfd, &port, last_port);
+  if(bind_rc) {
+    int err = -bind_rc;
     bfpilot_diag_set_last_errno(err);
     bfpilot_diag_set_bind_rc(-err);
     bfpilot_log("bind port %u rc=%d errno=%d",
@@ -1061,7 +1045,9 @@ websrv_listen(unsigned short port, websrv_ready_cb_t ready_cb,
     return -err;
   }
   bfpilot_diag_set_bind_rc(0);
-  bfpilot_log("bind port %u rc=0", (unsigned int)port);
+  bfpilot_diag_set_last_errno(0);
+  bfpilot_log("bind port %u rc=0 preferred=%u", (unsigned int)port,
+              (unsigned int)requested_port);
 
   if(listen(srvfd, BFPILOT_LISTEN_BACKLOG) != 0) {
     int err = errno;

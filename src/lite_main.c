@@ -27,6 +27,7 @@
 #include "appinst_direct.h"
 #include "boot_marker.h"
 #include "diag.h"
+#include "listener_start.h"
 #include "notify.h"
 #include "paths.h"
 #include "search.h"
@@ -38,8 +39,10 @@
 #define BFPILOT_RELOAD_TOKEN "bs5fm-local-reload"
 
 #ifndef BFPILOT_WEB_PORT
-#define BFPILOT_WEB_PORT 5905
+#define BFPILOT_WEB_PORT BFPILOT_DEFAULT_WEB_PORT
 #endif
+
+#define BFPILOT_LAST_DEFAULT_WEB_PORT 5912
 
 #ifndef BFPILOT_PAYLOAD_NAME
 #define BFPILOT_PAYLOAD_NAME "bfpilot"
@@ -84,7 +87,7 @@ detect_lan_ip(char *out, size_t out_size) {
 
 typedef struct ready_state {
   char ip[64];
-  int notified;
+  int started;
   unsigned short port;
 } ready_state_t;
 
@@ -113,14 +116,16 @@ parse_port_value(const char *value, unsigned short fallback) {
 
 
 static unsigned short
-runtime_port_requested(int argc, char **argv) {
+runtime_port_requested(int argc, char **argv, int *explicit_port) {
   unsigned short port = BFPILOT_WEB_PORT;
 
   for(int i = 1; i < argc; i++) {
     if(!argv || !argv[i]) continue;
-    if(!strcmp(argv[i], "--port") && i + 1 < argc) {
-      port = parse_port_value(argv[++i], port);
+    if(!strcmp(argv[i], "--port")) {
+      *explicit_port = 1;
+      if(i + 1 < argc) port = parse_port_value(argv[++i], port);
     } else if(!strncmp(argv[i], "--port=", 7)) {
+      *explicit_port = 1;
       port = parse_port_value(argv[i] + 7, port);
     }
   }
@@ -128,14 +133,13 @@ runtime_port_requested(int argc, char **argv) {
   return port;
 }
 
-
 static int
 local_http_get(unsigned short port, const char *path, char *out,
                size_t out_size) {
   if(out_size == 0) return -1;
   out[0] = 0;
 
-  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  int fd = bfpilot_connect_loopback(port, 1000);
   if(fd < 0) return -1;
 
   struct timeval timeout;
@@ -143,17 +147,6 @@ local_http_get(unsigned short port, const char *path, char *out,
   timeout.tv_usec = 0;
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
-
-  struct sockaddr_in addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(port);
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-
-  if(connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-    close(fd);
-    return -1;
-  }
 
   char request[256];
   int n = snprintf(request, sizeof(request),
@@ -232,11 +225,8 @@ old_server_busy(unsigned short port) {
 
 static int
 wait_for_old_server_down(unsigned short port) {
-  char response[512];
   for(int i = 0; i < 30; i++) {
-    if(local_http_get(port, "/api/status", response, sizeof(response)) != 0) {
-      return 1;
-    }
+    if(bfpilot_loopback_listener_absent(port)) return 1;
     usleep(100000);
   }
   return 0;
@@ -249,24 +239,27 @@ handoff_existing_server(unsigned short port) {
   if(local_http_get(port, "/api/status", response, sizeof(response)) != 0) {
     return 0;
   }
-  if(!strstr(response, "\"name\":\"BFpilot\"") &&
-     !strstr(response, "\"name\":\"BS5FileManager\"")) {
+  const char *body = strstr(response, "\r\n\r\n");
+  if(!body || !strstr(response, "200 OK") ||
+     (!strstr(body, "\"name\":\"BFpilot\"") &&
+      !strstr(body, "\"name\":\"BS5FileManager\""))) {
     bfpilot_log("handoff: port %u belongs to a different service; leaving it "
                 "running", (unsigned int)port);
-    bfpilot_notify("BFpilot reload blocked",
-                   "Port is used by another service");
-    return -1;
+    return 0;
   }
 
-  long old_pid = json_long_field(response, "pid");
+  long old_pid = json_long_field(body, "pid");
+  long reported_port = json_long_field(body, "port");
+  if(old_pid <= 0 || (reported_port > 0 && reported_port != port)) {
+    bfpilot_log("handoff: invalid peer identity on port %u", (unsigned int)port);
+    return -1;
+  }
   bfpilot_log("handoff: existing BFpilot-compatible server pid=%ld port=%u",
               old_pid, (unsigned int)port);
-  bfpilot_notify("BFpilot reload: old server detected",
-                 old_pid >= 0 ? "Attempting clean shutdown" :
-                 "Attempting clean shutdown; old pid unknown");
   if(old_pid == (long)getpid()) {
     return 0;
   }
+  bfpilot_notify("BFpilot reload: old server detected", "Attempting clean shutdown");
 
   if(old_server_busy(port)) {
     bfpilot_notify("BFpilot reload blocked",
@@ -299,6 +292,7 @@ handoff_existing_server(unsigned short port) {
 static void
 on_web_ready(unsigned short port, void *arg) {
   ready_state_t *state = arg;
+  state->port = port;
   char url[128];
 
   snprintf(url, sizeof(url), "Open http://%s:%u/",
@@ -307,13 +301,17 @@ on_web_ready(unsigned short port, void *arg) {
   bfpilot_checkpoint("web server ready");
   bfpilot_log("web ui ready http://%s:%u/", state->ip, (unsigned int)port);
 
-  if(!state->notified) {
+  if(!state->started) {
     bfpilot_notify("BFpilot started", url);
-    state->notified = 1;
+    state->started = 1;
+#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+    int archive_daemon_rc = bfpilot_archive_start_daemon();
+    bfpilot_log("archive daemon start rc=%d", archive_daemon_rc);
+#endif
   }
 
   /* Run direct AppInst work only after the file manager is already ready. */
-  bfpilot_tile_bootstrap_try();
+  bfpilot_tile_bootstrap_try(port);
 
   debug_notify("BFpilot debug", "web server ready");
 }
@@ -340,8 +338,10 @@ main(int argc, char **argv) {
   ready_state_t ready;
   memset(&ready, 0, sizeof(ready));
   detect_lan_ip(ready.ip, sizeof(ready.ip));
-  ready.port = runtime_port_requested(argc, argv);
-  websrv_set_runtime_port(ready.port);
+  int explicit_port = 0;
+  ready.port = runtime_port_requested(argc, argv, &explicit_port);
+  unsigned short last_port = !explicit_port && ready.port == BFPILOT_DEFAULT_WEB_PORT
+      ? BFPILOT_LAST_DEFAULT_WEB_PORT : ready.port;
   bfpilot_log("runtime web_port=%u", (unsigned int)ready.port);
   bfpilot_log("runtime architecture=single_distribution_elf "
               "appinst=direct_tile+embedded_pkg_worker archive=integrated");
@@ -363,7 +363,7 @@ main(int argc, char **argv) {
   puts("  packages: integrated local PKG submission");
   puts("  payloads: double-click .elf/.bin to load via elfldr :9021");
   printf("  data dir: %s (only)\n", BFPILOT_DATA_DIR);
-  printf("  web ui: http://%s:%u/\n", ready.ip, (unsigned int)ready.port);
+  printf("  preferred port: %u\n", (unsigned int)ready.port);
   puts("  inject/deploy port: 9021");
   puts("");
 
@@ -387,7 +387,11 @@ main(int argc, char **argv) {
 
   bfpilot_checkpoint("handoff check");
   debug_notify("BFpilot debug", "handoff check");
-  int handoff_status = handoff_existing_server(ready.port);
+  int handoff_status = 0;
+  for(unsigned int port = ready.port; port <= last_port; port++) {
+    handoff_status = handoff_existing_server((unsigned short)port);
+    if(handoff_status) break;
+  }
   bfpilot_log("handoff_existing_server rc=%d", handoff_status);
   if(handoff_status < 0) {
     bfpilot_checkpoint("handoff blocked");
@@ -396,40 +400,47 @@ main(int argc, char **argv) {
     return 0;
   }
 
-#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
-  int archive_daemon_rc = bfpilot_archive_start_daemon();
-  bfpilot_log("archive daemon start rc=%d", archive_daemon_rc);
-#endif
+  int owner = bfpilot_listener_lock(BFPILOT_DATA_DIR "/.listener-owner", 30);
+  if(owner < 0) {
+    bfpilot_log("listener ownership unavailable rc=%d", owner);
+    bfpilot_notify("BFpilot could not start", "Another BFpilot instance may still be running");
+    payload_exit(0);
+    return 0;
+  }
 
   while(1) {
     bfpilot_checkpoint("web listen starting");
-    int rc = websrv_listen(ready.port, on_web_ready, &ready);
+    int rc = websrv_listen(ready.port, ready.started ? ready.port : last_port,
+                            on_web_ready, &ready);
     bfpilot_log("websrv_listen returned rc=%d", rc);
     if(websrv_exit_requested()) {
       bfpilot_checkpoint("web shutdown requested");
       puts("  web ui: shutdown requested");
       break;
     }
-    if(!ready.notified) {
+    if(!ready.started) {
       char msg[128];
-      snprintf(msg, sizeof(msg), "port %u error %d, retrying",
-               (unsigned int)ready.port, -rc);
+      snprintf(msg, sizeof(msg), "Ports %u-%u: error %d",
+               (unsigned int)ready.port, (unsigned int)last_port, -rc);
       bfpilot_notify("BFpilot could not start", msg);
-      ready.notified = 1;
+      close(owner);
+      payload_exit(0);
+      return 0;
     }
     sleep(rc == -EADDRINUSE || rc == -EACCES ? 5 : 2);
   }
 
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
   bfpilot_archive_stop_daemon();
-#endif
   if(!transfer_archive_busy()) {
     int archive_service_stop_rc = bfpilot_full_archive_stop();
     bfpilot_log("full archive service stop rc=%d", archive_service_stop_rc);
   }
+#endif
   int pkg_worker_stop_rc = bfpilot_pkg_worker_stop();
   bfpilot_log("pkg worker stop rc=%d", pkg_worker_stop_rc);
   bfpilot_search_shutdown();
+  close(owner);
   payload_exit(0);
   return 0;
 }

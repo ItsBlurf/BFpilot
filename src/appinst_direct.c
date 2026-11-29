@@ -28,6 +28,7 @@
 #include "diag.h"
 #include "paths.h"
 #include "firmware.h"
+#include "tile_param.h"
 
 #define PS5_SHELLCORE_AUTHID UINT64_C(0x3800000000000010)
 #define PS5_SYSTEM_INSTALL_AUTHID UINT64_C(0x4801000000000013)
@@ -342,7 +343,8 @@ write_atomic(const char *temporary, const char *destination,
 }
 
 static int
-install_tile_locked(bfpilot_appinst_result_t *result) {
+install_tile_locked(const unsigned char *param, size_t param_size,
+                    bfpilot_appinst_result_t *result) {
   char app_dir[256];
   char sce_sys_dir[256];
   char param_path[320];
@@ -386,12 +388,14 @@ install_tile_locked(bfpilot_appinst_result_t *result) {
   int rc = mkdir_checked(BFPILOT_APP_ROOT);
   if(rc == 0) rc = mkdir_checked(app_dir);
   if(rc == 0) rc = mkdir_checked(sce_sys_dir);
-  if(rc == 0) rc = write_atomic(param_tmp, param_path, bfpilot_param_json,
-                                bfpilot_param_json_size);
-  if(rc == 0) rc = write_atomic(icon_tmp, icon_path, bfpilot_icon0_png,
-                                bfpilot_icon0_png_size);
-  if(rc == 0) rc = write_atomic(pic1_tmp, pic1_path, bfpilot_pic1_png,
-                                bfpilot_pic1_png_size);
+  /* A previous registration cannot certify assets from a failed refresh. */
+  if(rc == 0 && unlink(marker_path) && errno != ENOENT) rc = -errno;
+  if(rc == 0 && !file_matches(param_path, param, param_size))
+    rc = write_atomic(param_tmp, param_path, param, param_size);
+  if(rc == 0 && !file_matches(icon_path, bfpilot_icon0_png, bfpilot_icon0_png_size))
+    rc = write_atomic(icon_tmp, icon_path, bfpilot_icon0_png, bfpilot_icon0_png_size);
+  if(rc == 0 && !file_matches(pic1_path, bfpilot_pic1_png, bfpilot_pic1_png_size))
+    rc = write_atomic(pic1_tmp, pic1_path, bfpilot_pic1_png, bfpilot_pic1_png_size);
   if(rc != 0) return rc;
   chmod(app_dir, 0755);
   chmod(sce_sys_dir, 0755);
@@ -425,9 +429,19 @@ install_tile_locked(bfpilot_appinst_result_t *result) {
 }
 
 int
-bfpilot_appinst_install_tile(bfpilot_appinst_result_t *result) {
+bfpilot_appinst_install_tile(unsigned short port, bfpilot_appinst_result_t *result) {
   if(!result) return -EINVAL;
   result_init(result);
+  unsigned char dynamic_param[1024];
+  const unsigned char *param;
+  size_t param_size;
+  int rc = bfpilot_tile_param_for_port(bfpilot_param_json, bfpilot_param_json_size,
+                                      port, dynamic_param, sizeof(dynamic_param),
+                                      &param, &param_size);
+  if(rc) {
+    result->result = rc;
+    return rc;
+  }
   char app_dir[256];
   char param_path[320];
   char icon_path[320];
@@ -441,7 +455,7 @@ bfpilot_appinst_install_tile(bfpilot_appinst_result_t *result) {
   snprintf(marker_path, sizeof(marker_path), BFPILOT_APP_ROOT "/%s/.bfpilot-registered",
            BFPILOT_APP_TITLE_ID);
 
-  if(file_matches(param_path, bfpilot_param_json, bfpilot_param_json_size) &&
+  if(file_matches(param_path, param, param_size) &&
      file_matches(icon_path, bfpilot_icon0_png, bfpilot_icon0_png_size) &&
      file_matches(pic1_path, bfpilot_pic1_png, bfpilot_pic1_png_size) &&
      file_matches(marker_path, g_tile_registration_marker,
@@ -455,8 +469,8 @@ bfpilot_appinst_install_tile(bfpilot_appinst_result_t *result) {
 
   pthread_mutex_lock(&g_appinst_lock);
   atomic_store(&g_appinst_busy, 1);
-  int rc = initialize_locked(result);
-  if(rc == 0) rc = install_tile_locked(result);
+  rc = initialize_locked(result);
+  if(rc == 0) rc = install_tile_locked(param, param_size, result);
   result->result = rc;
   atomic_store(&g_appinst_busy, 0);
   pthread_mutex_unlock(&g_appinst_lock);

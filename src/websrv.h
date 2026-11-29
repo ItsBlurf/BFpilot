@@ -63,12 +63,11 @@ int websrv_get_query_arg(const http_request_t *req, const char *name,
 
 void websrv_url_decode(char *out, size_t out_size, const char *in);
 
-int websrv_listen(unsigned short port, websrv_ready_cb_t ready_cb,
+int websrv_listen(unsigned short port, unsigned short last_port,
+                  websrv_ready_cb_t ready_cb,
                   void *ready_arg);
 
 void websrv_set_launcher_diag(const bfpilot_launcher_diag_t *diag);
-
-void websrv_set_runtime_port(unsigned short port);
 
 void websrv_request_exit(void);
 
