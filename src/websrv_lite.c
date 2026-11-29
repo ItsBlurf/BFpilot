@@ -33,6 +33,9 @@
 #include "transfer.h"
 #include "version.h"
 #include "websrv.h"
+#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+#include "web_gzip.h"
+#endif
 
 
 #define HEADER_MAX 65536
@@ -57,6 +60,10 @@
 #endif
 
 static __thread int g_tls_keep_alive = 0;
+#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+static __thread int g_tls_list_request;
+static __thread int g_tls_allow_gzip;
+#endif
 
 static int             g_websrv_srvfd = -1;
 static pthread_mutex_t g_websrv_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -238,7 +245,24 @@ websrv_write_chunk_end(int fd) {
 int
 websrv_send(int fd, int status, const char *mime,
             const void *data, size_t size) {
-  if(websrv_send_headers(fd, status, mime, size, NULL) != 0) return -1;
+  const char *extra = NULL;
+#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+  if(g_tls_list_request && status == 200 && mime && !strcmp(mime, "application/json")) {
+    extra = "Vary: Accept-Encoding\r\n";
+    if(g_tls_allow_gzip && size >= 16U * 1024U) {
+      size_t length;
+      unsigned char *encoded = web_gzip_smaller(data, size, &length);
+      if(encoded) {
+        int rc = websrv_send_headers(fd, status, mime, length,
+                                     "Vary: Accept-Encoding\r\nContent-Encoding: gzip\r\n");
+        if(!rc) rc = websrv_write_all(fd, encoded, length);
+        free(encoded);
+        return rc;
+      }
+    }
+  }
+#endif
+  if(websrv_send_headers(fd, status, mime, size, extra) != 0) return -1;
   if(size == 0) return 0;
   return websrv_write_all(fd, data, size);
 }
@@ -932,6 +956,13 @@ client_thread(void *arg) {
     }
     memcpy(req.path, decoded_path, strlen(decoded_path) + 1);
 
+#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+    char encodings[256];
+    g_tls_list_request = !strcmp(req.method, "GET") && !strcmp(req.path, "/api/fs/list");
+    g_tls_allow_gzip = g_tls_list_request &&
+        header_value(buf, "Accept-Encoding", encodings, sizeof(encodings)) &&
+        web_gzip_accepted(encodings);
+#endif
     size_t content_size = content_length_from_headers(buf);
     size_t body_in_buf = used - (size_t)header_end;
     size_t initial_size =
