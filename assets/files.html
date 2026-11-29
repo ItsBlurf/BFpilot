@@ -345,6 +345,27 @@
       white-space: nowrap;
     }
 
+    .folder-filter {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 200px;
+      max-width: 280px;
+    }
+
+    .folder-filter[hidden] { display: none; }
+
+    .folder-filter .path {
+      min-width: 0;
+      height: 32px;
+    }
+
+    .folder-filter-empty {
+      padding: 0 12px;
+      color: var(--muted);
+    }
+
     .actions {
       display: flex;
       position: relative;
@@ -1179,6 +1200,10 @@
           <button id="new-text">New Text File</button>
           <button id="upload-files" class="warn">Upload Files</button>
         </span>
+        <div id="folder-filter-tools" class="folder-filter" role="group" aria-label="Folder filter">
+          <input id="folder-filter" class="path" name="folder-filter" type="text" aria-label="Filter this folder by name" placeholder="Filter this folder…" autocomplete="off" spellcheck="false">
+          <button id="folder-filter-clear" type="button" aria-label="Clear folder filter" disabled>Clear</button>
+        </div>
         <span id="selection" class="count" aria-live="polite">No selection</span>
         <span id="context-actions" class="action-group context-actions" hidden>
           <button id="open-folder" title="Open the selected folder">Open</button>
@@ -1531,6 +1556,8 @@
       path: '/data',
       focusedIndex: 0,
       entries: [],
+      folderEntries: [],
+      folderFilter: '',
       places: [
         { label: formatText('Root'), path: '/', kind: 'root' },
         { label: formatText('Homebrew'), path: '/data/homebrew', kind: 'homebrew' },
@@ -1689,6 +1716,8 @@
        value for API round-trips and decode only what the user sees. */
     function displayFsText(value) {
       const text = String(value || '');
+      // The byte tokens share this UTF-16 lead surrogate.
+      if (!text.includes('\uDB80')) return text;
       let output = '';
       let bytes = [];
       const flush = () => {
@@ -1854,7 +1883,31 @@
       try {
         localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(state.sort));
       } catch (err) {}
-      state.entries = sortEntries(state.entries);
+      if (state.search.active) {
+        state.entries = sortEntries(state.entries);
+      } else {
+        state.folderEntries = sortEntries(state.folderEntries);
+        applyFolderFilter();
+      }
+      drawList();
+    }
+
+    function applyFolderFilter() {
+      const query = state.folderFilter.trim().toLowerCase();
+      state.entries = query ? state.folderEntries.filter((entry) =>
+        displayFsText(entry.displayName || entry.name || '').toLowerCase().includes(query)
+      ) : state.folderEntries;
+    }
+
+    function changeFolderFilter(value) {
+      if (state.search.active || state.loadingPath || state.folderFilter === value) return;
+      state.folderFilter = value;
+      applyFolderFilter();
+      if (state.selected.size) {
+        state.selected = new Set(selectedEntries().map(entryKey));
+      }
+      state.focusedIndex = state.entries.length && state.path !== '/' ? 1 : 0;
+      el('list').scrollTop = 0;
       drawList();
     }
 
@@ -2826,6 +2879,8 @@
 
     function drawList() {
       const list = el('list');
+      el('folder-filter-tools').hidden = state.search.active;
+      el('folder-filter-clear').disabled = !state.folderFilter;
       list.textContent = '';
 
       const head = document.createElement('div');
@@ -2865,16 +2920,19 @@
       const scroller = document.createElement('div');
       scroller.className = 'virtual-scroller';
 
-      let items = [];
-      if (!state.search.active && state.path !== '/') {
-        items.push({ name: '..', dir: true, isParent: true });
-      }
-      items = items.concat(state.entries);
+      const items = getVisibleItems();
 
       const rowHeight = fileRowHeight();
       scroller.style.height = (items.length * rowHeight) + 'px';
       scroller.style.position = 'relative';
       list.appendChild(scroller);
+      if (!state.search.active && state.folderFilter.trim() && !state.entries.length) {
+        const empty = document.createElement('p');
+        empty.className = 'folder-filter-empty';
+        empty.setAttribute('role', 'status');
+        empty.textContent = formatText('No names match this filter.');
+        list.appendChild(empty);
+      }
 
       const parent = list;
 
@@ -3111,7 +3169,14 @@
         const data = await api('/api/fs/list?path=' + encodeURIComponent(targetPath));
         state.path = targetPath;
         savePath(state.path);
-        state.entries = sortEntries(data.entries || []);
+        if (state.path !== previousPath) {
+          state.folderFilter = '';
+          el('folder-filter').value = '';
+        } else {
+          el('folder-filter').value = state.folderFilter;
+        }
+        state.folderEntries = sortEntries(data.entries || []);
+        applyFolderFilter();
         state.focusedIndex = 0;
         state.selected.clear();
         drawList();
@@ -3128,6 +3193,7 @@
         state.entries = previousEntries;
         state.selected = previousSelection;
         state.search.active = previousSearchActive;
+        el('folder-filter').value = state.folderFilter;
         setPathInput(previousPath);
         drawList();
         toast(err.message, 'err');
@@ -4843,6 +4909,22 @@
         if (event.key === 'Enter') runSearch();
         if (event.key === 'Escape') clearSearch();
       });
+      const folderFilter = el('folder-filter');
+      function clearFolderFilter() {
+        if (state.loadingPath) return;
+        folderFilter.focus();
+        folderFilter.value = '';
+        changeFolderFilter('');
+      }
+      folderFilter.addEventListener('input', () => changeFolderFilter(folderFilter.value));
+      folderFilter.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && folderFilter.value) {
+          event.preventDefault();
+          event.stopPropagation();
+          clearFolderFilter();
+        }
+      });
+      el('folder-filter-clear').addEventListener('click', clearFolderFilter);
 
       el('new-folder').addEventListener('click', makeFolder);
       el('new-text').addEventListener('click', makeTextFile);
