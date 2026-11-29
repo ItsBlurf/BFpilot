@@ -55,6 +55,11 @@ int bfpilot_smb_path(const char *path) {
   return 0;
 }
 
+int bfpilot_io_network_path(const char *path) {
+  (void)path;
+  return 0;
+}
+
 int bfpilot_smb_list(const char *path, int (*entry)(const bfpilot_smb_entry_t *, void *),
                      void *context) {
   (void)path;
