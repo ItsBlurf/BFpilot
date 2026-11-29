@@ -66,6 +66,14 @@ static void exercise(bfpilot_net_protocol_t protocol, const char *server) {
   assert(bfpilot_io_virtual_path("/net/test") && bfpilot_io_remote(endpoint));
   assert(!strcmp(bfpilot_io_root(endpoint), "/net/test"));
   assert(bfpilot_io_lstat(endpoint, "/net/other/transfer.bin", &st) == -EXDEV);
+  bfpilot_io_space_t space;
+  rc = bfpilot_io_space(endpoint, "/net/test", &space);
+  if (protocol == BFPILOT_NET_WEBDAV) {
+    assert(!rc && space.total == 8388608 && space.available == 6291456);
+    assert(space.free_bytes == space.available);
+  } else {
+    assert(rc == -ENOTSUP);
+  }
   bfpilot_io_dir_t *dir = NULL;
   assert(!bfpilot_io_opendir(endpoint, "/net/test", &dir));
   memset(&seen, 0, sizeof(seen));

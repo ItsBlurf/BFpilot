@@ -214,7 +214,20 @@ int bfpilot_io_space(bfpilot_io_t *endpoint, const char *path,
                      bfpilot_io_space_t *out) {
   if(!endpoint || !path || !out)return -EINVAL;
   memset(out,0,sizeof(*out));
-  if(network_endpoint(endpoint))return -ENOTSUP;
+#ifdef BFPILOT_ENABLE_NET_READ
+  if(network_endpoint(endpoint)) {
+    const char *relative = network_relative(endpoint, path);
+    if(!relative) return -EXDEV;
+    uint64_t used = 0, available = 0;
+    int rc = bfpilot_net_space(endpoint->network, relative, &used, &available);
+    if(rc) return rc;
+    if(used > UINT64_MAX - available) return -EOVERFLOW;
+    out->total = used + available;
+    out->available = available;
+    out->free_bytes = available;
+    return 0;
+  }
+#endif
   uint64_t block,blocks,free_blocks,available_blocks;
   if(endpoint->smb) {
     const char *relative;int rc=remote_path(endpoint,path,&relative);

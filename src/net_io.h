@@ -2,6 +2,7 @@
 #define BFPILOT_NET_IO_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -20,13 +21,22 @@ typedef struct {
 
 typedef struct bfpilot_net bfpilot_net_t;
 typedef int (*bfpilot_net_entry_t)(const char *, const struct stat *, void *);
+typedef ssize_t (*bfpilot_net_source_t)(void *, size_t, void *);
 
 /* Each caller owns its endpoint. Paths are relative to its configured root. */
 int bfpilot_net_open(const bfpilot_net_config_t *, bfpilot_net_t **);
 void bfpilot_net_close(bfpilot_net_t *);
 int bfpilot_net_list(bfpilot_net_t *, const char *, bfpilot_net_entry_t, void *);
 int bfpilot_net_stat(bfpilot_net_t *, const char *, struct stat *);
+int bfpilot_net_space(bfpilot_net_t *, const char *, uint64_t *used,
+                     uint64_t *available);
 ssize_t bfpilot_net_read(bfpilot_net_t *, const char *, const struct stat *,
                         off_t, void *, size_t);
+int bfpilot_net_mkdir(bfpilot_net_t *, const char *);
+int bfpilot_net_unlink(bfpilot_net_t *, const char *);
+int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace);
+/* The source returns bytes read or -errno. Create-only is available on WebDAV. */
+int bfpilot_net_store(bfpilot_net_t *, const char *, off_t, int create_only,
+                      bfpilot_net_source_t, int (*cancelled)(void *), void *);
 
 #endif

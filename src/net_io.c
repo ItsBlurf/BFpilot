@@ -18,6 +18,8 @@
 #define NET_PATH_MAX 1024
 #define NET_LIST_MAX (8u * 1024u * 1024u)
 #define NET_READ_MAX (2u * 1024u * 1024u)
+#define NET_URL_MAX (288 + NET_PATH_MAX * 3 + 2)
+#define NET_ETAG_MAX 256
 
 struct bfpilot_net {
   bfpilot_net_protocol_t protocol;
@@ -154,12 +156,12 @@ static int unreserved(unsigned char c) {
          (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
 }
 
-static int prepare(bfpilot_net_t *net, const char *path, int collection) {
+static int resource_url(const bfpilot_net_t *net, const char *path, int collection,
+                        char url[NET_URL_MAX]) {
   char resource[NET_PATH_MAX];
   int rc = resource_path(net, path, resource);
   if (rc)
     return rc;
-  char url[sizeof(net->origin) + NET_PATH_MAX * 3 + 2];
   size_t pos = strlen(net->origin);
   memcpy(url, net->origin, pos);
   static const char hex[] = "0123456789ABCDEF";
@@ -175,6 +177,14 @@ static int prepare(bfpilot_net_t *net, const char *path, int collection) {
   if (collection && url[pos - 1] != '/')
     url[pos++] = '/';
   url[pos] = 0;
+  return 0;
+}
+
+static int prepare(bfpilot_net_t *net, const char *path, int collection) {
+  char url[NET_URL_MAX];
+  int rc = resource_url(net, path, collection, url);
+  if (rc)
+    return rc;
   CURL *easy = net->session;
   curl_easy_reset(easy);
 #define SETOPT(option, value) do { \
@@ -269,11 +279,20 @@ static void stat_entry(const bfpilot_net_t *net, const char *path, int dir,
   st->st_mtime = modified;
 }
 
+struct dav_quota {
+  uint64_t used;
+  uint64_t available;
+  int has_used;
+  int has_available;
+};
+
 struct listing {
   bfpilot_net_t *net;
   const char *path;
   bfpilot_net_entry_t entry;
   void *context;
+  char *direct_etag;
+  struct dav_quota *direct_quota;
 };
 
 static int emit_entry(const struct listing *list, const char *name,
@@ -353,9 +372,137 @@ static int ftp_listing(const struct listing *list, char *data) {
   return 0;
 }
 
+static char *ftp_list_field(char **cursor) {
+  char *start = *cursor + strspn(*cursor, " \t");
+  char *end = start + strcspn(start, " \t");
+  *cursor = end + (*end != 0);
+  *end = 0;
+  return start;
+}
+
+static time_t ftp_list_time(int year, int month, int day, int hour, int minute) {
+  if (year < 1900 || year > 9999 || month < 1 || month > 12 ||
+      day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59)
+    return 0;
+  struct tm tm = {
+    .tm_year = year - 1900, .tm_mon = month - 1, .tm_mday = day,
+    .tm_hour = hour, .tm_min = minute,
+  };
+  time_t value = timegm(&tm);
+  if (tm.tm_mon != month - 1 || tm.tm_mday != day || value < 0)
+    return 0;
+  return value;
+}
+
+static time_t ftp_unix_list_time(const char *month, const char *day,
+                                 const char *clock_or_year) {
+  static const char *months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  int month_number = 0;
+  for (int i = 0; i < 12; ++i) {
+    if (!strcasecmp(month, months[i])) {
+      month_number = i + 1;
+      break;
+    }
+  }
+  uint64_t day_number, year;
+  if (!month_number || decimal(day, 31, &day_number))
+    return 0;
+  if (strlen(clock_or_year) == 4 && !decimal(clock_or_year, 9999, &year))
+    return ftp_list_time((int)year, month_number, (int)day_number, 0, 0);
+
+  int hour, minute, last = 0;
+  if (sscanf(clock_or_year, "%2d:%2d%n", &hour, &minute, &last) != 2 ||
+      clock_or_year[last])
+    return 0;
+  time_t now = time(NULL);
+  struct tm current;
+  if (!gmtime_r(&now, &current))
+    return 0;
+  int current_year = current.tm_year + 1900;
+  time_t value = ftp_list_time(current_year, month_number, (int)day_number,
+                               hour, minute);
+  return value > now + 86400
+      ? ftp_list_time(current_year - 1, month_number, (int)day_number, hour, minute)
+      : value;
+}
+
+static int ftp_unix_list_entry(const struct listing *list, char *line) {
+  char *cursor = line;
+  const char *mode = ftp_list_field(&cursor);
+  if (strlen(mode) < 10)
+    return -EPROTO;
+  /* Ignore links and special entries. LIST does not identify their targets
+   * well enough to use them as files or follow them during a tree walk. */
+  if (mode[0] != 'd' && mode[0] != '-')
+    return 0;
+  const char *links = ftp_list_field(&cursor);
+  const char *owner = ftp_list_field(&cursor);
+  const char *group = ftp_list_field(&cursor);
+  const char *length = ftp_list_field(&cursor);
+  const char *month = ftp_list_field(&cursor);
+  const char *day = ftp_list_field(&cursor);
+  const char *clock_or_year = ftp_list_field(&cursor);
+  uint64_t size;
+  if (!*links || !*owner || !*group || !*clock_or_year ||
+      decimal(length, INT64_MAX, &size) || !*cursor)
+    return -EPROTO;
+  if (!strcmp(cursor, ".") || !strcmp(cursor, ".."))
+    return 0;
+  return emit_entry(list, cursor, mode[0] == 'd', size,
+                    ftp_unix_list_time(month, day, clock_or_year));
+}
+
+static int ftp_dos_list_entry(const struct listing *list, char *line) {
+  char *cursor = line;
+  const char *date = ftp_list_field(&cursor);
+  const char *clock = ftp_list_field(&cursor);
+  const char *length = ftp_list_field(&cursor);
+  int month, day, year, hour, minute, date_end = 0, clock_end = 0;
+  if (sscanf(date, "%2d-%2d-%4d%n", &month, &day, &year, &date_end) != 3 ||
+      date[date_end] ||
+      sscanf(clock, "%2d:%2d%n", &hour, &minute, &clock_end) != 2 ||
+      (strcasecmp(clock + clock_end, "AM") && strcasecmp(clock + clock_end, "PM")) ||
+      hour < 1 || hour > 12 || year < 0)
+    return -EPROTO;
+  if (year < 100)
+    year += year < 70 ? 2000 : 1900;
+  hour = hour % 12 + (!strcasecmp(clock + clock_end, "PM") ? 12 : 0);
+  int directory = !strcasecmp(length, "<DIR>");
+  uint64_t size = 0;
+  cursor += strspn(cursor, " \t");
+  if ((!directory && decimal(length, INT64_MAX, &size)) || !*cursor)
+    return -EPROTO;
+  if (!strcmp(cursor, ".") || !strcmp(cursor, ".."))
+    return 0;
+  return emit_entry(list, cursor, directory, size,
+                    ftp_list_time(year, month, day, hour, minute));
+}
+
+static int ftp_legacy_listing(const struct listing *list, char *data) {
+  for (char *line, *save = NULL; (line = strtok_r(data, "\n", &save)); data = NULL) {
+    size_t size = strlen(line);
+    if (size && line[size - 1] == '\r')
+      line[--size] = 0;
+    if (!size || !strncmp(line, "total ", 6))
+      continue;
+    int rc;
+    if (strchr("-dlbcps", line[0]))
+      rc = ftp_unix_list_entry(list, line);
+    else if (line[0] >= '0' && line[0] <= '9')
+      rc = ftp_dos_list_entry(list, line);
+    else
+      return -EPROTO;
+    if (rc)
+      return rc;
+  }
+  return 0;
+}
+
 enum dav_field {
   DAV_OTHER, DAV_ROOT, DAV_RESPONSE, DAV_HREF, DAV_PROPSTAT, DAV_PROP,
-  DAV_STATUS, DAV_RESOURCETYPE, DAV_COLLECTION, DAV_LENGTH, DAV_MODIFIED
+  DAV_STATUS, DAV_RESOURCETYPE, DAV_COLLECTION, DAV_LENGTH, DAV_MODIFIED, DAV_ETAG,
+  DAV_QUOTA_USED, DAV_QUOTA_AVAILABLE
 };
 
 struct dav_props {
@@ -364,6 +511,8 @@ struct dav_props {
   int has_size;
   uint64_t size;
   time_t modified;
+  char etag[NET_ETAG_MAX];
+  struct dav_quota quota;
 };
 
 static enum dav_field dav_tag(enum dav_field parent, const char *name) {
@@ -379,6 +528,9 @@ static enum dav_field dav_tag(enum dav_field parent, const char *name) {
   if (parent == DAV_RESOURCETYPE && !strcmp(name, "collection")) return DAV_COLLECTION;
   if (parent == DAV_PROP && !strcmp(name, "getcontentlength")) return DAV_LENGTH;
   if (parent == DAV_PROP && !strcmp(name, "getlastmodified")) return DAV_MODIFIED;
+  if (parent == DAV_PROP && !strcmp(name, "getetag")) return DAV_ETAG;
+  if (parent == DAV_PROP && !strcmp(name, "quota-used-bytes")) return DAV_QUOTA_USED;
+  if (parent == DAV_PROP && !strcmp(name, "quota-available-bytes")) return DAV_QUOTA_AVAILABLE;
   return DAV_OTHER;
 }
 
@@ -387,6 +539,19 @@ static int dav_status(const char *text) {
   return !strncmp(text, "HTTP/", 5) && code && strlen(code) >= 4 && code[1] == '2' &&
          code[2] >= '0' && code[2] <= '9' && code[3] >= '0' && code[3] <= '9' &&
          (!code[4] || code[4] == ' ');
+}
+
+static int strong_etag(const char *value) {
+  size_t length = strlen(value);
+  if (length < 2 || length >= NET_ETAG_MAX ||
+      value[0] != '"' || value[length - 1] != '"')
+    return 0;
+  for (size_t i = 1; i + 1 < length; ++i) {
+    unsigned char ch = (unsigned char)value[i];
+    if (ch < 0x21 || ch > 0x7e || ch == '"')
+      return 0;
+  }
+  return 1;
 }
 
 static int dav_entry(const struct listing *list, const char *requested,
@@ -414,9 +579,14 @@ static int dav_entry(const struct listing *list, const char *requested,
     if (direct && !strcmp(requested, path)) {
       if (!properties->directory && !properties->has_size)
         rc = -ENOTSUP;
-      else
+      else {
         stat_entry(list->net, list->path, properties->directory, properties->size,
                    properties->modified, direct);
+        if (list->direct_etag)
+          strcpy(list->direct_etag, properties->etag);
+        if (list->direct_quota)
+          *list->direct_quota = properties->quota;
+      }
     } else if (!direct && !strncmp(path, requested, size) &&
                ((size == 1 && requested[0] == '/') || path[size] == '/')) {
       const char *name = path + size + (size != 1);
@@ -477,7 +647,9 @@ static int dav_listing(const struct listing *list, const struct body *body,
       }
     } else if (token == YXML_CONTENT &&
                (fields[depth] == DAV_HREF || fields[depth] == DAV_STATUS ||
-                fields[depth] == DAV_LENGTH || fields[depth] == DAV_MODIFIED)) {
+                fields[depth] == DAV_LENGTH || fields[depth] == DAV_MODIFIED ||
+                fields[depth] == DAV_ETAG || fields[depth] == DAV_QUOTA_USED ||
+                fields[depth] == DAV_QUOTA_AVAILABLE)) {
       size_t chunk = strlen(parser.data);
       if (chunk >= sizeof(content) - used)
         return -EOVERFLOW;
@@ -503,6 +675,17 @@ static int dav_listing(const struct listing *list, const struct body *body,
         if (pending.modified == (time_t)-1)
           pending.modified = 0;
         break;
+      case DAV_ETAG:
+        if (strong_etag(value))
+          strcpy(pending.etag, value);
+        break;
+      case DAV_QUOTA_USED:
+        pending.quota.has_used = !decimal(value, UINT64_MAX, &pending.quota.used);
+        break;
+      case DAV_QUOTA_AVAILABLE:
+        pending.quota.has_available =
+            !decimal(value, UINT64_MAX, &pending.quota.available);
+        break;
       case DAV_PROPSTAT:
         if (pending.success) {
           chosen.success = 1;
@@ -513,6 +696,16 @@ static int dav_listing(const struct listing *list, const struct body *body,
           }
           if (pending.modified)
             chosen.modified = pending.modified;
+          if (pending.etag[0])
+            strcpy(chosen.etag, pending.etag);
+          if (pending.quota.has_used) {
+            chosen.quota.used = pending.quota.used;
+            chosen.quota.has_used = 1;
+          }
+          if (pending.quota.has_available) {
+            chosen.quota.available = pending.quota.available;
+            chosen.quota.has_available = 1;
+          }
         }
         break;
       case DAV_RESPONSE:
@@ -539,7 +732,8 @@ static int append_header(struct curl_slist **headers, const char *value) {
   return 0;
 }
 
-static int listing_request(const struct listing *list, struct stat *direct) {
+static int listing_request_with_command(const struct listing *list,
+                                        struct stat *direct, const char *ftp_command) {
   bfpilot_net_t *net = list->net;
   int rc = prepare(net, list->path, net->protocol == BFPILOT_NET_FTP);
   if (rc)
@@ -552,9 +746,10 @@ static int listing_request(const struct listing *list, struct stat *direct) {
     return -ENOMEM;
   const char dav_body[] = "<?xml version=\"1.0\"?>"
     "<propfind xmlns=\"DAV:\"><prop><resourcetype/><getcontentlength/>"
-    "<getlastmodified/></prop></propfind>";
+    "<getlastmodified/><getetag/><quota-used-bytes/><quota-available-bytes/>"
+    "</prop></propfind>";
   if (net->protocol == BFPILOT_NET_FTP) {
-    if (curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, "MLSD") != CURLE_OK)
+    if (curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, ftp_command) != CURLE_OK)
       rc = -EIO;
   } else {
     rc = append_header(&headers, direct ? "Depth: 0" : "Depth: 1");
@@ -575,10 +770,16 @@ static int listing_request(const struct listing *list, struct stat *direct) {
     rc = body.error;
   if (!rc && memchr(body.bytes, 0, body.size))
     rc = -EPROTO;
+  if (net->protocol == BFPILOT_NET_FTP &&
+      (status == 500 || status == 501 || status == 502 || status == 504))
+    rc = -ENOSYS;
   if (!rc) {
     body.bytes[body.size] = 0;
     if (net->protocol == BFPILOT_NET_FTP)
-      rc = status >= 200 && status < 300 ? ftp_listing(list, body.bytes) : -ENOTSUP;
+      rc = status >= 200 && status < 300
+          ? (!strcmp(ftp_command, "MLSD") ? ftp_listing(list, body.bytes)
+                                          : ftp_legacy_listing(list, body.bytes))
+          : -ENOTSUP;
     else
       rc = status == 207 ? dav_listing(list, &body, direct) : -EPROTO;
   }
@@ -587,11 +788,22 @@ static int listing_request(const struct listing *list, struct stat *direct) {
   return rc;
 }
 
+static int listing_request(const struct listing *list, struct stat *direct) {
+  int rc = listing_request_with_command(list, direct, "MLSD");
+  if (rc != -ENOSYS)
+    return rc;
+  rc = listing_request_with_command(list, direct, "LIST -a");
+  return rc == -ENOSYS || rc == -ENOENT
+      ? listing_request_with_command(list, direct, "LIST") : rc;
+}
+
 int bfpilot_net_list(bfpilot_net_t *net, const char *path,
                       bfpilot_net_entry_t entry, void *context) {
   if (!net || !entry || !valid_path(path))
     return -EINVAL;
-  const struct listing list = {net, *path ? path : "/", entry, context};
+  const struct listing list = {
+    .net = net, .path = *path ? path : "/", .entry = entry, .context = context,
+  };
   return listing_request(&list, NULL);
 }
 
@@ -616,7 +828,7 @@ int bfpilot_net_stat(bfpilot_net_t *net, const char *path, struct stat *st) {
   if (!*path)
     path = "/";
   if (net->protocol == BFPILOT_NET_WEBDAV) {
-    const struct listing list = {net, path, NULL, NULL};
+    const struct listing list = {.net = net, .path = path};
     return listing_request(&list, st);
   }
   if (!strcmp(path, "/")) {
@@ -634,6 +846,27 @@ int bfpilot_net_stat(bfpilot_net_t *net, const char *path, struct stat *st) {
   struct stat_search lookup = {name, st, 0};
   int rc = bfpilot_net_list(net, parent, stat_child, &lookup);
   return rc ? rc : lookup.found ? 0 : -ENOENT;
+}
+
+int bfpilot_net_space(bfpilot_net_t *net, const char *path, uint64_t *used,
+                     uint64_t *available) {
+  if (!net || !used || !available || !valid_path(path))
+    return -EINVAL;
+  if (net->protocol != BFPILOT_NET_WEBDAV)
+    return -ENOTSUP;
+  struct dav_quota quota = {0};
+  struct stat st;
+  const struct listing list = {
+    .net = net, .path = *path ? path : "/", .direct_quota = &quota,
+  };
+  int rc = listing_request(&list, &st);
+  if (rc)
+    return rc;
+  if (!quota.has_used || !quota.has_available)
+    return -ENOTSUP;
+  *used = quota.used;
+  *available = quota.available;
+  return 0;
 }
 
 struct range_data {
@@ -711,5 +944,222 @@ ssize_t bfpilot_net_read(bfpilot_net_t *net, const char *path,
   if (range.output.size != length)
     return -EIO;
   return (ssize_t)length;
+}
+
+static int child_path(const char *path) {
+  return valid_path(path) && path[0] && strcmp(path, "/");
+}
+
+static size_t discard_response(char *data, size_t size, size_t count, void *unused) {
+  (void)data;
+  (void)unused;
+  return size * count;
+}
+
+static int net_mutation_request(bfpilot_net_t *net, const char *path,
+                                const char *method, struct curl_slist *headers) {
+  int ftp = net->protocol == BFPILOT_NET_FTP;
+  int rc = prepare(net, ftp ? "/" : path, ftp);
+  if (rc)
+    return rc;
+  CURL *easy = net->session;
+  if (ftp) {
+    SETOPT(CURLOPT_QUOTE, headers);
+    SETOPT(CURLOPT_NOBODY, 1L);
+  } else {
+    SETOPT(CURLOPT_CUSTOMREQUEST, method);
+    SETOPT(CURLOPT_HTTPHEADER, headers);
+  }
+  SETOPT(CURLOPT_WRITEFUNCTION, discard_response);
+  long status;
+  rc = perform(net, &status);
+  if (ftp)
+    return rc ? rc : status >= 200 && status < 300 ? 0 : -EIO;
+
+  if (status == 412)
+    return -EEXIST;
+  if (status == 423)
+    return -EBUSY;
+  if (status == 507)
+    return -ENOSPC;
+  if (rc)
+    return rc;
+  /* A WebDAV multi-status response can describe partial mutation. */
+  return status == 200 || status == 201 || status == 204 ? 0 : -EIO;
+}
+
+static int ftp_command(bfpilot_net_t *net, struct curl_slist **commands,
+                       const char *verb, const char *path) {
+  char resource[NET_PATH_MAX], command[NET_PATH_MAX + 8];
+  int rc = resource_path(net, path, resource);
+  if (rc)
+    return rc;
+  snprintf(command, sizeof(command), "%s %s", verb, resource);
+  return append_header(commands, command);
+}
+
+int bfpilot_net_mkdir(bfpilot_net_t *net, const char *path) {
+  if (!net || !child_path(path))
+    return -EINVAL;
+  struct curl_slist *commands = NULL;
+  int rc = net->protocol == BFPILOT_NET_FTP
+      ? ftp_command(net, &commands, "MKD", path) : 0;
+  if (!rc)
+    rc = net_mutation_request(net, path, "MKCOL", commands);
+  curl_slist_free_all(commands);
+  return rc;
+}
+
+int bfpilot_net_unlink(bfpilot_net_t *net, const char *path) {
+  if (!net || !child_path(path))
+    return -EINVAL;
+  struct curl_slist *commands = NULL;
+  int rc;
+  if (net->protocol == BFPILOT_NET_WEBDAV) {
+    struct stat st;
+    char etag[NET_ETAG_MAX] = "";
+    const struct listing list = {.net = net, .path = path, .direct_etag = etag};
+    rc = listing_request(&list, &st);
+    if (rc)
+      return rc;
+    if (!S_ISREG(st.st_mode))
+      return -EISDIR;
+    if (!etag[0])
+      return -ENOTSUP;
+    char match[sizeof("If-Match: ") + sizeof(etag)];
+    snprintf(match, sizeof(match), "If-Match: %s", etag);
+    rc = append_header(&commands, match);
+  } else {
+    rc = ftp_command(net, &commands, "DELE", path);
+  }
+  if (!rc)
+    rc = net_mutation_request(net, path, "DELETE", commands);
+  curl_slist_free_all(commands);
+  return rc == -EEXIST ? -ESTALE : rc;
+}
+
+int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,
+                       int replace) {
+  if (!net || !child_path(from) || !child_path(to) || !strcmp(from, to))
+    return -EINVAL;
+  struct curl_slist *headers = NULL;
+  int rc;
+  if (net->protocol == BFPILOT_NET_FTP) {
+    /* FTP has no interoperable atomic no-replace condition for RNTO. */
+    if (!replace)
+      return -ENOTSUP;
+    rc = ftp_command(net, &headers, "RNFR", from);
+    if (!rc)
+      rc = ftp_command(net, &headers, "RNTO", to);
+  } else {
+    char destination[sizeof("Destination: ") - 1 + NET_URL_MAX] = "Destination: ";
+    rc = resource_url(net, to, 0, destination + sizeof("Destination: ") - 1);
+    if (!rc)
+      rc = append_header(&headers, destination);
+    if (!rc)
+      rc = append_header(&headers, replace ? "Overwrite: T" : "Overwrite: F");
+  }
+  if (!rc)
+    rc = net_mutation_request(net, from, "MOVE", headers);
+  curl_slist_free_all(headers);
+  return rc;
+}
+
+struct upload_source {
+  bfpilot_net_source_t read;
+  int (*cancelled)(void *);
+  void *context;
+  off_t remaining;
+  int error;
+};
+
+static size_t upload_read(char *buffer, size_t size, size_t count, void *context) {
+  struct upload_source *source = context;
+  size_t length = size * count;
+  if ((uintmax_t)length > (uintmax_t)source->remaining)
+    length = (size_t)source->remaining;
+  if (!length)
+    return 0;
+  ssize_t received = source->read(buffer, length, source->context);
+  if (received <= 0 || (size_t)received > length) {
+    source->error = received < 0 ? (int)received : -EIO;
+    return CURL_READFUNC_ABORT;
+  }
+  source->remaining -= (off_t)received;
+  return (size_t)received;
+}
+
+static int upload_progress(void *context, curl_off_t download_total,
+                           curl_off_t download_now, curl_off_t upload_total,
+                           curl_off_t upload_now) {
+  (void)download_total;
+  (void)download_now;
+  (void)upload_total;
+  (void)upload_now;
+  struct upload_source *source = context;
+  if (!source->cancelled || !source->cancelled(source->context))
+    return 0;
+  source->error = -ECANCELED;
+  return 1;
+}
+
+static int store_request(bfpilot_net_t *net, const char *path, off_t length,
+                         struct upload_source *source, struct curl_slist *headers) {
+  int rc = prepare(net, path, 0);
+  if (rc)
+    return rc;
+  CURL *easy = net->session;
+  SETOPT(CURLOPT_UPLOAD, 1L);
+  SETOPT(CURLOPT_INFILESIZE_LARGE, (curl_off_t)length);
+  SETOPT(CURLOPT_READFUNCTION, upload_read);
+  SETOPT(CURLOPT_READDATA, source);
+  SETOPT(CURLOPT_WRITEFUNCTION, discard_response);
+  SETOPT(CURLOPT_NOPROGRESS, 0L);
+  SETOPT(CURLOPT_XFERINFOFUNCTION, upload_progress);
+  SETOPT(CURLOPT_XFERINFODATA, source);
+  SETOPT(CURLOPT_TIMEOUT_MS, 0L);
+  SETOPT(CURLOPT_LOW_SPEED_LIMIT, 1024L);
+  SETOPT(CURLOPT_LOW_SPEED_TIME, 45L);
+  if (net->protocol == BFPILOT_NET_WEBDAV)
+    SETOPT(CURLOPT_HTTPHEADER, headers);
+  long status;
+  rc = perform(net, &status);
+  if (source->error)
+    return source->error;
+  if (status == 412)
+    return -EEXIST;
+  if (status == 507)
+    return -ENOSPC;
+  if (rc && !source->remaining && (rc == -ETIMEDOUT || rc == -EIO))
+    return -EINPROGRESS;
+  if (rc)
+    return rc;
+  if (source->remaining)
+    return -EIO;
+  return net->protocol == BFPILOT_NET_FTP
+      ? (status >= 200 && status < 300 ? 0 : -EIO)
+      : (status == 200 || status == 201 || status == 204 ? 0 : -EIO);
+}
+
+int bfpilot_net_store(bfpilot_net_t *net, const char *path, off_t length,
+                      int create_only, bfpilot_net_source_t read,
+                      int (*cancelled)(void *), void *context) {
+  if (!net || !child_path(path) || length < 0 || !read)
+    return -EINVAL;
+  if (cancelled && cancelled(context))
+    return -ECANCELED;
+  struct curl_slist *headers = NULL;
+  int rc = 0;
+  if (create_only) {
+    if (net->protocol == BFPILOT_NET_FTP)
+      return -ENOTSUP;
+    rc = append_header(&headers, "If-None-Match: *");
+  }
+  if (!rc) {
+    struct upload_source source = {read, cancelled, context, length, 0};
+    rc = store_request(net, path, length, &source, headers);
+  }
+  curl_slist_free_all(headers);
+  return rc;
 }
 #undef SETOPT

@@ -1575,6 +1575,7 @@
       folderEntries: [],
       folderFilter: '',
       readOnly: false,
+      networkProtocol: '',
       unavailableShortcut: '',
       places: [
         { label: formatText('Root'), path: '/', kind: 'root' },
@@ -2005,7 +2006,9 @@
       }
       const share = currentShareRoot();
       if (share && state.networkSpace && state.networkSpace.path === share) {
-        items.push({ ...state.networkSpace, kind: 'smb' });
+        const place = state.places.find(item => item.path === share);
+        const label = place && place.label;
+        items.push({ ...state.networkSpace, label, kind: 'connection' });
       }
       if (!items.length) {
         const empty = document.createElement('span');
@@ -2018,9 +2021,10 @@
         item.type = 'button';
         item.className = 'storage-item-btn' + (cleanPath(place.path) === state.path ? ' active' : '');
         const title = document.createElement('strong');
-        title.textContent = place.kind === 'internal'
-          ? formatText('Data')
-          : place.kind === 'smb' ? 'SMB ' + displayFsText(place.path.split('/').pop()) : cleanPath(place.path);
+        title.textContent = place.kind === 'internal' ? formatText('Data') :
+          place.kind === 'connection' ? displayFsText(place.label ||
+            ((networkProtocolLabels[state.networkProtocol] || 'SMB') + ' ' + baseName(place.path))) :
+          cleanPath(place.path);
         item.appendChild(title);
         item.appendChild(document.createTextNode(': ' + (storageSummary(place) || 'unknown')));
         item.title = formatText('Go to ') + cleanPath(place.path);
@@ -2033,6 +2037,7 @@
 
     function currentShareRoot() {
       const parts = cleanPath(state.path).split('/');
+      if (parts[1] === 'net' && parts[2]) return parts.slice(0, 3).join('/');
       return parts[1] === 'smb' && parts[2] && parts[3]
         ? parts.slice(0, 4).join('/') : '';
     }
@@ -2173,6 +2178,12 @@
       el('network-connection-note').textContent = smb
         ? 'SMB uses signing or encryption unless unsigned access is enabled.'
         : 'FTP and HTTP WebDAV use an unencrypted connection. Saved folders are read-only.';
+    }
+
+    function entryPermissions(entry) {
+      if (!entry.remote) return formatMode(entry.mode);
+      const label = networkProtocolLabels[state.networkProtocol];
+      return label && label !== 'SMB' ? label + ' server permissions' : 'SMB server ACL';
     }
 
     function updateNetworkActions() {
@@ -2715,7 +2726,7 @@
           [formatText('Size'), exactSize(du.size)],
           [formatText('Files'), String(du.files || 0)],
           [formatText('Folders'), String(Math.max(0, (du.dirs || 0) - 1))],
-          [formatText('Permissions'), entry.remote ? formatText('SMB server ACL') : formatMode(entry.mode)],
+          [formatText('Permissions'), entryPermissions(entry)],
           [formatText('Path'), displayFsText(path)]
         ];
         const note = entry.remote ? formatText('Full remote folder size calculated.') : formatText('Full folder size calculated without following symbolic links or crossing mounts.');
@@ -2726,7 +2737,7 @@
           [formatText('Kind'), formatText('Folder')],
           [formatText('Size'), exactSize(entry.size)],
           [formatText('Modified'), formatDate(entry.mtime)],
-          [formatText('Permissions'), entry.remote ? formatText('SMB server ACL') : formatMode(entry.mode)],
+          [formatText('Permissions'), entryPermissions(entry)],
           [formatText('Path'), displayFsText(path)]
         ];
         renderDetail(displayFsText(entry.name), rows,
@@ -2876,7 +2887,7 @@
           [formatText('Kind'), entry.dir ? formatText('Folder') : formatText('File')],
           [formatText('Size'), exactSize(entry.size)],
           [formatText('Modified'), formatDate(entry.mtime)],
-          [formatText('Permissions'), entry.remote ? formatText('SMB server ACL') : formatMode(entry.mode)],
+          [formatText('Permissions'), entryPermissions(entry)],
           [formatText('Path'), displayFsText(path)]
         ];
         let note = '';
@@ -3319,6 +3330,7 @@
         state.path = targetPath;
         state.unavailableShortcut = '';
         state.readOnly = data.readOnly === true;
+        state.networkProtocol = data.protocol || '';
         savePath(state.path);
         if (state.path !== previousPath) {
           state.folderFilter = '';
