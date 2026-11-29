@@ -26,6 +26,7 @@ typedef ssize_t (*bfpilot_net_source_t)(void *, size_t, void *);
 /* Each caller owns its endpoint. Paths are relative to its configured root. */
 int bfpilot_net_open(const bfpilot_net_config_t *, bfpilot_net_t **);
 void bfpilot_net_close(bfpilot_net_t *);
+int bfpilot_net_can_create_file(const bfpilot_net_t *);
 int bfpilot_net_list(bfpilot_net_t *, const char *, bfpilot_net_entry_t, void *);
 int bfpilot_net_stat(bfpilot_net_t *, const char *, struct stat *);
 int bfpilot_net_space(bfpilot_net_t *, const char *, uint64_t *used,

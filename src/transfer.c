@@ -1527,6 +1527,18 @@ struct delete_arg {
 static void *
 delete_worker(void *arg) {
   struct delete_arg *a = arg;
+  if(bfpilot_io_network_path(a->path)) {
+    bfpilot_io_t *endpoint = NULL;
+    int rc = bfpilot_io_endpoint(a->path, &endpoint);
+    if(!rc && job_cancelled()) rc = -ECANCELED;
+    if(!rc) rc = bfpilot_io_remove(endpoint, a->path, 0);
+    bfpilot_io_end(endpoint);
+    if(!rc) atomic_store(&g_job.done_files, 1);
+    if(rc) errno = -rc;
+    job_end(rc, rc ? strerror(-rc) : NULL);
+    free(a);
+    return NULL;
+  }
   if(bfpilot_smb_path(a->path)) {
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(a->path,&endpoint);
     if(!rc&&(!strcmp(a->path,bfpilot_io_root(endpoint))))rc=-EPERM;
@@ -1839,7 +1851,10 @@ static int net_list_request(const http_request_t *req, const char *path) {
     bfpilot_net_record_t record;
     rc = bfpilot_net_record_get(id, &record);
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
-               json_string(&b, record.protocol) != 0)) rc = -ENOMEM;
+               json_string(&b, record.protocol) != 0 ||
+               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canRename\":%s,\"canUpload\":%s",
+                 !strcmp(record.protocol, "webdav") ? "true" : "false",
+                 !strcmp(record.protocol, "webdav") ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);
   }
   if(!rc && json_append(&b, ",\"entries\":[") != 0) rc = -ENOMEM;
@@ -2646,20 +2661,20 @@ delete_handler_values(const http_request_t *req, const char *path,
   if(!path_is_safe(path)) {
     return serve_error(req, 400, "bad path");
   }
-  if(bfpilot_io_network_path(path))
-    return serve_error(req, 409, "FTP and WebDAV connections are read-only");
   if(!strcmp(path, "/") || !strcmp(path, "/data") ||
      !strcmp(path, "/system_data") || !strcmp(path, "/user")) {
     return serve_error(req, 403, "refusing to delete root path");
   }
 
   struct stat st;
-  if(bfpilot_smb_path(path)) {
+  if(bfpilot_io_virtual_path(path)) {
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(path,&endpoint);
     if(!rc&&!strcmp(path,bfpilot_io_root(endpoint)))rc=-EPERM;
     if(!rc)rc=bfpilot_io_lstat(endpoint,path,&st);
     bfpilot_io_end(endpoint);if(rc)return serve_error(req,rc==-EPERM?403:404,strerror(-rc));
   } else if(lstat(path, &st) != 0) return serve_error(req, 404, strerror(errno));
+  if(bfpilot_io_network_path(path) && !S_ISREG(st.st_mode))
+    return serve_error(req, 409, "FTP and WebDAV currently support deleting regular files");
   if(S_ISDIR(st.st_mode) && !recursive) {
     return serve_error(req, 400, "directory delete needs recursive=1");
   }
@@ -2712,9 +2727,7 @@ mkdir_handler(const http_request_t *req) {
      !path_is_safe(path)) {
     return serve_error(req, 400, "bad path");
   }
-  if(bfpilot_io_network_path(path))
-    return serve_error(req, 409, "FTP and WebDAV connections are read-only");
-  if(bfpilot_smb_path(path)) {
+  if(bfpilot_io_virtual_path(path)) {
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(path,&endpoint);
     if(!rc)rc=bfpilot_io_mkdirs(endpoint,path,0777);bfpilot_io_end(endpoint);
     if(rc)return serve_error(req,500,strerror(-rc));
@@ -2740,12 +2753,13 @@ rename_handler(const http_request_t *req) {
      !path_is_safe(src) || !path_is_safe(dst)) {
     return serve_error(req, 400, "bad src/dst");
   }
-  if(bfpilot_io_network_path(src) || bfpilot_io_network_path(dst))
-    return serve_error(req, 409, "FTP and WebDAV connections are read-only");
-  if(bfpilot_smb_path(src)||bfpilot_smb_path(dst)) {
-    if(!bfpilot_smb_path(src)||!bfpilot_smb_path(dst))return serve_error(req,400,"use Move for transfers between filesystems");
+  if(bfpilot_io_virtual_path(src) || bfpilot_io_virtual_path(dst)) {
+    if(!bfpilot_io_virtual_path(src) || !bfpilot_io_virtual_path(dst))
+      return serve_error(req,400,"use Move for transfers between filesystems");
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(src,&endpoint);
     if(!rc)rc=bfpilot_io_rename(endpoint,src,dst,0);bfpilot_io_end(endpoint);
+    if(rc == -ENOTSUP && bfpilot_io_network_path(src))
+      return serve_error(req,409,"This FTP server has no safe rename without overwriting");
     if(rc)return serve_error(req,rc==-EEXIST?409:500,strerror(-rc));
   } else if(rename(src, dst) != 0) return serve_error(req, 500, strerror(errno));
   bfpilot_search_mark_stale("rename");
@@ -5429,13 +5443,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     return serve_error(req, receipt == -EEXIST ? 409 : 503,
                        receipt == -EEXIST ? "upload ID already used" : "upload status capacity exhausted");
   }
-  if(bfpilot_io_network_path(final_path)) {
-    const char *error = "FTP and WebDAV connections are read-only";
-    upload_receipt_finish(upload_id, UPLOAD_FAILED, error);
-    websrv_conn_set_keep_alive(0);
-    return serve_error(req, 409, error);
-  }
-  if(bfpilot_smb_path(final_path))
+  if(bfpilot_io_virtual_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,
                                   initial_size, content_size);
   if(!job_begin("upload")) {

@@ -1576,6 +1576,7 @@
       folderFilter: '',
       readOnly: false,
       networkProtocol: '',
+      networkActions: {},
       unavailableShortcut: '',
       places: [
         { label: formatText('Root'), path: '/', kind: 'root' },
@@ -2177,7 +2178,9 @@
       el('smb-user').maxLength = smb ? 127 : 255;
       el('network-connection-note').textContent = smb
         ? 'SMB uses signing or encryption unless unsigned access is enabled.'
-        : 'FTP and HTTP WebDAV use an unencrypted connection. Saved folders are read-only.';
+        : el('network-protocol').value === 'webdav'
+          ? 'HTTP WebDAV uses an unencrypted connection. Uploads require unused filenames.'
+          : 'FTP uses an unencrypted connection. Uploads and renaming are currently unavailable.';
     }
 
     function entryPermissions(entry) {
@@ -2829,15 +2832,15 @@
       const hasSelection = entries.length > 0;
       const operable = hasSelection && entries.every(entry => !entry.virtual);
       const writable = operable && !state.readOnly;
-      for (const id of ['new-folder', 'new-text', 'upload-files', 'upload-folder']) {
-        el(id).disabled = state.readOnly;
-        el(id).title = state.readOnly ? 'This connection is read-only' : '';
-      }
+      el('new-folder').disabled = state.readOnly && !state.networkActions.mkdir;
+      el('new-text').disabled = state.readOnly;
+      const uploadDisabled = state.readOnly && !state.networkActions.upload;
+      for (const id of ['upload-files', 'upload-folder']) el(id).disabled = uploadDisabled;
       el('selection').textContent = hasSelection
         ? entries.length + formatText(' selected') : formatText('No selection');
       setContextAction('open-folder', !!(one && one.dir));
       setContextAction('save-folder-shortcut', !!(one && one.dir && !one.virtual));
-      setContextAction('rename', !!one && writable);
+      setContextAction('rename', !!one && operable && (!state.readOnly || state.networkActions.rename));
       setContextAction('download', operable);
       el('download-options').hidden = !operable;
       setContextAction('download-mode', entries.length > 1 && operable);
@@ -2852,7 +2855,8 @@
       setContextAction('pkg-info', !!onePkg && !state.readOnly);
       el('chmod').disabled = entries.length === 0 || entries.some(entry => entry.remote);
       setContextAction('extract', writable && entries.every(entry => !entry.dir && isArchiveName(entry.name)));
-      setContextAction('delete', writable);
+      setContextAction('delete', writable || (operable && state.networkActions.deleteFile &&
+        entries.every(entry => !entry.dir)));
       el('copy').disabled = !operable;
       el('move').disabled = !writable;
       el('copy-target').disabled = !operable;
@@ -3331,6 +3335,12 @@
         state.unavailableShortcut = '';
         state.readOnly = data.readOnly === true;
         state.networkProtocol = data.protocol || '';
+        state.networkActions = {
+          mkdir: data.canMkdir === true,
+          rename: data.canRename === true,
+          deleteFile: data.canDeleteFile === true,
+          upload: data.canUpload === true
+        };
         savePath(state.path);
         if (state.path !== previousPath) {
           state.folderFilter = '';
@@ -4195,8 +4205,8 @@
 
     async function uploadFiles(files) {
       if (!files || !files.length || state.uploadBusy) return;
-      if (state.readOnly) {
-        toast('This connection is read-only', 'err');
+      if (state.readOnly && !state.networkActions.upload) {
+        toast('This connection does not support uploads', 'err');
         return;
       }
       if (!confirmShadowMountWrite(state.path, 'upload')) return;

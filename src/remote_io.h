@@ -26,6 +26,12 @@ typedef struct bfpilot_io_space {
 /* Report server/user-available capacity; unsupported queries remain errors. */
 int bfpilot_io_space(bfpilot_io_t *, const char *, bfpilot_io_space_t *);
 int bfpilot_io_mkdirs(bfpilot_io_t *, const char *, mode_t);
+#ifdef BFPILOT_ENABLE_NET_READ
+int bfpilot_io_can_create_file(const bfpilot_io_t *);
+int bfpilot_io_store_new(bfpilot_io_t *, const char *, off_t,
+                        ssize_t (*read)(void *, size_t, void *),
+                        int (*cancelled)(void *), void *);
+#endif
 int bfpilot_io_lstat(bfpilot_io_t *, const char *, struct stat *);
 int bfpilot_io_open(bfpilot_io_t *, const char *, int flags, mode_t,
                     bfpilot_io_file_t **);

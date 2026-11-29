@@ -92,7 +92,12 @@ static void exercise(bfpilot_net_protocol_t protocol, const char *server) {
   assert(bfpilot_io_read(file, data, 1) == 1 && data[0] == 118);
   assert(!bfpilot_io_fstat(file, &st) && st.st_size == 32768);
   assert(!bfpilot_io_close(file));
-  assert(bfpilot_io_remove(endpoint, path, 0) == -ENOTSUP);
+  assert(bfpilot_io_remove(endpoint, path, 1) == -ENOTSUP);
+  char child[96];
+  snprintf(child, sizeof(child), "/net/test/io-%s/created folder",
+           protocol == BFPILOT_NET_FTP ? "ftp" : "dav");
+  assert(!bfpilot_io_mkdirs(endpoint, child, 0700));
+  assert(!bfpilot_io_lstat(endpoint, child, &st) && S_ISDIR(st.st_mode));
   bfpilot_io_end(endpoint);
   printf("PASS opaque endpoint dispatch and read-only mutation gates\n");
 }

@@ -1,5 +1,42 @@
-/* Remote uploads share the job lease and bounded single-buffer receive loop.
- * A server FLUSH and checked CLOSE precede same-share atomic publication. */
+#ifdef BFPILOT_ENABLE_NET_READ
+struct stream_upload_input {
+  const http_request_t *request;
+  const unsigned char *initial;
+  size_t initial_size;
+  size_t consumed;
+  long recv_ms;
+};
+
+static int stream_upload_cancelled(void *context) {
+  (void)context;
+  return job_cancelled();
+}
+
+static ssize_t stream_upload_source(void *out, size_t capacity, void *context) {
+  struct stream_upload_input *input = context;
+  if (job_cancelled()) return -ECANCELED;
+  ssize_t got;
+  if (input->initial_size) {
+    size_t size = input->initial_size < capacity ? input->initial_size : capacity;
+    memcpy(out, input->initial, size);
+    input->initial += size;
+    input->initial_size -= size;
+    got = (ssize_t)size;
+  } else {
+    long began = monotonic_ms();
+    do { got = recv(input->request->fd, out, capacity, 0); } while (got < 0 && errno == EINTR);
+    input->recv_ms += monotonic_ms() - began;
+    if (got <= 0) return !got ? -ECONNRESET :
+      (errno == EAGAIN || errno == EWOULDBLOCK) ? -ETIMEDOUT : -errno;
+  }
+  input->consumed += (size_t)got;
+  atomic_fetch_add(&g_job.read_bytes, (long)got);
+  atomic_fetch_add(&g_job.copied_bytes, (long)got);
+  return got;
+}
+#endif
+
+/* Stage the incoming stream and publish it within the same remote endpoint. */
 static int remote_upload_request(const http_request_t *req, const char *upload_id,
                                   const char *dir, const char *final, const char *initial,
                                   size_t initial_size, size_t content_size) {
@@ -26,6 +63,10 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   unsigned int sync_count = 0;
   unsigned long long since_sync = 0;
   int rc = bfpilot_io_endpoint(final, &endpoint);
+  int streamed = bfpilot_io_network_path(final);
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && streamed && !bfpilot_io_can_create_file(endpoint)) rc = -ENOTSUP;
+#endif
   if (!rc) rc = bfpilot_io_mkdirs(endpoint, dir, 0777);
   if (!rc) {
     bfpilot_io_space_t space;
@@ -34,7 +75,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   }
   if (!rc) {
     int got = bfpilot_io_lstat(endpoint, final, &old);
-    if (!got) { exists = 1; if (!S_ISREG(old.st_mode)) rc = -EEXIST; }
+    if (!got) { exists = 1; if (streamed || !S_ISREG(old.st_mode)) rc = -EEXIST; }
     else if (got != -ENOENT) rc = got;
   }
   if (!rc) {
@@ -43,17 +84,41 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
     staging.source_path = final;
     rc = remote_stage(&staging, dir, stage, sizeof(stage));
   }
-  if (!rc) {
-    rc = bfpilot_io_open(endpoint, stage, O_WRONLY | O_CREAT | O_EXCL, 0600, &file);
-    if (!rc) owned = 1;
-  }
-  if (!rc) {
-    buffer = alloc_aligned_io_buffer(UPLOAD_BUF_SIZE, &aligned);
-    if (!buffer) rc = -ENOMEM;
-  }
   struct timeval timeout = {8, 0};
   (void)setsockopt(req->fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   if (initial_size > remaining) initial_size = remaining;
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && streamed) {
+    struct stream_upload_input input = {
+      .request = req, .initial = (const unsigned char *)initial, .initial_size = initial_size,
+    };
+    long stream_start = monotonic_ms();
+    rc = bfpilot_io_store_new(endpoint, stage, (off_t)content_size,
+                              stream_upload_source, stream_upload_cancelled, &input);
+    recv_ms = input.recv_ms;
+    bytes = input.consumed;
+    write_ms = monotonic_ms() - stream_start - recv_ms;
+    if (!rc) {
+      owned = 1;
+      atomic_store(&g_job.written_bytes, (long)bytes);
+      struct stat staged;
+      rc = bfpilot_io_lstat(endpoint, stage, &staged);
+      if (!rc && (!S_ISREG(staged.st_mode) || staged.st_size != (off_t)content_size))
+        rc = -EIO;
+    } else if (input.consumed) {
+      bfpilot_log("remote upload failed rc=%d possible stage=%s", rc, stage);
+    }
+    remaining = 0;
+  }
+#endif
+  if (!rc && !streamed) {
+    rc = bfpilot_io_open(endpoint, stage, O_WRONLY | O_CREAT | O_EXCL, 0600, &file);
+    if (!rc) owned = 1;
+  }
+  if (!rc && !streamed) {
+    buffer = alloc_aligned_io_buffer(UPLOAD_BUF_SIZE, &aligned);
+    if (!buffer) rc = -ENOMEM;
+  }
   while (!rc && remaining) {
     if (job_cancelled()) { rc = -ECANCELED; break; }
     const unsigned char *data = buffer;
@@ -99,7 +164,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
     }
   }
   if (!rc && job_cancelled()) rc = -ECANCELED;
-  if (!rc) {
+  if (!rc && !streamed) {
     long start = monotonic_ms();
     rc = bfpilot_io_sync(file);
     sync_ms += monotonic_ms() - start;
@@ -115,15 +180,15 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
     if (!rc && job_cancelled()) rc = -ECANCELED;
     if (!rc) {
       rc = bfpilot_io_rename(endpoint, stage, final, exists);
-      /* The server may have processed SET_INFO before losing its response. */
-      publication_unconfirmed = rc != 0;
+      /* Losing the publication response can leave the rename status unknown. */
+      publication_unconfirmed = streamed ? (rc == -EIO || rc == -ETIMEDOUT) : rc != 0;
     }
     if (!rc) owned = 0;
   }
   if (owned) {
     int cleaned = bfpilot_io_remove(endpoint, stage, 0);
     if (cleaned == -ENOENT) cleaned = 0;
-    if (cleaned) bfpilot_log("SMB upload cleanup rc=%d retained=%s", cleaned, stage);
+    if (cleaned) bfpilot_log("remote upload cleanup rc=%d retained=%s", cleaned, stage);
     if (!rc && cleaned) rc = cleaned;
   }
   bfpilot_io_end(endpoint);
@@ -144,13 +209,16 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   atomic_store(&g_job.writeback_syncs, sync_count);
   if (rc) {
     errno = -rc;
-    const char *message = publication_unconfirmed ? "SMB upload publication could not be confirmed" :
+    const char *message = publication_unconfirmed ? "Remote upload publication could not be confirmed" :
                           rc == -ECANCELED ? "upload cancelled" :
                           rc == -ECONNRESET ? "short upload" :
+                          streamed && rc == -ENOTSUP ? "This connection cannot upload without risking replacement" :
                           rc == -EAGAIN ? "upload destination changed during transfer" : strerror(-rc);
     job_end(-1, message);
     upload_receipt_finish(upload_id, publication_unconfirmed ? UPLOAD_UNCONFIRMED : UPLOAD_FAILED, message);
     return serve_error(req, publication_unconfirmed ? 502 :
+                       rc == -ENOSPC ? 507 :
+                       streamed && rc == -ENOTSUP ? 409 :
                        rc == -EAGAIN || rc == -EEXIST ? 409 : 500, message);
   }
   atomic_store(&g_job.done_files, 1);
@@ -162,10 +230,11 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
       json_string(&response, final) ||
       json_appendf(&response, ",\"uploadId\":\"%s\",\"size\":%lu,\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
                    "\"recvMs\":%ld,\"writeMs\":%ld,\"syncMs\":%ld,\"syncCount\":%u,"
-                   "\"destinationDev\":0,\"completion\":\"server-flush-close-rename\"}",
+                   "\"destinationDev\":0,\"completion\":\"%s\"}",
                    upload_id, (unsigned long)bytes, elapsed,
                    elapsed > 0 ? (double)bytes * 1000 / elapsed / (1024 * 1024) : 0,
-                   recv_ms, write_ms, sync_ms, sync_count)) {
+                   recv_ms, write_ms, sync_ms, sync_count,
+                   streamed ? "server-put-move" : "server-flush-close-rename")) {
     free(response.data);
     return -1;
   }

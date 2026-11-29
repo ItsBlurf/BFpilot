@@ -139,6 +139,10 @@ void bfpilot_net_close(bfpilot_net_t *net) {
   free(net);
 }
 
+int bfpilot_net_can_create_file(const bfpilot_net_t *net) {
+  return net && net->protocol == BFPILOT_NET_WEBDAV;
+}
+
 static int resource_path(const bfpilot_net_t *net, const char *path,
                          char out[NET_PATH_MAX]) {
   if (!valid_path(path))
