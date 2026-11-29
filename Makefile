@@ -86,6 +86,7 @@ WEB_SRCS += src/smb.c
 WEB_SRCS += src/remote_io.c
 WEB_SRCS += src/remote_walk.c
 WEB_SRCS += src/pkg_install.c
+WEB_SRCS += src/pkg_queue_store.c
 WEB_SRCS += src/pkg_file.c
 WEB_SRCS += src/pkg_remote.c
 WEB_SRCS += src/pkg_worker_client.c

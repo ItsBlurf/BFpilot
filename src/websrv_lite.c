@@ -603,6 +603,7 @@ diag_request(const http_request_t *req) {
                    "\"/api/fs/download\","
                    "\"/api/fs/pkg/install\","
                    "\"/api/fs/pkg/status\","
+                   "\"/api/fs/pkg/results\","
                    "\"/api/fs/launch\","
                    "\"/api/fs/chmod\","
                    "\"/api/fs/pkg/info\","

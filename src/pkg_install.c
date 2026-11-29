@@ -21,22 +21,18 @@
 #include "paths.h"
 #include "pkg_file.h"
 #include "pkg_install.h"
+#include "pkg_queue_store.h"
 
 #define BFPILOT_PKG_STATUS_MAX (16U * 1024U)
-#define BFPILOT_PKG_PATH_CAPACITY 1024U
+#define BFPILOT_PKG_RESULTS_PAGE 16U
 
-typedef struct pkg_job_item {
-  char path[BFPILOT_PKG_PATH_CAPACITY];
-  bfpilot_pkg_file_info_t info;
-} pkg_job_item_t;
-
-typedef struct pkg_job {
-  size_t count;
-  uint64_t total_bytes;
-  pkg_job_item_t items[];
-} pkg_job_t;
-
+static pthread_mutex_t g_pkg_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int g_pkg_busy;
+static int g_pkg_directory = -1;
+static int g_pkg_owner = -1;
+static int g_pkg_store_error;
+static size_t g_pkg_current;
+static bfpilot_pkg_queue_t g_pkg_queue;
 
 static void
 pkg_log(const char *format, ...) {
@@ -59,42 +55,54 @@ pkg_log(const char *format, ...) {
   }
 }
 
-static void
-json_string(FILE *file, const char *value) {
-  fputc('"', file);
+/* Every source byte expands to at most twelve JSON bytes. */
+static size_t
+encode_json_string(char *output, const char *value) {
+  char *cursor = output;
+  *cursor++ = '"';
   for(const unsigned char *p = (const unsigned char *)(value ? value : "");
       *p; p++) {
     if(*p == '"' || *p == '\\') {
-      fputc('\\', file);
-      fputc(*p, file);
+      *cursor++ = '\\';
+      *cursor++ = (char)*p;
     } else if(*p == '\n') {
-      fputs("\\n", file);
+      *cursor++ = '\\'; *cursor++ = 'n';
     } else if(*p == '\r') {
-      fputs("\\r", file);
+      *cursor++ = '\\'; *cursor++ = 'r';
     } else if(*p == '\t') {
-      fputs("\\t", file);
+      *cursor++ = '\\'; *cursor++ = 't';
     } else if(*p < 0x20 || *p == 0x7f) {
-      fprintf(file, "\\u%04x", *p);
+      cursor += sprintf(cursor, "\\u%04x", *p);
     } else if(*p >= 0x80) {
       size_t utf8_length = bfpilot_utf8_sequence_length(p);
       if(utf8_length > 0) {
-        (void)fwrite(p, 1, utf8_length, file);
+        memcpy(cursor, p, utf8_length);
+        cursor += utf8_length;
         p += utf8_length - 1;
       } else {
-        fprintf(file, "\\udb80\\udc%02x", *p);
+        cursor += sprintf(cursor, "\\udb80\\udc%02x", *p);
       }
     } else {
-      fputc(*p, file);
+      *cursor++ = (char)*p;
     }
   }
-  fputc('"', file);
+  *cursor++ = '"';
+  return (size_t)(cursor - output);
+}
+
+static void
+json_string(FILE *file, const char *value) {
+  char encoded[12U * (BFPILOT_PKG_PATH_CAPACITY - 1) + 2U];
+  size_t size = encode_json_string(encoded, value);
+  (void)fwrite(encoded, 1, size, file);
 }
 
 static int
 write_status(const char *state, const char *path, const char *message,
              const char *content_id, const char *title_id, size_t package_count,
              size_t submitted, size_t failed, uint64_t total_bytes,
-             size_t current_index, unsigned int percent,
+             size_t current_index, size_t unconfirmed, size_t not_attempted,
+             unsigned int percent,
              const bfpilot_appinst_result_t *submit, int result) {
   (void)mkdir(BFPILOT_DATA_DIR, 0755);
   FILE *file = fopen(BFPILOT_PKG_STATUS_TMP, "wb");
@@ -115,7 +123,7 @@ write_status(const char *state, const char *path, const char *message,
   fprintf(file,
           ",\"busy\":%s,\"packageCount\":%lu,\"submitted\":%lu,"
           "\"completed\":0,\"failed\":%lu,\"percent\":%u,"
-          "\"currentIndex\":%lu,\"unconfirmed\":%u,\"notAttempted\":%lu,"
+          "\"currentIndex\":%lu,\"unconfirmed\":%lu,\"notAttempted\":%lu,"
           "\"downloadedBytes\":0,\"totalBytes\":%llu,"
           "\"result\":%d,\"resultHex\":\"0x%08x\","
           "\"firmwareMajor\":%d,\"authIdResult\":%d,\"initResult\":%d,"
@@ -127,8 +135,7 @@ write_status(const char *state, const char *path, const char *message,
           (unsigned long)package_count, (unsigned long)submitted,
           (unsigned long)failed, percent,
           (unsigned long)current_index,
-          submit && submit->pkg_outcome == BFPILOT_PKG_OUTCOME_UNCONFIRMED ? 1U : 0U,
-          (unsigned long)(!strcmp(state, "stopped") ? package_count - current_index : 0),
+          (unsigned long)unconfirmed, (unsigned long)not_attempted,
           (unsigned long long)total_bytes, result, (unsigned int)result,
           submit ? submit->firmware_major : 0,
           submit ? submit->authid_result : 0,
@@ -179,224 +186,276 @@ title_id_from_content_id(const char *content_id, char *title_id,
   title_id[length] = 0;
 }
 
+static int
+open_queue(void) {
+  if(g_pkg_directory >= 0) return g_pkg_store_error;
+  if(mkdir(BFPILOT_DATA_DIR, 0755) && errno != EEXIST) return -errno;
+  char directory[sizeof(BFPILOT_DATA_DIR) + 10];
+  int length = snprintf(directory, sizeof(directory), "%s/pkg-queue", BFPILOT_DATA_DIR);
+  if(length < 0 || (size_t)length >= sizeof(directory)) return -ENAMETOOLONG;
+  int rc = bfpilot_pkg_queue_open(directory, &g_pkg_directory, &g_pkg_owner);
+  if(rc) return rc;
+  g_pkg_store_error = bfpilot_pkg_queue_load(g_pkg_directory, &g_pkg_queue);
+  return g_pkg_store_error;
+}
+
+typedef struct pkg_totals {
+  uint64_t bytes;
+  size_t accepted;
+  size_t rejected;
+  size_t unconfirmed;
+  size_t pending;
+  size_t submitting;
+  size_t unattempted;
+} pkg_totals_t;
+
+static pkg_totals_t
+queue_totals(void) {
+  pkg_totals_t totals = {0};
+  for(size_t i = 0; i < g_pkg_queue.count; i++) {
+    const bfpilot_pkg_item_t *item = g_pkg_queue.items + i;
+    totals.bytes += item->info.size;
+    totals.accepted += item->state == BFPILOT_PKG_ITEM_ACCEPTED;
+    totals.rejected += item->state == BFPILOT_PKG_ITEM_REJECTED;
+    totals.unconfirmed += item->state == BFPILOT_PKG_ITEM_UNCONFIRMED;
+    totals.pending += item->state == BFPILOT_PKG_ITEM_PENDING;
+    totals.submitting += item->state == BFPILOT_PKG_ITEM_SUBMITTING;
+    totals.unattempted += item->state == BFPILOT_PKG_ITEM_UNATTEMPTED;
+  }
+  return totals;
+}
+
+static void
+publish_progress(const char *state, const char *message, size_t progress,
+                 const bfpilot_appinst_result_t *submit, int result) {
+  const bfpilot_pkg_item_t *item = g_pkg_queue.items + g_pkg_current;
+  pkg_totals_t totals = queue_totals();
+  const char *content_id = item->info.content_id[0] || !submit
+      ? item->info.content_id : submit->content_id;
+  char title_id[sizeof(item->info.title_id)];
+  snprintf(title_id, sizeof(title_id), "%s", item->info.title_id);
+  if(!title_id[0]) title_id_from_content_id(content_id, title_id, sizeof(title_id));
+  int terminal = !strcmp(state, "stopped") || !strcmp(state, "error");
+  (void)write_status(state, item->path, message, content_id, title_id,
+                     g_pkg_queue.count, totals.accepted, totals.rejected,
+                     totals.bytes, g_pkg_current + 1,
+                     totals.unconfirmed + (terminal ? totals.submitting : 0),
+                     totals.unattempted + (terminal ? totals.pending : 0),
+                     (unsigned int)(progress * 100U / g_pkg_queue.count),
+                     submit, result);
+}
+
 static void *
 pkg_worker(void *argument) {
-  pkg_job_t *job = argument;
-  size_t submitted_count = 0;
-  size_t failed_count = 0;
-  size_t last = 0;
-  int last_result = 0;
-  bfpilot_appinst_result_t last_submit;
-  memset(&last_submit, 0, sizeof(last_submit));
-
-  (void)write_status("starting", job->items[0].path,
-                     "validating package queue", job->items[0].info.content_id,
-                     job->items[0].info.title_id, job->count, 0, 0,
-                     job->total_bytes, 0, 0, NULL, 0);
+  (void)argument;
+  bfpilot_appinst_result_t submit = {0};
+  size_t index = 0;
+  int result = 0;
   bfpilot_notify("BFpilot PKG installer", "Submitting package queue");
 
-  for(size_t i = 0; i < job->count; i++) {
-    last = i;
-    unsigned int percent = (unsigned int)((i * 100U) / job->count);
-    (void)write_status("submitting", job->items[i].path,
-                       "Preparing package and waiting for AppInst",
-                       job->items[i].info.content_id,
-                       job->items[i].info.title_id, job->count,
-                       submitted_count, failed_count, job->total_bytes,
-                       i + 1, percent, NULL, 0);
-    memset(&last_submit, 0, sizeof(last_submit));
+  pthread_mutex_lock(&g_pkg_lock);
+  while(index < g_pkg_queue.count && !g_pkg_store_error) {
+    g_pkg_current = index;
+    bfpilot_pkg_item_t item = g_pkg_queue.items[index];
+    publish_progress("submitting", "Preparing package and waiting for AppInst",
+                     index, NULL, 0);
+    pthread_mutex_unlock(&g_pkg_lock);
+
+    memset(&submit, 0, sizeof(submit));
     char validation_error[256] = {0};
     bfpilot_pkg_file_info_t current;
-    if(bfpilot_pkg_file_validate(job->items[i].path, &current,
-                                 validation_error,
-                                 sizeof(validation_error)) != 0 ||
-       current.size != job->items[i].info.size ||
-       strcmp(current.content_id, job->items[i].info.content_id) != 0) {
-      failed_count++;
-      last_result = -ESTALE;
+    result = bfpilot_pkg_file_validate(item.path, &current, validation_error,
+                                       sizeof(validation_error));
+    if(result || current.size != item.info.size ||
+       strcmp(current.content_id, item.info.content_id) != 0) {
+      result = -ESTALE;
       pkg_log("selection changed before submit index=%lu path=%s error=%s",
-              (unsigned long)(i + 1), job->items[i].path,
+              (unsigned long)(index + 1), item.path,
               validation_error[0] ? validation_error : "identity changed");
-    } else {
-      last_result = bfpilot_appinst_install_pkg(
-          job->items[i].path, base_name(job->items[i].path), &last_submit);
-      if(last_result == 0) {
-        submitted_count++;
-        if(job->items[i].info.content_id[0] && last_submit.content_id[0] &&
-           strcmp(last_submit.content_id, job->items[i].info.content_id) != 0) {
-          pkg_log("warning output content-id mismatch expected=%s actual=%s",
-                  job->items[i].info.content_id, last_submit.content_id);
-        }
-      } else if(last_submit.pkg_outcome != BFPILOT_PKG_OUTCOME_UNCONFIRMED) {
-        failed_count++;
-      }
-      pkg_log("submit index=%lu/%lu path=%s cid=%s title=%s size=%llu "
-              "rc=0x%08x method=embedded-worker primary=0x%08x "
-              "fallback=0x%08x",
-              (unsigned long)(i + 1), (unsigned long)job->count,
-              job->items[i].path, job->items[i].info.content_id,
-              job->items[i].info.title_id,
-              (unsigned long long)job->items[i].info.size, last_result,
-              last_submit.primary_result, last_submit.fallback_result);
     }
 
-    if(last_submit.pkg_outcome != BFPILOT_PKG_OUTCOME_KNOWN) break;
+    pthread_mutex_lock(&g_pkg_lock);
+    if(g_pkg_store_error) break;
+    bfpilot_pkg_item_state_t state = BFPILOT_PKG_ITEM_REJECTED;
+    if(!result) {
+      g_pkg_store_error = bfpilot_pkg_queue_record(g_pkg_directory, &g_pkg_queue,
+                                                   index, BFPILOT_PKG_ITEM_SUBMITTING, 0);
+      if(g_pkg_store_error) break;
+      pthread_mutex_unlock(&g_pkg_lock);
+      result = bfpilot_appinst_install_pkg(item.path, base_name(item.path), &submit);
+      pthread_mutex_lock(&g_pkg_lock);
+      if(!result) state = BFPILOT_PKG_ITEM_ACCEPTED;
+      else if(submit.pkg_outcome == BFPILOT_PKG_OUTCOME_UNCONFIRMED)
+        state = BFPILOT_PKG_ITEM_UNCONFIRMED;
+      else if(submit.pkg_outcome == BFPILOT_PKG_OUTCOME_WORKER_TIMEOUT)
+        state = BFPILOT_PKG_ITEM_UNATTEMPTED;
+      if(item.info.content_id[0] && submit.content_id[0] &&
+         strcmp(item.info.content_id, submit.content_id) != 0)
+        pkg_log("warning output content-id mismatch expected=%s actual=%s",
+                item.info.content_id, submit.content_id);
+    }
+
+    if(!g_pkg_store_error)
+      g_pkg_store_error = bfpilot_pkg_queue_record(g_pkg_directory, &g_pkg_queue,
+                                                   index, state, result);
+    pkg_log("submit index=%lu/%lu path=%s cid=%s title=%s size=%llu "
+            "rc=0x%08x primary=0x%08x fallback=0x%08x",
+            (unsigned long)(index + 1), (unsigned long)g_pkg_queue.count,
+            item.path, item.info.content_id, item.info.title_id,
+            (unsigned long long)item.info.size, result,
+            submit.primary_result, submit.fallback_result);
+    ++index;
+    if(submit.pkg_outcome != BFPILOT_PKG_OUTCOME_KNOWN) break;
   }
 
-  const int stopped = last_submit.pkg_outcome != BFPILOT_PKG_OUTCOME_KNOWN;
+  pkg_totals_t totals = queue_totals();
+  int stopped = g_pkg_store_error || submit.pkg_outcome != BFPILOT_PKG_OUTCOME_KNOWN;
   const char *state = stopped ? "stopped" :
-                      failed_count == 0 ? "accepted" :
-                      submitted_count == 0 ? "error" :
-                                             "completed_with_errors";
-  const char *message = last_submit.pkg_outcome == BFPILOT_PKG_OUTCOME_UNCONFIRMED
-      ? "AppInst did not confirm submission; check PS5 notifications before retrying"
-      : stopped ? "The PKG worker did not respond; check PS5 notifications before retrying"
-      : failed_count == 0
-      ? "AppInst accepted the queue; monitor PS5 notifications"
-      : submitted_count == 0
-          ? "Package submissions failed; see Logs for details"
-          : "Some package submissions failed; see Logs for details";
-  const char *reported_content_id = job->items[last].info.content_id[0]
-      ? job->items[last].info.content_id : last_submit.content_id;
-  char reported_title_id[sizeof(job->items[last].info.title_id)];
-  snprintf(reported_title_id, sizeof(reported_title_id), "%s",
-           job->items[last].info.title_id);
-  if(!reported_title_id[0]) {
-    title_id_from_content_id(reported_content_id, reported_title_id,
-                             sizeof(reported_title_id));
+      !totals.rejected ? "accepted" : !totals.accepted ? "error" : "completed_with_errors";
+  const char *message;
+  if(g_pkg_store_error) {
+    result = g_pkg_store_error;
+    message = "Could not save the package queue; check PS5 notifications and Logs before retrying";
+  } else if(submit.pkg_outcome == BFPILOT_PKG_OUTCOME_UNCONFIRMED) {
+    message = "AppInst did not confirm submission; check PS5 notifications before retrying";
+  } else if(stopped) {
+    message = "The PKG worker did not respond; check PS5 notifications before retrying";
+  } else if(!totals.rejected) {
+    message = "AppInst accepted the queue; monitor PS5 notifications";
+  } else {
+    message = "Package submissions failed; see Logs for details";
   }
-  (void)write_status(state, job->items[last].path, message,
-                     reported_content_id, reported_title_id, job->count,
-                     submitted_count, failed_count, job->total_bytes, last + 1,
-                     (unsigned int)(((last + 1) * 100U) / job->count),
-                     &last_submit, last_result);
-  bfpilot_notify("BFpilot PKG installer",
-                 stopped ? "Package queue stopped; check notifications before retrying"
-                 : failed_count == 0 ? "Package queue accepted"
-                 : submitted_count == 0 ? "Package queue failed"
-                                        : "Package queue partially accepted");
-  pkg_log("queue finished count=%lu submitted=%lu failed=%lu index=%lu state=%s",
-          (unsigned long)job->count, (unsigned long)submitted_count,
-          (unsigned long)failed_count, (unsigned long)(last + 1), state);
-  free(job);
-  /* Release only after the final status is published; a new queue must not
-   * race this queue's final rename of the shared status file. */
+  publish_progress(state, message, index, &submit, result);
+  pkg_log("queue %s finished count=%lu submitted=%lu failed=%lu index=%lu state=%s",
+          g_pkg_queue.id, (unsigned long)g_pkg_queue.count,
+          (unsigned long)totals.accepted, (unsigned long)totals.rejected,
+          (unsigned long)(g_pkg_current + 1), state);
   atomic_store(&g_pkg_busy, 0);
+  pthread_mutex_unlock(&g_pkg_lock);
+  bfpilot_notify("BFpilot PKG installer", message);
   return NULL;
+}
+
+static int
+start_pkg_thread(void) {
+  pthread_t thread;
+  pthread_attr_t attr;
+  int configured = pthread_attr_init(&attr) == 0;
+  if(configured) (void)pthread_attr_setstacksize(&attr, 512U * 1024U);
+  int rc = pthread_create(&thread, configured ? &attr : NULL, pkg_worker, NULL);
+  if(configured) pthread_attr_destroy(&attr);
+  if(rc) return -rc;
+  pthread_detach(thread);
+  return 0;
+}
+
+static int
+prepare_pkg_items(const char *const *paths, size_t count, bfpilot_pkg_item_t *items,
+                  char *error, size_t error_size) {
+  for(size_t i = 0; i < count; i++) {
+    const char *extension = paths[i] ? strrchr(paths[i], '.') : NULL;
+    if(!paths[i] || !bfpilot_path_is_safe(paths[i]) || !extension ||
+       strcasecmp(extension, ".pkg") || strlen(paths[i]) >= sizeof(items[i].path)) {
+      snprintf(error, error_size, "selection %lu is not a valid .pkg path",
+               (unsigned long)(i + 1));
+      return -EINVAL;
+    }
+    for(size_t j = 0; j < i; j++) {
+      if(!strcmp(paths[i], items[j].path)) {
+        snprintf(error, error_size, "selection %lu duplicates an earlier PKG",
+                 (unsigned long)(i + 1));
+        return -EINVAL;
+      }
+    }
+    memcpy(items[i].path, paths[i], strlen(paths[i]) + 1);
+    int rc = bfpilot_pkg_file_validate(paths[i], &items[i].info, error, error_size);
+    if(rc) return rc;
+    if(bfpilot_pkg_file_is_system(&items[i].info)) {
+      snprintf(error, error_size, "NPXS system packages are not supported");
+      return -ENOTSUP;
+    }
+  }
+  return 0;
+}
+
+static int
+admit_pkg_items(bfpilot_pkg_item_t *items, size_t count, const char *retry_ack,
+                bfpilot_pkg_admission_t *admission) {
+  int rc = open_queue();
+  if(rc) return rc;
+  int active = bfpilot_pkg_is_busy();
+  if(retry_ack && retry_ack[0] && strcmp(g_pkg_queue.id, retry_ack)) return -ESTALE;
+  size_t added = 0;
+  uint64_t bytes = active ? queue_totals().bytes : 0;
+  for(size_t i = 0; i < count; i++) {
+    size_t j = 0;
+    if(active) {
+      for(; j < g_pkg_queue.count; j++)
+        if(!strcmp(items[i].path, g_pkg_queue.items[j].path)) break;
+    }
+    if(active && j != g_pkg_queue.count) continue;
+    if(UINT64_MAX - bytes < items[i].info.size) return -EOVERFLOW;
+    bytes += items[i].info.size;
+    if(added != i) items[added] = items[i];
+    ++added;
+  }
+  memcpy(admission->id, g_pkg_queue.id, sizeof(admission->id));
+  if(!active && g_pkg_queue.count) {
+    for(size_t i = 0; i < g_pkg_queue.count; i++) {
+      bfpilot_pkg_item_state_t state = g_pkg_queue.items[i].state;
+      if((state == BFPILOT_PKG_ITEM_UNCONFIRMED || state == BFPILOT_PKG_ITEM_SUBMITTING) &&
+         (!retry_ack || strcmp(admission->id, retry_ack)))
+        return -EALREADY;
+    }
+  }
+  if(added) {
+    rc = bfpilot_pkg_queue_add(g_pkg_directory, &g_pkg_queue, items, added, !active);
+    if(rc) {
+      /* An append I/O error can leave an uncertain journal tail. */
+      if(active && rc != -E2BIG && rc != -ENOMEM) g_pkg_store_error = rc;
+      return rc;
+    }
+  }
+  memcpy(admission->id, g_pkg_queue.id, sizeof(admission->id));
+  admission->added = added;
+  admission->count = g_pkg_queue.count;
+
+  if(active) {
+    if(added) publish_progress("submitting", "Preparing package and waiting for AppInst",
+                               g_pkg_current, NULL, 0);
+    return 0;
+  }
+  g_pkg_current = 0;
+  publish_progress("queued", "Waiting for direct AppInst submission", 0, NULL, 0);
+  atomic_store(&g_pkg_busy, 1);
+  rc = start_pkg_thread();
+  if(rc) {
+    publish_progress("error", "Could not start integrated PKG worker", 0, NULL, rc);
+    atomic_store(&g_pkg_busy, 0);
+  }
+  return rc;
 }
 
 int
 bfpilot_pkg_install_start(const char *const *paths, size_t path_count,
+                          const char *retry_ack, bfpilot_pkg_admission_t *admission,
                           char *error, size_t error_size) {
-  int expected = 0;
-  pkg_job_t *job = NULL;
   if(error && error_size) error[0] = 0;
-  if(!paths || path_count == 0 || path_count > BFPILOT_PKG_MAX_PATHS) {
-    if(error && error_size) snprintf(error, error_size,
-        "select between 1 and %u PKG files", BFPILOT_PKG_MAX_PATHS);
+  if(!paths || !admission || !path_count || path_count > BFPILOT_PKG_MAX_PATHS) {
+    snprintf(error, error_size, "select between 1 and %u PKG files", BFPILOT_PKG_MAX_PATHS);
     return -EINVAL;
   }
-  if(!atomic_compare_exchange_strong(&g_pkg_busy, &expected, 1)) {
-    if(error && error_size) snprintf(error, error_size,
-                                     "another PKG queue is being submitted");
-    return -EBUSY;
+  memset(admission, 0, sizeof(*admission));
+  bfpilot_pkg_item_t *items = calloc(path_count, sizeof(*items));
+  if(!items) return -ENOMEM;
+  int rc = prepare_pkg_items(paths, path_count, items, error, error_size);
+  if(!rc) {
+    pthread_mutex_lock(&g_pkg_lock);
+    rc = admit_pkg_items(items, path_count, retry_ack, admission);
+    pthread_mutex_unlock(&g_pkg_lock);
   }
-  if(path_count > (SIZE_MAX - sizeof(*job)) / sizeof(job->items[0])) {
-    atomic_store(&g_pkg_busy, 0);
-    return -EOVERFLOW;
-  }
-  job = calloc(1, sizeof(*job) + path_count * sizeof(job->items[0]));
-  if(!job) {
-    atomic_store(&g_pkg_busy, 0);
-    return -ENOMEM;
-  }
-  job->count = path_count;
-
-  for(size_t i = 0; i < path_count; i++) {
-    const char *extension = paths[i] ? strrchr(paths[i], '.') : NULL;
-    if(!paths[i] || !bfpilot_path_is_safe(paths[i]) || !extension ||
-       strcasecmp(extension, ".pkg") ||
-       strlen(paths[i]) >= sizeof(job->items[i].path)) {
-      if(error && error_size) snprintf(error, error_size,
-          "selection %lu is not a valid .pkg path", (unsigned long)(i + 1));
-      free(job);
-      atomic_store(&g_pkg_busy, 0);
-      return -EINVAL;
-    }
-    snprintf(job->items[i].path, sizeof(job->items[i].path), "%s", paths[i]);
-    for(size_t previous = 0; previous < i; previous++) {
-      if(!strcmp(job->items[previous].path, job->items[i].path)) {
-        if(error && error_size) snprintf(error, error_size,
-            "selection %lu duplicates an earlier PKG",
-            (unsigned long)(i + 1));
-        free(job);
-        atomic_store(&g_pkg_busy, 0);
-        return -EINVAL;
-      }
-    }
-    int rc = bfpilot_pkg_file_validate(paths[i], &job->items[i].info,
-                                       error, error_size);
-    if(rc != 0) {
-      free(job);
-      atomic_store(&g_pkg_busy, 0);
-      return rc;
-    }
-    if(bfpilot_pkg_file_is_system(&job->items[i].info)) {
-      if(error && error_size) {
-        snprintf(error, error_size,
-                 "NPXS system packages are not supported; use the PS5 Debug Settings package installer");
-      }
-      free(job);
-      atomic_store(&g_pkg_busy, 0);
-      return -ENOTSUP;
-    }
-    if(UINT64_MAX - job->total_bytes < job->items[i].info.size) {
-      if(error && error_size) snprintf(error, error_size,
-                                       "package queue size overflow");
-      free(job);
-      atomic_store(&g_pkg_busy, 0);
-      return -EOVERFLOW;
-    }
-    job->total_bytes += job->items[i].info.size;
-  }
-
-  (void)write_status("queued", job->items[0].path,
-                     "waiting for direct AppInst submission",
-                     job->items[0].info.content_id,
-                     job->items[0].info.title_id, job->count, 0, 0,
-                     job->total_bytes, 0, 0, NULL, 0);
-  pkg_log("queue accepted count=%lu first=%s cid=%s bytes=%llu",
-          (unsigned long)job->count, job->items[0].path,
-          job->items[0].info.content_id,
-          (unsigned long long)job->total_bytes);
-
-  pthread_t thread;
-  pthread_attr_t attr;
-  pthread_attr_t *thread_attr = NULL;
-  int rc = pthread_attr_init(&attr);
-  if(rc == 0) {
-    thread_attr = &attr;
-    int stack_rc = pthread_attr_setstacksize(&attr, 512U * 1024U);
-    if(stack_rc != 0) pkg_log("could not set PKG worker stack rc=%d", stack_rc);
-  } else {
-    pkg_log("could not initialize PKG worker attributes rc=%d", rc);
-  }
-  rc = pthread_create(&thread, thread_attr, pkg_worker, job);
-  if(thread_attr) pthread_attr_destroy(&attr);
-  if(rc != 0) {
-    if(error && error_size) snprintf(error, error_size,
-                                     "could not start PKG worker (%d)", rc);
-    (void)write_status("error", job->items[0].path,
-                       "could not start integrated PKG worker",
-                       job->items[0].info.content_id,
-                       job->items[0].info.title_id, job->count, 0, 1,
-                       job->total_bytes, 0, 0, NULL, -rc);
-    free(job);
-    atomic_store(&g_pkg_busy, 0);
-    return -rc;
-  }
-  pthread_detach(thread);
-  return 0;
+  free(items);
+  return rc;
 }
 
 int
@@ -463,6 +522,80 @@ bfpilot_pkg_status_request(const http_request_t *req) {
     }
   }
   int result = websrv_send(req->fd, 200, "application/json", body, used);
+  free(body);
+  return result;
+}
+
+int
+bfpilot_pkg_results_request(const http_request_t *req) {
+  char requested_id[BFPILOT_PKG_QUEUE_ID_CAPACITY] = "";
+  char offset_text[16];
+  size_t offset = 0;
+  errno = 0;
+  if(websrv_get_query_arg(req, "offset", offset_text, sizeof(offset_text))) {
+    if(!offset_text[0] ||
+       strspn(offset_text, "0123456789") != strlen(offset_text))
+      return websrv_send_error_json(req->fd, 400, "invalid package results offset");
+    unsigned long parsed = strtoul(offset_text, NULL, 10);
+    if(parsed > BFPILOT_PKG_MAX_PATHS)
+      return websrv_send_error_json(req->fd, 400, "invalid package results offset");
+    offset = (size_t)parsed;
+  } else if(errno) {
+    return websrv_send_error_json(req->fd, 400, "invalid package results offset");
+  }
+  errno = 0;
+  if(!websrv_get_query_arg(req, "id", requested_id, sizeof(requested_id)) && errno)
+    return websrv_send_error_json(req->fd, 400, "invalid package queue ID");
+  pthread_mutex_lock(&g_pkg_lock);
+  int rc = open_queue();
+  if(rc && !g_pkg_queue.count) {
+    pthread_mutex_unlock(&g_pkg_lock);
+    return websrv_send_error_json(req->fd, 503, "package results are unavailable");
+  }
+  if(requested_id[0] && strcmp(requested_id, g_pkg_queue.id)) {
+    pthread_mutex_unlock(&g_pkg_lock);
+    return websrv_send_error_json(req->fd, 409, "a new package queue replaced these results");
+  }
+
+  size_t capacity = 256U + BFPILOT_PKG_RESULTS_PAGE *
+      (192U + 12U * (BFPILOT_PKG_PATH_CAPACITY + sizeof(g_pkg_queue.items[0].info.content_id)));
+  char *body = malloc(capacity);
+  if(!body) {
+    pthread_mutex_unlock(&g_pkg_lock);
+    return websrv_send_error_json(req->fd, 500, "could not create package results");
+  }
+  int busy = bfpilot_pkg_is_busy();
+  if(offset > g_pkg_queue.count) offset = g_pkg_queue.count;
+  size_t end = offset + BFPILOT_PKG_RESULTS_PAGE;
+  if(end > g_pkg_queue.count) end = g_pkg_queue.count;
+  char *cursor = body;
+  cursor += sprintf(cursor, "{\"ok\":true,\"queueId\":\"%s\",\"count\":%lu,"
+                "\"offset\":%lu,\"previousOffset\":%lu,\"nextOffset\":",
+          g_pkg_queue.id, (unsigned long)g_pkg_queue.count, (unsigned long)offset,
+          (unsigned long)(offset > BFPILOT_PKG_RESULTS_PAGE ? offset - BFPILOT_PKG_RESULTS_PAGE : 0));
+  if(end < g_pkg_queue.count) cursor += sprintf(cursor, "%lu", (unsigned long)end);
+  else cursor += sprintf(cursor, "null");
+  cursor += sprintf(cursor, ",\"items\":[");
+  static const char *const states[] = {
+      "pending", "submitting", "accepted", "rejected", "unconfirmed", "unattempted"};
+  for(size_t i = offset; i < end; i++) {
+    const bfpilot_pkg_item_t *item = g_pkg_queue.items + i;
+    bfpilot_pkg_item_state_t state = item->state;
+    if(!busy && state == BFPILOT_PKG_ITEM_SUBMITTING) state = BFPILOT_PKG_ITEM_UNCONFIRMED;
+    if(!busy && state == BFPILOT_PKG_ITEM_PENDING) state = BFPILOT_PKG_ITEM_UNATTEMPTED;
+    if(i != offset) *cursor++ = ',';
+    cursor += sprintf(cursor, "{\"id\":\"%s:%lu\",\"position\":%lu,\"state\":\"%s\","
+                  "\"result\":\"0x%08x\",\"path\":",
+            g_pkg_queue.id, (unsigned long)i + 1, (unsigned long)i + 1,
+            states[state], (unsigned int)item->result);
+    cursor += encode_json_string(cursor, item->path);
+    cursor += sprintf(cursor, ",\"contentId\":");
+    cursor += encode_json_string(cursor, item->info.content_id);
+    *cursor++ = '}';
+  }
+  cursor += sprintf(cursor, "]}");
+  pthread_mutex_unlock(&g_pkg_lock);
+  int result = websrv_send(req->fd, 200, "application/json", body, (size_t)(cursor - body));
   free(body);
   return result;
 }

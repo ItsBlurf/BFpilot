@@ -1326,7 +1326,15 @@
       <div id="results-cards" aria-live="polite">
         <article><h3>File operations</h3><div id="results-files">Loading...</div></article>
         <article><h3>Archives</h3><div id="results-archives">Loading...</div></article>
-        <article><h3>Packages</h3><div id="results-packages">Loading...</div></article>
+        <article>
+          <h3>Packages</h3>
+          <div id="results-packages">Loading...</div>
+          <ol id="results-package-items" hidden></ol>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="results-package-prev" type="button" hidden>Previous packages</button>
+            <button id="results-package-next" type="button" hidden>Next packages</button>
+          </div>
+        </article>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
         <button id="results-archive-details" type="button" disabled>Archive details</button>
@@ -1680,7 +1688,7 @@
     function pathNavigationBlocked() {
       return Boolean(state.loadingPath || state.uploadBusy || state.downloadQueue || state.jobTimer ||
         !el('smb-overlay').hidden || !el('archive-overlay').hidden || !el('results-overlay').hidden ||
-        state.archiveTimer || state.pkgTimer || state.searchTimer ||
+        state.archiveTimer || state.searchTimer ||
         el('image-overlay').style.display === 'flex' ||
         el('editor-overlay').style.display === 'flex' ||
         el('log-overlay').style.display === 'flex' ||
@@ -3524,13 +3532,10 @@
 
     function pollPkgStatus() {
       if (state.pkgTimer) clearInterval(state.pkgTimer);
-      if (state.jobHideTimer) {
-        clearTimeout(state.jobHideTimer);
-        state.jobHideTimer = 0;
+      const verb = formatText('install PKG');
+      function otherJobActive() {
+        return state.jobTimer || state.archiveTimer || state.uploadBusy || state.downloadQueue;
       }
-      el('job').classList.add('show');
-      el('job-verb').textContent = formatText('install PKG');
-      el('job-cancel').disabled = true;
       let missed = 0;
       let inFlight = false;
 
@@ -3541,9 +3546,16 @@
           const status = await api('/api/fs/pkg/status');
           if (state.pkgTimer !== timer) return;
           missed = 0;
-          const pct = Math.max(0, Math.min(100, Number((status.lastKnown || status).percent || 0)));
-          el('job-fill').style.width = pct.toFixed(1) + '%';
-          el('job-text').textContent = pkgProgressText(status);
+          if (!otherJobActive()) {
+            if (state.jobHideTimer) clearTimeout(state.jobHideTimer);
+            state.jobHideTimer = 0;
+            const pct = Math.max(0, Math.min(100, Number((status.lastKnown || status).percent || 0)));
+            el('job').classList.add('show');
+            el('job-verb').textContent = verb;
+            el('job-cancel').disabled = true;
+            el('job-fill').style.width = pct.toFixed(1) + '%';
+            el('job-text').textContent = pkgProgressText(status);
+          }
           const failed = ['error', 'completed_with_errors', 'stopped', 'interrupted'].includes(status.state);
           const accepted = status.state === 'accepted';
           if (failed || accepted) {
@@ -3552,10 +3564,12 @@
             toast(failed ? (formatText('PKG install: ') + formatText(status.message || status.resultHex || 'failed')) :
               formatText('PKG queue accepted by AppInst; watch PS5 notifications'),
               failed ? 'err' : 'ok');
-            state.jobHideTimer = setTimeout(() => {
+            if (!otherJobActive()) state.jobHideTimer = setTimeout(() => {
               state.jobHideTimer = 0;
-              el('job').classList.remove('show');
-              el('job-cancel').disabled = false;
+              if (!otherJobActive() && el('job-verb').textContent === verb) {
+                el('job').classList.remove('show');
+                el('job-cancel').disabled = false;
+              }
             }, accepted ? 5000 : 3000);
           }
         } catch (err) {
@@ -3564,8 +3578,10 @@
           if (missed >= 30) {
             clearInterval(state.pkgTimer);
             state.pkgTimer = 0;
-            el('job').classList.remove('show');
-            el('job-cancel').disabled = false;
+            if (!otherJobActive() && el('job-verb').textContent === verb) {
+              el('job').classList.remove('show');
+              el('job-cancel').disabled = false;
+            }
             toast('PKG status: ' + err.message, 'err');
           }
         } finally {
@@ -3591,7 +3607,7 @@
       try {
         const body = new URLSearchParams();
         packages.forEach((entry) => body.append('path', entryPath(entry)));
-        const response = await fetch('/api/fs/pkg/install', {
+        const options = {
           method: 'POST',
           cache: 'no-store',
           headers: {
@@ -3599,12 +3615,20 @@
             'X-BFpilot-Action': 'install-pkg'
           },
           body: body.toString()
-        });
-        const data = await response.json().catch(() => ({}));
+        };
+        let response = await fetch('/api/fs/pkg/install', options);
+        let data = await response.json().catch(() => ({}));
+        if (response.status === 409 && data.retryQueueId) {
+          if (!confirm('A previous package submission is unconfirmed. Have you checked your PS5 notifications and confirmed it is safe to replace this queue?')) return;
+          body.append('retryAck', data.retryQueueId);
+          options.body = body.toString();
+          response = await fetch('/api/fs/pkg/install', options);
+          data = await response.json().catch(() => ({}));
+        }
         if (!response.ok || data.ok === false) {
           throw new Error(data.error || ('HTTP ' + response.status));
         }
-        toast(formatText('PKG installer started'), 'ok');
+        toast(data.added === 0 ? 'Packages are already in this queue' : 'Packages added to the queue', 'ok');
         pollPkgStatus();
       } catch (err) {
         toast('install PKG: ' + err.message, 'err');
@@ -3629,21 +3653,59 @@
         strong.textContent = label + ': '; p.append(strong, document.createTextNode(String(value)));box.append(p);
       }
     }
+    function renderPackageResults(page) {
+      const list = el('results-package-items');
+      list.replaceChildren();
+      list.hidden = !page || !page.items.length;
+      el('results-package-prev').hidden = !page || page.offset <= 0;
+      el('results-package-next').hidden = !page || page.nextOffset === null;
+      if (!page) return;
+      list.start = page.offset + 1;
+      const labels = {
+        pending: 'Pending', submitting: 'Submitting', accepted: 'Accepted by AppInst',
+        rejected: 'Rejected', unconfirmed: 'Unconfirmed', unattempted: 'Not attempted'
+      };
+      for (const item of page.items) {
+        const row = document.createElement('li');
+        const title = document.createElement('strong');
+        title.textContent = labels[item.state] || item.state;
+        const details = document.createElement('p');
+        details.textContent = displayFsText(item.path) +
+          (item.result !== '0x00000000' ? ' · ' + item.result : '');
+        row.append(title, details);
+        list.append(row);
+      }
+    }
     function showOperationResults() {
       resultsReturnFocus = document.activeElement;
       el('results-overlay').hidden = false;
       el('results-close').focus();
       const epoch = ++resultsEpoch;
       let inFlight = false;
+      let page = null;
+      let offset = 0;
+      let queueId = '';
+      renderPackageResults(null);
+      el('results-package-prev').onclick = () => {
+        if (!page || inFlight) return;
+        offset = page.previousOffset;
+        update();
+      };
+      el('results-package-next').onclick = () => {
+        if (!page || inFlight || page.nextOffset === null) return;
+        offset = page.nextOffset;
+        update();
+      };
       async function update() {
         if (inFlight || epoch !== resultsEpoch || document.hidden) return;
         inFlight = true;
         try {
           const responses = await Promise.allSettled([
-            api('/api/fs/job/status'), api('/api/fs/archive/batch/status?summary=1'), api('/api/fs/pkg/status')
+            api('/api/fs/job/status'), api('/api/fs/archive/batch/status?summary=1'), api('/api/fs/pkg/status'),
+            api('/api/fs/pkg/results?offset=' + offset + (queueId ? '&id=' + encodeURIComponent(queueId) : ''))
           ]);
           if (epoch !== resultsEpoch) return;
-          const [files, archives, packages] = responses;
+          const [files, archives, packages, items] = responses;
           if (files.status === 'fulfilled') {
             const job = files.value;
             resultLines('results-files', job.verb ? [
@@ -3666,6 +3728,16 @@
             const pkg = packages.value;
             resultLines('results-packages', [['State', pkg.state || 'idle'], ['Queue', pkgProgressText(pkg)]]);
           } else resultLines('results-packages', [['Status', 'Unavailable'], ['Error', packages.reason.message]]);
+          if (items.status === 'fulfilled') {
+            page = items.value;
+            queueId = page.queueId;
+            offset = page.offset;
+          } else {
+            page = null;
+            queueId = '';
+            offset = 0;
+          }
+          renderPackageResults(page);
         } finally { inFlight = false; }
       }
       if (resultsTimer) clearInterval(resultsTimer);

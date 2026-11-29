@@ -3022,24 +3022,39 @@ transfer_pkg_install_request(const http_request_t *req,
                        saved_errno == E2BIG ? "too many selected paths"
                                             : "invalid PKG selection");
   }
+  char retry_ack[BFPILOT_PKG_QUEUE_ID_CAPACITY] = "";
+  (void)form_get_arg(body, "retryAck", retry_ack, sizeof(retry_ack));
   free(body);
 
+  bfpilot_pkg_admission_t admission;
   int rc = bfpilot_pkg_install_start((const char *const *)paths, count,
-                                     error, sizeof(error));
+                                     retry_ack, &admission, error, sizeof(error));
   download_free_paths(paths, count);
+  char response[192];
+  if(rc == -EALREADY) {
+    int length = snprintf(response, sizeof(response),
+        "{\"ok\":false,\"retryQueueId\":\"%s\","
+        "\"error\":\"A previous PKG submission is unconfirmed\"}", admission.id);
+    return length < 0 || (size_t)length >= sizeof(response) ? -1 :
+        websrv_send(req->fd, 409, "application/json", response, (size_t)length);
+  }
   if(rc != 0) {
     int status = rc == -EINVAL || rc == -ENAMETOOLONG || rc == -ENOTSUP ? 400 :
-                 rc == -EBUSY ? 409 :
+                 rc == -EBUSY || rc == -E2BIG || rc == -ESTALE ? 409 :
                  rc == -ENOENT ? 404 :
                  rc == -ECONNREFUSED || rc == -ENETUNREACH ||
                  rc == -ETIMEDOUT ? 503 : 500;
-    return serve_error(req, status, error[0] ? error : "PKG install failed");
+    const char *message = rc == -ESTALE ? "A new package queue replaced these results" :
+                          rc == -E2BIG ? "The package queue cannot accept more items" :
+                          "PKG install failed";
+    return serve_error(req, status, error[0] ? error : message);
   }
 
-  char response[160];
   int length = snprintf(response, sizeof(response),
                         "{\"ok\":true,\"state\":\"queued\","
-                        "\"packageCount\":%lu}", (unsigned long)count);
+                        "\"packageCount\":%lu,\"added\":%lu,\"queueId\":\"%s\"}",
+                        (unsigned long)admission.count,
+                        (unsigned long)admission.added, admission.id);
   return length < 0 || (size_t)length >= sizeof(response) ? -1 :
       websrv_send(req->fd, 202, "application/json", response,
                   (size_t)length);
@@ -5067,6 +5082,7 @@ transfer_request(const http_request_t *req, const char *url) {
   if(!strcmp(url, "/api/fs/transfer/stats")) return transfer_stats_handler(req);
   if(!strcmp(url, "/api/fs/download")) return download_stream_request(req);
   if(!strcmp(url, "/api/fs/pkg/status")) return bfpilot_pkg_status_request(req);
+  if(!strcmp(url, "/api/fs/pkg/results")) return bfpilot_pkg_results_request(req);
   if(!strcmp(url, "/api/fs/text")) return text_read_request(req);
   if(!strcmp(url, "/api/fs/archive/status")) return archive_status_handler(req);
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE

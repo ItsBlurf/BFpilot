@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <sys/stat.h>
 #include "../src/paths.h"
+#include "../src/url_codec.h"
 static char test_root[256], status_path[300], status_tmp[300], log_path[300];
 #undef BFPILOT_DATA_DIR
 #undef BFPILOT_PKG_STATUS_PATH
@@ -24,6 +25,7 @@ static atomic_int release_submission;
 static int reject, wrong_order;
 static bfpilot_pkg_outcome_t reject_outcome;
 static char api_status[4096];
+static int http_error;
 
 int websrv_send(int fd, int code, const char *mime, const void *body, size_t size) {
   (void)fd;
@@ -36,8 +38,13 @@ int websrv_send_text(int fd, int code, const char *mime, const char *body) {
   return websrv_send(fd, code, mime, body, strlen(body));
 }
 int websrv_send_error_json(int fd, int code, const char *message) {
-  (void)fd; (void)code; (void)message;
+  (void)fd; (void)message;
+  http_error = code;
   return -1;
+}
+int websrv_get_query_arg(const http_request_t *req, const char *name,
+                         char *out, size_t out_size) {
+  return bfpilot_form_arg(req->query, name, out, out_size);
 }
 void bfpilot_log(const char *fmt, ...) { (void)fmt; }
 void bfpilot_notify(const char *title, const char *message) { (void)title; (void)message; }
@@ -71,6 +78,14 @@ static void read_status(char *status, size_t capacity) {
     fclose(file);
   }
 }
+
+static void reopen_queue(void) {
+  close(g_pkg_owner);
+  close(g_pkg_directory);
+  g_pkg_owner = -1;
+  g_pkg_directory = -1;
+  memset(&g_pkg_queue, 0, sizeof(g_pkg_queue));
+}
 int main(void) {
 #ifdef BFPILOT_NATIVE_TEST
   snprintf(test_root, sizeof(test_root), "/data/test/bfpilot-pkg-queue-r3");
@@ -92,20 +107,58 @@ int main(void) {
   for(int i=0;i<21;i++){snprintf(names[i],sizeof(names[i]),"/data/test/part-%d.pkg",i);paths[i]=names[i];}
   int failures=0;
   const http_request_t request = {0};
+  bfpilot_pkg_admission_t admission;
+  char ack[BFPILOT_PKG_QUEUE_ID_CAPACITY] = "";
   atomic_store(&release_submission, 1);
   for(int run=0;run<2;run++) {
     reject=run==0?-1:12;wrong_order=0;atomic_store(&calls,0);
-    int rc=bfpilot_pkg_install_start(paths,21,error,sizeof(error));
-    int busy=bfpilot_pkg_install_start(paths,21,error,sizeof(error));
+    int rc=bfpilot_pkg_install_start(paths,21,NULL,&admission,error,sizeof(error));
     for(int wait=0;wait<10000 && bfpilot_pkg_is_busy();wait++)usleep(1000);
     char status[4096]; read_status(status,sizeof(status));
     const char *state=run==0?"\"state\":\"accepted\"":"\"state\":\"completed_with_errors\"";
     const char *counts=run==0?"\"submitted\":21,\"completed\":0,\"failed\":0":"\"submitted\":20,\"completed\":0,\"failed\":1";
-    int pass=rc==0 && busy==-EBUSY && !bfpilot_pkg_is_busy() && atomic_load(&calls)==21 && !wrong_order && strstr(status,state) && strstr(status,counts) && strstr(status,"\"busy\":false") && strstr(status,"\"packageCount\":21");
+    int pass=rc==0 && admission.added==21 && !bfpilot_pkg_is_busy() && atomic_load(&calls)==21 && !wrong_order && strstr(status,state) && strstr(status,counts) && strstr(status,"\"busy\":false") && strstr(status,"\"packageCount\":21");
     pass = pass && bfpilot_pkg_status_request(&request) == 0 && !strcmp(api_status, status);
-    fprintf(out,"%s 21-item %s queue preserves order/counts, busy gate and submission semantics\n",pass?"PASS":"FAIL",run==0?"accepted":"mixed-result");
-    if(!pass){failures++;fprintf(out,"DETAIL rc=%d busy=%d calls=%d status=%s\n",rc,busy,atomic_load(&calls),status);}
+    fprintf(out,"%s 21-item %s queue preserves order/counts and submission semantics\n",pass?"PASS":"FAIL",run==0?"accepted":"mixed-result");
+    if(!pass){failures++;fprintf(out,"DETAIL rc=%d calls=%d status=%s\n",rc,atomic_load(&calls),status);}
   }
+
+  http_request_t page_request = {0};
+  snprintf(page_request.query, sizeof(page_request.query), "id=%s&offset=16", admission.id);
+  int second_page = bfpilot_pkg_results_request(&page_request) == 0 &&
+      strstr(api_status, "\"offset\":16,\"previousOffset\":0,\"nextOffset\":null") &&
+      strstr(api_status, ":17\",\"position\":17") && strstr(api_status, ":21\",\"position\":21") &&
+      !strstr(api_status, ":16\",\"position\":16");
+  snprintf(page_request.query, sizeof(page_request.query), "id=stale&offset=16");
+  int wrong_generation = bfpilot_pkg_results_request(&page_request) == -1 && http_error == 409;
+  snprintf(page_request.query, sizeof(page_request.query), "offset=2049");
+  int wrong_offset = bfpilot_pkg_results_request(&page_request) == -1 && http_error == 400;
+  int pages_ok = second_page && wrong_generation && wrong_offset;
+  fprintf(out, "%s package results paginate by generation and reject invalid cursors\n",
+          pages_ok ? "PASS" : "FAIL");
+  failures += !pages_ok;
+
+  reject = 1;
+  wrong_order = 0;
+  atomic_store(&calls, 0);
+  atomic_store(&release_submission, 0);
+  int started = bfpilot_pkg_install_start(paths, 3, NULL, &admission, error, sizeof(error));
+  snprintf(ack, sizeof(ack), "%s", admission.id);
+  for(int wait = 0; wait < 1000 && atomic_load(&calls) < 2; wait++) usleep(1000);
+  const char *append[] = {paths[1], paths[3], paths[4]};
+  int appended = bfpilot_pkg_install_start(append, 3, NULL, &admission, error, sizeof(error));
+  int append_ok = !started && !appended && admission.added == 2 &&
+      admission.count == 5 && !strcmp(ack, admission.id) &&
+      bfpilot_pkg_results_request(&request) == 0 &&
+      strstr(api_status, "\"state\":\"submitting\"") &&
+      strstr(api_status, "\"state\":\"pending\"");
+  atomic_store(&release_submission, 1);
+  for(int wait=0;wait<10000 && bfpilot_pkg_is_busy();wait++)usleep(1000);
+  append_ok = append_ok && !bfpilot_pkg_is_busy() && atomic_load(&calls) == 5 && !wrong_order;
+  fprintf(out, "%s active queue appends in order and keeps duplicate item IDs\n",
+          append_ok ? "PASS" : "FAIL");
+  failures += !append_ok;
+  ack[0] = 0;
 
   for(int run = 0; run < 2; run++) {
     reject = 2;
@@ -114,7 +167,7 @@ int main(void) {
     wrong_order = 0;
     atomic_store(&calls, 0);
     atomic_store(&release_submission, 0);
-    int rc = bfpilot_pkg_install_start(paths, 5, error, sizeof(error));
+    int rc = bfpilot_pkg_install_start(paths, 5, ack, &admission, error, sizeof(error));
     for(int wait = 0; wait < 1000 && atomic_load(&calls) < 3; wait++) usleep(1000);
     char status[4096];
     int active = rc == 0 && atomic_load(&calls) == 3 && bfpilot_pkg_is_busy() &&
@@ -127,13 +180,13 @@ int main(void) {
     atomic_store(&release_submission, 1);
     for(int wait = 0; wait < 1000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
     read_status(status, sizeof(status));
-    const char *counts = run == 0 ? "\"failed\":0" : "\"failed\":1";
     const char *unconfirmed = run == 0 ? "\"unconfirmed\":1" : "\"unconfirmed\":0";
+    const char *not_attempted = run == 0 ? "\"notAttempted\":2" : "\"notAttempted\":3";
     int stopped = !bfpilot_pkg_is_busy() && atomic_load(&calls) == 3 &&
         !wrong_order && strstr(status, "\"state\":\"stopped\"") &&
         strstr(status, "\"busy\":false") && strstr(status, "\"submitted\":2") &&
-        strstr(status, counts) && strstr(status, unconfirmed) &&
-        strstr(status, "\"notAttempted\":2") &&
+        strstr(status, "\"failed\":0") && strstr(status, unconfirmed) &&
+        strstr(status, not_attempted) &&
         bfpilot_pkg_status_request(&request) == 0 && !strcmp(api_status, status);
     fprintf(out, "%s five-item queue identifies the active third package and stops after %s\n",
             active && stopped ? "PASS" : "FAIL",
@@ -143,13 +196,40 @@ int main(void) {
       fprintf(out, "DETAIL rc=%d active=%d stopped=%d calls=%d status=%s\n",
               rc, active, stopped, atomic_load(&calls), status);
     }
+    if(run == 0) {
+      snprintf(ack, sizeof(ack), "%s", admission.id);
+      reopen_queue();
+      int stale = bfpilot_pkg_install_start(paths, 5, "stale", &admission, error, sizeof(error));
+      int blocked = bfpilot_pkg_install_start(paths, 5, NULL, &admission, error, sizeof(error));
+      int retained = stale == -ESTALE && blocked == -EALREADY && !strcmp(ack, admission.id) &&
+          atomic_load(&calls) == 3 && bfpilot_pkg_results_request(&request) == 0 &&
+          strstr(api_status, ack) && strstr(api_status, "\"state\":\"unconfirmed\"") &&
+          strstr(api_status, "\"state\":\"unattempted\"") &&
+          strstr(api_status, "\"state\":\"accepted\"");
+      fprintf(out, "%s reload retains item results and rejects retry without the current acknowledgment\n",
+              retained ? "PASS" : "FAIL");
+      failures += !retained;
+    }
   }
+
+  int journal = openat(g_pkg_directory, "current.bin", O_RDWR);
+  int truncated = journal >= 0 && g_pkg_queue.journal_size > 3 &&
+      !ftruncate(journal, (off_t)g_pkg_queue.journal_size - 3);
+  if(journal >= 0) close(journal);
+  int calls_before = atomic_load(&calls);
+  reopen_queue();
+  int torn = truncated && bfpilot_pkg_results_request(&request) == 0 &&
+      strstr(api_status, "\"state\":\"unconfirmed\"") &&
+      strstr(api_status, "\"state\":\"unattempted\"") &&
+      atomic_load(&calls) == calls_before && !bfpilot_pkg_is_busy();
+  fprintf(out, "%s torn terminal event keeps earlier results, never replays\n", torn ? "PASS" : "FAIL");
+  failures += !torn;
 
   const char *running_states[] = {"queued", "starting", "submitting"};
   for(size_t i = 0; i < sizeof(running_states) / sizeof(running_states[0]); i++) {
     int count_before = atomic_load(&calls);
     int saved = write_status(running_states[i], paths[2], "waiting for AppInst",
-                             "TEST", "", 5, 2, 0, 20480, 3, 40, NULL, 0);
+                             "TEST", "", 5, 2, 0, 20480, 3, 0, 0, 40, NULL, 0);
     char before[4096], after[4096];
     read_status(before, sizeof(before));
     int fetched = bfpilot_pkg_status_request(&request);
@@ -165,14 +245,24 @@ int main(void) {
   }
 
   paths[20]=paths[0];
-  int rc=bfpilot_pkg_install_start(paths,21,error,sizeof(error));
+  int rc=bfpilot_pkg_install_start(paths,21,NULL,&admission,error,sizeof(error));
   int pass=rc==-EINVAL && !bfpilot_pkg_is_busy();
   fprintf(out,"%s duplicate queue rejected without acquiring a lasting busy slot\nSUMMARY failures=%d\n",pass?"PASS":"FAIL",failures+!pass);
   failures+=!pass;
 #ifdef BFPILOT_NATIVE_TEST
   fclose(out);payload_exit(failures!=0);
 #else
-  unlink(status_path);unlink(log_path);rmdir(test_root);
+  unlink(status_path);unlink(log_path);
+  if(g_pkg_directory >= 0) {
+    unlinkat(g_pkg_directory, "current.bin", 0);
+    unlinkat(g_pkg_directory, ".owner", 0);
+    close(g_pkg_owner);
+    close(g_pkg_directory);
+    char directory[300];
+    snprintf(directory, sizeof(directory), "%s/pkg-queue", test_root);
+    rmdir(directory);
+  }
+  rmdir(test_root);
 #endif
   return failures!=0;
 }
