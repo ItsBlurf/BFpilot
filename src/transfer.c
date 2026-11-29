@@ -215,6 +215,7 @@ serve_error(const http_request_t *req, int status, const char *msg) {
   return serve_owned(req, status, b.data, b.len);
 }
 
+#include "upload_receipts.inc"
 
 static int write_all_fd(int fd, const void *data, size_t size);
 static int check_free_space_for_bytes(const char *path, unsigned long long required,
@@ -5062,6 +5063,7 @@ transfer_request(const http_request_t *req, const char *url) {
   if(!strcmp(url, "/api/fs/mkdir")) return mkdir_handler(req);
   if(!strcmp(url, "/api/fs/rename")) return rename_handler(req);
   if(!strcmp(url, "/api/fs/job/status")) return status_handler(req);
+  if(!strcmp(url, "/api/fs/upload/status")) return upload_status_request(req);
   if(!strcmp(url, "/api/fs/transfer/stats")) return transfer_stats_handler(req);
   if(!strcmp(url, "/api/fs/download")) return download_stream_request(req);
   if(!strcmp(url, "/api/fs/pkg/status")) return bfpilot_pkg_status_request(req);
@@ -5181,8 +5183,15 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
                         size_t initial_size, size_t content_size) {
   char dest[1024], fname[256], relpath[768];
   char dir[1024], final_path[1024], staging_path[1152];
+  char upload_id[UPLOAD_ID_LENGTH + 1] = {0};
   int has_relpath = 0;
 
+  errno = 0;
+  int has_upload_id = websrv_get_query_arg(req, "uploadId", upload_id, sizeof(upload_id));
+  if((has_upload_id && !upload_id_valid(upload_id)) || (!has_upload_id && errno)) {
+    drain_body(req->fd, initial_size, content_size);
+    return serve_error(req, 400, "invalid upload ID");
+  }
   if(!websrv_get_query_arg(req, "path", dest, sizeof(dest)) ||
      !path_is_safe(dest) ||
      !websrv_get_query_arg(req, "filename", fname, sizeof(fname)) ||
@@ -5224,10 +5233,21 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     drain_body(req->fd, initial_size, content_size);
     return serve_error(req, 400, "upload path too long");
   }
+  if(content_size > LONG_MAX) {
+    websrv_conn_set_keep_alive(0);
+    return serve_error(req, 413, "upload is too large");
+  }
+  int receipt = upload_receipt_begin(upload_id, content_size);
+  if(receipt != 0) {
+    websrv_conn_set_keep_alive(0);
+    return serve_error(req, receipt == -EEXIST ? 409 : 503,
+                       receipt == -EEXIST ? "upload ID already used" : "upload status capacity exhausted");
+  }
   if(bfpilot_smb_path(final_path))
-    return remote_upload_request(req, dir, final_path, initial_data,
+    return remote_upload_request(req, upload_id, dir, final_path, initial_data,
                                   initial_size, content_size);
   if(!job_begin("upload")) {
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
     drain_body(req->fd, initial_size, content_size);
     return serve_error(req, 409, "another file-manager job is running");
   }
@@ -5244,6 +5264,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     drain_body(req->fd, initial_size, content_size);
     errno = saved_errno;
     job_end(-1, "upload target creation failed");
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, strerror(saved_errno));
     return serve_error(req, 500, strerror(saved_errno));
   }
   unsigned long long upload_available = 0;
@@ -5256,6 +5277,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     job_end(-1, space_rc < 0 ? "upload statvfs failed"
                              : "not enough free space for upload");
     if(space_rc < 0) {
+      upload_receipt_finish(upload_id, UPLOAD_FAILED, strerror(saved_errno));
       return serve_error(req, 500, strerror(saved_errno));
     }
     char msg[192];
@@ -5263,6 +5285,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
              "not enough free space for upload: need %llu bytes, "
              "available %llu bytes",
              (unsigned long long)content_size, upload_available);
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, msg);
     return serve_error(req, 507, msg);
   }
 
@@ -5270,6 +5293,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     int error = errno;
     drain_body(req->fd, initial_size, content_size);
     errno = error; job_end(-1, "upload private staging failed");
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, strerror(error));
     return serve_error(req, 500, strerror(error));
   }
   int out = open(staging_path, O_WRONLY | O_CREAT | O_EXCL, 0777);
@@ -5278,6 +5302,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     drain_body(req->fd, initial_size, content_size);
     errno = saved_errno;
     job_end(-1, "upload staging open failed");
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, strerror(saved_errno));
     return serve_error(req, 500, strerror(saved_errno));
   }
   apply_fchmod_0777(out);
@@ -5302,10 +5327,12 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     unlink(staging_path);
     errno = saved_errno;
     job_end(-1, "upload buffer allocation failed");
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, "out of memory");
     return serve_error(req, 500, "out of memory");
   }
 
   int failed = 0;
+  int receive_failed = 0;
   int failure_errno = 0;
   char err[200] = {0};
   size_t bytes = 0;
@@ -5368,22 +5395,14 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     long r1 = monotonic_ms();
     if(n < 0) {
       if(recv_errno == EINTR) continue;
-      if((recv_errno == EAGAIN || recv_errno == EWOULDBLOCK)) {
-        if(job_cancelled()) {
-          failed = 1;
-          failure_errno = ECANCELED;
-          snprintf(err, sizeof(err), "upload cancelled");
-          break;
-        }
-        continue;
-      }
-      failed = 1;
-      failure_errno = recv_errno;
-      snprintf(err, sizeof(err), "recv: %s", strerror(recv_errno));
+      failed = receive_failed = 1;
+      failure_errno = job_cancelled() ? ECANCELED :
+          (recv_errno == EAGAIN || recv_errno == EWOULDBLOCK) ? ETIMEDOUT : recv_errno;
+      snprintf(err, sizeof(err), "upload receive: %s", strerror(failure_errno));
       break;
     }
     if(n == 0) {
-      failed = 1;
+      failed = receive_failed = 1;
       errno = ECONNRESET;
       failure_errno = errno;
       snprintf(err, sizeof(err), "short upload");
@@ -5430,6 +5449,11 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     failure_errno = errno;
     snprintf(err, sizeof(err), "close: %s", strerror(errno));
   }
+  if(!failed && job_cancelled()) {
+    failed = 1;
+    failure_errno = ECANCELED;
+    snprintf(err, sizeof(err), "upload cancelled");
+  }
   if(!failed && rename(staging_path, final_path) != 0) {
     failed = 1;
     failure_errno = errno;
@@ -5468,28 +5492,31 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
               (unsigned int)UPLOAD_BUF_SIZE, upload_buffer_aligned, final_path);
 
   if(failed) {
-    drain_body(req->fd, 0, remaining);
+    if(receive_failed || saved_errno == ECANCELED) websrv_conn_set_keep_alive(0);
+    else drain_body(req->fd, 0, remaining);
     unlink(staging_path);
     errno = saved_errno;
     job_end(-1, err[0] ? err : "upload failed");
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, err[0] ? err : "upload failed");
     return serve_error(req, saved_errno == ENOSPC ? 507 : 500,
                        err[0] ? err : "upload failed");
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("upload");
   job_end(0, NULL);
+  upload_receipt_finish(upload_id, UPLOAD_COMPLETE, NULL);
 
   json_buf_t b = {0};
   if(json_append(&b, "{\"ok\":true,\"path\":") != 0 ||
      json_string(&b, final_path) != 0 ||
      json_appendf(&b,
-                  ",\"size\":%lu,\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
+                  ",\"uploadId\":\"%s\",\"size\":%lu,\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
                   "\"recvMs\":%ld,\"writeMs\":%ld,\"syncMs\":%ld,"
                   "\"syncCount\":%u,\"bufferAligned\":%s,"
                   "\"destinationDev\":%lu,\"bufSize\":%u,"
                   "\"pathStyle\":\"zftpd-single-buffer-stor-2m\","
                   "\"keepAliveHint\":true}",
-                  (unsigned long)bytes, elapsed_ms, mbps, recv_ms, write_ms,
+                  upload_id, (unsigned long)bytes, elapsed_ms, mbps, recv_ms, write_ms,
                   sync_ms, sync_count,
                   upload_buffer_aligned ? "true" : "false", destination_dev,
                   (unsigned int)UPLOAD_BUF_SIZE) != 0) {

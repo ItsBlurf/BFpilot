@@ -1,13 +1,13 @@
 /* Remote uploads share the job lease and bounded single-buffer receive loop.
  * A server FLUSH and checked CLOSE precede same-share atomic publication. */
-static int remote_upload_request(const http_request_t *req, const char *dir,
-                                  const char *final, const char *initial,
+static int remote_upload_request(const http_request_t *req, const char *upload_id,
+                                  const char *dir, const char *final, const char *initial,
                                   size_t initial_size, size_t content_size) {
   websrv_conn_set_keep_alive(0);
-  if (content_size > LONG_MAX)
-    return serve_error(req, 413, "upload is too large");
-  if (!job_begin("upload"))
+  if (!job_begin("upload")) {
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
     return serve_error(req, 409, "another file-manager job is running");
+  }
   pthread_mutex_lock(&g_job.lock);
   snprintf(g_job.source, sizeof(g_job.source), "%s", path_basename(final));
   snprintf(g_job.destination, sizeof(g_job.destination), "%s", final);
@@ -18,7 +18,7 @@ static int remote_upload_request(const http_request_t *req, const char *dir,
   bfpilot_io_t *endpoint = NULL;
   bfpilot_io_file_t *file = NULL;
   struct stat old, current;
-  int exists = 0, owned = 0, aligned = 0;
+  int exists = 0, owned = 0, aligned = 0, publication_unconfirmed = 0;
   char stage[1024] = {0};
   unsigned char *buffer = NULL;
   size_t remaining = content_size, bytes = 0;
@@ -112,11 +112,17 @@ static int remote_upload_request(const http_request_t *req, const char *dir,
     else if (exists && (got == -ENOENT || (!got && !remote_identity(&old, &current, 1))))
       rc = -EAGAIN;
     else if (got && got != -ENOENT) rc = got;
-    if (!rc) rc = bfpilot_io_rename(endpoint, stage, final, exists);
+    if (!rc && job_cancelled()) rc = -ECANCELED;
+    if (!rc) {
+      rc = bfpilot_io_rename(endpoint, stage, final, exists);
+      /* The server may have processed SET_INFO before losing its response. */
+      publication_unconfirmed = rc != 0;
+    }
     if (!rc) owned = 0;
   }
   if (owned) {
     int cleaned = bfpilot_io_remove(endpoint, stage, 0);
+    if (cleaned == -ENOENT) cleaned = 0;
     if (cleaned) bfpilot_log("SMB upload cleanup rc=%d retained=%s", cleaned, stage);
     if (!rc && cleaned) rc = cleaned;
   }
@@ -138,22 +144,26 @@ static int remote_upload_request(const http_request_t *req, const char *dir,
   atomic_store(&g_job.writeback_syncs, sync_count);
   if (rc) {
     errno = -rc;
-    const char *message = rc == -ECANCELED ? "upload cancelled" :
+    const char *message = publication_unconfirmed ? "SMB upload publication could not be confirmed" :
+                          rc == -ECANCELED ? "upload cancelled" :
                           rc == -ECONNRESET ? "short upload" :
                           rc == -EAGAIN ? "upload destination changed during transfer" : strerror(-rc);
     job_end(-1, message);
-    return serve_error(req, rc == -EAGAIN || rc == -EEXIST ? 409 : 500, message);
+    upload_receipt_finish(upload_id, publication_unconfirmed ? UPLOAD_UNCONFIRMED : UPLOAD_FAILED, message);
+    return serve_error(req, publication_unconfirmed ? 502 :
+                       rc == -EAGAIN || rc == -EEXIST ? 409 : 500, message);
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("network upload");
   job_end(0, NULL);
+  upload_receipt_finish(upload_id, UPLOAD_COMPLETE, NULL);
   json_buf_t response = {0};
   if (json_append(&response, "{\"ok\":true,\"remote\":true,\"path\":") ||
       json_string(&response, final) ||
-      json_appendf(&response, ",\"size\":%lu,\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
+      json_appendf(&response, ",\"uploadId\":\"%s\",\"size\":%lu,\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
                    "\"recvMs\":%ld,\"writeMs\":%ld,\"syncMs\":%ld,\"syncCount\":%u,"
                    "\"destinationDev\":0,\"completion\":\"server-flush-close-rename\"}",
-                   (unsigned long)bytes, elapsed,
+                   upload_id, (unsigned long)bytes, elapsed,
                    elapsed > 0 ? (double)bytes * 1000 / elapsed / (1024 * 1024) : 0,
                    recv_ms, write_ms, sync_ms, sync_count)) {
     free(response.data);

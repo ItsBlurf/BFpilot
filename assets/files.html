@@ -3871,15 +3871,68 @@
       await refreshCurrentView();
     }
 
+    async function recoverUpload(uploadId, size) {
+      if (!uploadId) return { state: 'unconfirmed' };
+      const url = '/api/fs/upload/status?uploadId=' + uploadId;
+      const deadline = Date.now() + 12000;
+      do {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        let timer;
+        try {
+          const receipt = await Promise.race([
+            api(url, controller ? controller.signal : undefined),
+            new Promise(resolve => {
+              timer = setTimeout(() => {
+                if (controller) controller.abort();
+                resolve(null);
+              }, 1500);
+            })
+          ]);
+          if (receipt && receipt.uploadId === uploadId && receipt.size === size &&
+              ['complete', 'failed', 'unconfirmed'].includes(receipt.state)) return receipt;
+        } catch (err) {
+          // A reconnect can recover the next status read.
+        } finally {
+          clearTimeout(timer);
+        }
+        await new Promise(resolve => setTimeout(resolve, 400));
+      } while (Date.now() < deadline);
+      return { state: 'unconfirmed' };
+    }
+
     function uploadOne(file, relPath, onProgress) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
+        const random = window.crypto && typeof window.crypto.getRandomValues === 'function';
+        const uploadId = random ? Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
+          byte => ('0' + byte.toString(16)).slice(-2)).join('') : '';
         let url = '/api/fs/upload?path=' + encodeURIComponent(state.path) +
           '&filename=' + encodeURIComponent(file.name);
         if (relPath) url += '&relpath=' + encodeURIComponent(relPath);
+        if (uploadId) url += '&uploadId=' + uploadId;
+        let replyTimer;
+        let recovering = false;
 
         function clearXhr() {
+          clearTimeout(replyTimer);
           if (state.uploadXhr === xhr) state.uploadXhr = null;
+        }
+
+        async function recover() {
+          if (recovering) return;
+          recovering = true;
+          clearXhr();
+          el('job-text').textContent = formatText('Checking upload result...');
+          const receipt = await recoverUpload(uploadId, file.size);
+          if (receipt.state === 'complete') {
+            resolve(receipt);
+            return;
+          }
+          const message = receipt.error || (receipt.state === 'failed' ?
+            formatText('Upload failed') : formatText('Upload could not be confirmed'));
+          const error = new Error(message);
+          error.unconfirmed = receipt.state !== 'failed';
+          reject(error);
         }
 
         state.uploadXhr = xhr;
@@ -3891,24 +3944,24 @@
           const loaded = Math.min(file.size, Number(event.loaded || 0));
           if (onProgress) onProgress(loaded);
         };
+        xhr.upload.onload = () => {
+          replyTimer = setTimeout(() => xhr.abort(), 45000);
+        };
         xhr.onload = () => {
           clearXhr();
           let body = {};
           try { body = JSON.parse(xhr.responseText || '{}'); } catch (err) {}
-          if (xhr.status >= 200 && xhr.status < 300 && body.ok !== false) {
+          if (body && xhr.status >= 200 && xhr.status < 300 && body.ok === true &&
+              body.size === file.size && (!uploadId || body.uploadId === uploadId)) {
             resolve(body);
-          } else {
+          } else if (body && body.ok === false && xhr.status >= 400 && xhr.status !== 502) {
             reject(new Error(body.error || ('HTTP ' + xhr.status)));
+          } else {
+            recover();
           }
         };
-        xhr.onerror = () => {
-          clearXhr();
-          reject(new Error(formatText('network error')));
-        };
-        xhr.onabort = () => {
-          clearXhr();
-          reject(new Error('upload cancelled'));
-        };
+        xhr.onerror = recover;
+        xhr.onabort = recover;
         xhr.send(file);
       });
     }
@@ -3928,6 +3981,8 @@
       state.uploadXhr = null;
       let ok = 0;
       let failed = 0;
+      let unconfirmed = false;
+      let attempted = 0;
       let uploadedBytes = 0;
       const totalBytes = uploads.reduce((sum, item) =>
         sum + (item.file.size || 0), 0);
@@ -3941,6 +3996,7 @@
         const file = uploads[index].file;
         if (state.uploadAbort) break;
         const relPath = uploads[index].relPath || '';
+        attempted++;
         try {
           await uploadOne(file, relPath, (loaded) => {
             updateUploadJob(uploadedBytes + loaded, totalBytes, startedAt,
@@ -3955,6 +4011,10 @@
             toast(formatText('Uploaded ') + ok + ' / ' + uploads.length, 'ok');
           }
         } catch (err) {
+          if (err.unconfirmed) {
+            unconfirmed = true;
+            break;
+          }
           if (state.uploadAbort || err.message === 'upload cancelled') {
             state.uploadAbort = true;
             updateUploadJob(uploadedBytes, totalBytes, startedAt,
@@ -3971,7 +4031,12 @@
       state.uploadBusy = false;
       state.uploadXhr = null;
       await refreshCurrentView();
-      if (state.uploadAbort) {
+      if (unconfirmed) {
+        const pending = uploads.length - attempted;
+        toast(ok + formatText(' uploaded') + ', 1 ' + formatText('unconfirmed') +
+          (failed ? ', ' + failed + formatText(' failed') : '') +
+          (pending ? ', ' + pending + formatText(' not attempted') : ''), 'err');
+      } else if (state.uploadAbort) {
         toast(formatText('Upload cancelled after ') + ok + formatText(' file(s)'), 'err');
       } else {
         toast(ok + formatText(' uploaded') + (failed ? ', ' + failed + formatText(' failed') : ''), failed ? 'err' : 'ok');
