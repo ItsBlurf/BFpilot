@@ -1182,6 +1182,7 @@
         <span id="selection" class="count" aria-live="polite">No selection</span>
         <span id="context-actions" class="action-group context-actions" hidden>
           <button id="open-folder" title="Open the selected folder">Open</button>
+          <button id="save-folder-shortcut" type="button" hidden>Save Shortcut</button>
           <button id="rename">Rename</button>
           <span id="download-options" class="download-options" role="group" aria-label="Download settings">
           <button id="download">Download</button>
@@ -1750,8 +1751,8 @@
       );
     }
 
-    function api(url) {
-      return fetch(url, { cache: 'no-store' }).then(async (response) => {
+    function api(url, signal) {
+      return fetch(url, { cache: 'no-store', signal }).then(async (response) => {
         const body = await response.json().catch(() => ({}));
         if (!response.ok || body.ok === false) {
           throw new Error(body.error || ('HTTP ' + response.status));
@@ -2132,10 +2133,12 @@
         place.custom && cleanPath(place.path) === current) || null;
     }
 
-    async function addShortcut() {
-      const path = cleanPath(prompt(formatText('Shortcut path'), state.path) || '');
+    async function addShortcut(folderPath) {
+      const path = cleanPath(folderPath || prompt(formatText('Shortcut path'), state.path) || '');
       if (!path || path === '/') return;
-      const label = prompt(formatText('Shortcut label'), path.split('/').filter(Boolean).pop() || path);
+      const existing = state.places.find(place => place.custom && place.path === path);
+      const label = prompt(formatText('Shortcut label'),
+        existing ? existing.label : path.split('/').filter(Boolean).pop() || path);
       if (label === null) return;
       try {
         await api('/api/fs/shortcut/add?path=' + encodeURIComponent(path) +
@@ -2250,7 +2253,8 @@
 
       if (!known) {
         parts.push(shortSize(copied) + formatText(" copied"));
-        parts.push(doneFiles + formatText(" files completed; discovering remaining items"));
+        parts.push(doneFiles + (job.busy ? formatText(" files completed; discovering remaining items") :
+          formatText(" files completed")));
       } else if (total > 0) {
         parts.push(shortSize(copied) + ' / ' + shortSize(total));
         parts.push(pct.toFixed(1) + '%');
@@ -2276,7 +2280,7 @@
       }
 
       if (failedFiles > 0) parts.push(failedFiles + formatText(' failed'));
-      if (job.cancelling) parts.push(formatText('Cancelling...'));
+      if (job.busy && job.cancelling) parts.push(formatText('Cancelling...'));
 
       if (job.current && (total > 0 || !known)) parts.push(displayFsText(job.current));
       if (!parts.length) return job.error || formatText('Done');
@@ -2619,6 +2623,7 @@
       el('selection').textContent = hasSelection
         ? entries.length + formatText(' selected') : formatText('No selection');
       setContextAction('open-folder', !!(one && one.dir));
+      setContextAction('save-folder-shortcut', !!(one && one.dir && !one.remote && !one.virtual));
       setContextAction('rename', !!one && !one.virtual);
       setContextAction('download', operable);
       el('download-options').hidden = !operable;
@@ -3432,15 +3437,22 @@
 
     function pkgProgressText(status) {
       const parts = [formatText(status.message || status.state || 'PKG installation')];
-      const count = Number(status.packageCount || 0);
+      const detail = status.lastKnown || status;
+      const count = Number(detail.packageCount || 0);
       if (count > 0) {
-        parts.push(Number(status.submitted || 0) + '/' + count + formatText(' submitted'));
+        parts.push(Number(detail.submitted || 0) + '/' + count + formatText(' submitted'));
+        if (detail.currentIndex && (status.busy || status.state === 'stopped' || status.state === 'interrupted')) {
+          parts.push(formatText('Package ') + Number(detail.currentIndex) + '/' + count);
+        }
       }
-      if (Number(status.totalBytes || 0) > 0) {
-        parts.push(shortSize(Number(status.totalBytes || 0)) + formatText(' selected'));
+      if (detail.failed) parts.push(Number(detail.failed) + formatText(' failed'));
+      if (detail.unconfirmed) parts.push(Number(detail.unconfirmed) + formatText(' unconfirmed'));
+      if (detail.notAttempted) parts.push(Number(detail.notAttempted) + formatText(' not attempted'));
+      if (Number(detail.totalBytes || 0) > 0) {
+        parts.push(shortSize(Number(detail.totalBytes || 0)) + formatText(' selected'));
       }
-      if (status.path) parts.push(displayFsText(status.path));
-      if (status.result && status.resultHex) parts.push(status.resultHex);
+      if (detail.path) parts.push(displayFsText(detail.path));
+      if (detail.result && detail.resultHex) parts.push(detail.resultHex);
       return parts.join(' | ');
     }
 
@@ -3454,16 +3466,19 @@
       el('job-verb').textContent = formatText('install PKG');
       el('job-cancel').disabled = true;
       let missed = 0;
+      let inFlight = false;
 
       async function tick() {
+        if (inFlight || state.pkgTimer !== timer) return;
+        inFlight = true;
         try {
           const status = await api('/api/fs/pkg/status');
+          if (state.pkgTimer !== timer) return;
           missed = 0;
-          const pct = Math.max(0, Math.min(100, Number(status.percent || 0)));
+          const pct = Math.max(0, Math.min(100, Number((status.lastKnown || status).percent || 0)));
           el('job-fill').style.width = pct.toFixed(1) + '%';
           el('job-text').textContent = pkgProgressText(status);
-          const failed = status.state === 'error' ||
-            status.state === 'completed_with_errors';
+          const failed = ['error', 'completed_with_errors', 'stopped', 'interrupted'].includes(status.state);
           const accepted = status.state === 'accepted';
           if (failed || accepted) {
             clearInterval(state.pkgTimer);
@@ -3478,6 +3493,7 @@
             }, accepted ? 5000 : 3000);
           }
         } catch (err) {
+          if (state.pkgTimer !== timer) return;
           missed++;
           if (missed >= 30) {
             clearInterval(state.pkgTimer);
@@ -3486,10 +3502,13 @@
             el('job-cancel').disabled = false;
             toast('PKG status: ' + err.message, 'err');
           }
+        } finally {
+          inFlight = false;
         }
       }
+      const timer = setInterval(tick, 1000);
+      state.pkgTimer = timer;
       tick();
-      state.pkgTimer = setInterval(tick, 1000);
     }
 
     async function installSelectedPkgs(explicitEntries) {
@@ -3960,10 +3979,14 @@
       el('job-cancel').disabled = false;
       text.textContent = formatText('Starting');
       let missed = 0;
+      let inFlight = false;
 
-      state.jobTimer = setInterval(async () => {
+      const timer = setInterval(async () => {
+        if (inFlight || state.jobTimer !== timer) return;
+        inFlight = true;
         try {
-          const job = await api('/api/fs/job/status');
+          const job = await readTransferStatus();
+          if (state.jobTimer !== timer) return;
           missed = 0;
           const pct = job.totalKnown !== false && job.totalBytes > 0 ?
             Math.max(0, Math.min(100, (job.copiedBytes / job.totalBytes) * 100)) : 0;
@@ -3973,32 +3996,50 @@
             state.downloadQueue.index + '/' + state.downloadQueue.total + formatText(' downloads | ') : '') + jobProgressText(job);
 
           if (!job.busy) {
-            clearInterval(state.jobTimer);
+            clearInterval(timer);
             state.jobTimer = 0;
             if (job.error) toast(job.error, 'err');
-            state.jobHideTimer = setTimeout(async () => {
-              state.jobHideTimer = 0;
+            const hideTimer = setTimeout(async () => {
               try {
-                const latest = await api('/api/fs/job/status');
+                const latest = await readTransferStatus();
+                if (state.jobHideTimer !== hideTimer) return;
                 if (latest.busy) {
                   pollJob();
                   return;
                 }
               } catch (err) {}
+              if (state.jobHideTimer !== hideTimer) return;
+              state.jobHideTimer = 0;
               if (!state.uploadBusy && !state.jobTimer) box.classList.remove('show');
             }, 1400);
+            state.jobHideTimer = hideTimer;
           }
         } catch (err) {
+          if (state.jobTimer !== timer) return;
           missed++;
           text.textContent = formatText('Waiting for status...');
           if (missed >= 600) {
-            clearInterval(state.jobTimer);
+            clearInterval(timer);
             state.jobTimer = 0;
             box.classList.remove('show');
             toast(formatText('Lost job status: ') + err.message, 'err');
           }
+        } finally {
+          inFlight = false;
         }
       }, 500);
+      state.jobTimer = timer;
+    }
+
+    async function readTransferStatus() {
+      if (typeof AbortController !== 'function') return api('/api/fs/job/status');
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30000);
+      try {
+        return await api('/api/fs/job/status', controller.signal);
+      } finally {
+        clearTimeout(timeout);
+      }
     }
 
     let editorOriginalContent = '';
@@ -4694,7 +4735,11 @@
       el('up').addEventListener('click', navigateParent);
       el('go').addEventListener('click', refresh);
       el('refresh').addEventListener('click', refresh);
-      el('add-shortcut').addEventListener('click', addShortcut);
+      el('add-shortcut').addEventListener('click', () => addShortcut());
+      el('save-folder-shortcut').addEventListener('click', () => {
+        const folder = selectedEntries()[0];
+        if (folder) addShortcut(entryPath(folder));
+      });
       el('remove-shortcut').addEventListener('click', removeShortcut);
       el('customize-shortcut').addEventListener('click', customizeShortcut);
       el('edit-file').addEventListener('click', editSelected);
@@ -5134,9 +5179,7 @@
         }
       }).catch(() => {});
       api('/api/fs/pkg/status').then((status) => {
-        if (['queued', 'starting', 'submitting'].includes(status.state)) {
-          pollPkgStatus();
-        }
+        if (status.busy) pollPkgStatus();
       }).catch(() => {});
       refreshSearchStatus(true).then((status) => {
         if (status && status.running) pollSearchStatus();

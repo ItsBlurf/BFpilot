@@ -1,5 +1,6 @@
 PROG := wfm-7zip-helper-linux
 BUILD_DIR := _o_linux
+.DEFAULT_GOAL := all
 SOURCES := Main.cpp WfmProtocol.cpp
 OBJECTS := $(SOURCES:%.cpp=$(BUILD_DIR)/%.o)
 include EngineObjects.mk
@@ -24,8 +25,8 @@ $(BUILD_DIR)/engine/BfpilotFsAt.o: ../../../../../../src/fs_at.c ../../../../../
 
 all: $(PROG)
 
-$(BUILD_DIR)/EngineExtractTest: tests/EngineExtractTest.cpp WfmEngine.h $(ENGINE_OBJECTS)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) $< $(ENGINE_OBJECTS) -o $@
+$(BUILD_DIR)/EngineExtractTest: tests/EngineExtractTest.cpp WfmEngine.h $(ENGINE_OBJECTS) $(BUILD_DIR)/engine/BfpilotFsAt.o
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) $< $(filter %.o,$^) -o $@
 
 test-input: $(BUILD_DIR)/ReadAheadTest
 	timeout 30s $<
@@ -55,11 +56,11 @@ $(BUILD_DIR)/engine/Rar5Decoder.o $(BUILD_DIR)/engine/WfmPerf.o: makefile.linux
 test-output: $(BUILD_DIR)/OutputStreamTest
 	timeout 30s $<
 
-$(BUILD_DIR)/OutputStreamTest: tests/OutputStreamTest.cpp WfmEngine.cpp WfmEngine.h WfmPerf.cpp WfmPerf.h EngineGuids.cpp
+$(BUILD_DIR)/OutputStreamTest: tests/OutputStreamTest.cpp WfmEngine.cpp WfmEngine.h WfmPerf.cpp WfmPerf.h EngineGuids.cpp $(BUILD_DIR)/engine/BfpilotFsAt.o
 	@mkdir -p $(dir $@)
 	$(CXX) -std=c++11 -O1 -g -fno-rtti -fsanitize=address,undefined \
 	  -ffunction-sections -fdata-sections -pthread -Wl,--gc-sections \
-	  -Wl,--wrap=write -Wl,--wrap=pthread_create -Wl,--wrap=malloc $< WfmPerf.cpp -o $@
+	  -Wl,--wrap=write -Wl,--wrap=pthread_create -Wl,--wrap=malloc $< WfmPerf.cpp $(filter %.o,$^) -o $@
 
 $(PROG): $(OBJECTS)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)

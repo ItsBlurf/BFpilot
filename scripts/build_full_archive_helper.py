@@ -4,7 +4,7 @@ for target code. No helper is launched or installed by this build script.
 """
 import argparse,hashlib,json,os,shutil,subprocess
 from pathlib import Path
-from build_toolchain import ensure_stamp
+from build_toolchain import ensure_stamp, windows_linker
 parser=argparse.ArgumentParser()
 parser.add_argument('--out',type=Path,default=Path('build/internal/bfpilot-full-archive.elf'))
 parser.add_argument('--jobs',type=int,default=4)
@@ -33,14 +33,15 @@ if os.name=='nt':
 subprocess.run(command,cwd=bundle,check=True)
 if os.name=='nt':
  libraries=sdk/'target/lib'
- prefix=['-m','elf_x86_64_fbsd','--sysroot='+str(sdk),'-pie','--eh-frame-hdr',
+ prefix=['-m','elf_x86_64_fbsd','--sysroot='+str(sdk),
+         '-T',str(sdk/'ldscripts/elf_x86_64.x'),'-pie','--eh-frame-hdr',
          '--hash-style=sysv','--build-id=sha1','--unresolved-symbols=report-all',
          '-z','now','-z','start-stop-visibility=hidden','-z','rodynamic',
          '-z','common-page-size=0x4000','-z','max-page-size=0x4000',
          '--default-script','main.script','--gc-sections','-L'+str(libraries),
          '-L'+str(sdk/'target/user/homebrew/lib'),'-L.',
          '-l:crt1.o','-l:crti.o','-l:crtbegin.o']
- subprocess.run([str(sdk/'win/prospero-lld.exe'),'-o','wfm-7zip-helper.elf',*prefix,
+ subprocess.run([str(windows_linker()),'-o','wfm-7zip-helper.elf',*prefix,
                  '@_o_ps5/t'+toolchain_id[:8]+'/bfpilot-objects.rsp','-lSceNotification','-lpthread','-lc++',
                  '-lc++abi','-lunwind','-lc','-lkernel_web','-lSceLibcInternal',
                  '-lSceNet','-lc_stub_weak','-lkernel_stub_weak','-l:crtend.o',

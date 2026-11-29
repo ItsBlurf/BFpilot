@@ -1,6 +1,7 @@
 """Build the embedded source service with the native SDK wrapper only."""
 import argparse, hashlib, json, os, shutil, subprocess
 from pathlib import Path
+from build_toolchain import windows_linker
 root = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser()
 p.add_argument('--out', type=Path, default=Path('build/internal/bf-pkg-source.elf'))
@@ -23,13 +24,13 @@ for name in names:
     subprocess.run([cc, '-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                     '-ffunction-sections', '-fdata-sections', '-Isrc', '-Ithird_party/libsmb2/include',
                     '-c', 'src/'+name+'.c', '-o', relative], cwd=root, check=True)
-# The SDK's Windows compiler-driver linker forwarding requires paths relative
-# to the project when the checkout's absolute path contains spaces.
+# Invoke the selected LLVM linker directly to preserve Windows argument boundaries.
 if os.name == 'nt':
     # The SDK batch driver can add startup objects twice with newer Clang.
     # Link once, explicitly, as the main payload does on Windows.
-    subprocess.run([str(sdk/'win/prospero-lld.exe'), '-m', 'elf_x86_64_fbsd',
-                    '--sysroot='+str(sdk), '-pie', '--eh-frame-hdr', '--hash-style=sysv',
+    subprocess.run([str(windows_linker()), '-m', 'elf_x86_64_fbsd',
+                    '--sysroot='+str(sdk), '-T', str(sdk/'ldscripts/elf_x86_64.x'),
+                    '-pie', '--eh-frame-hdr', '--hash-style=sysv',
                     '--build-id=sha1', '--unresolved-symbols=report-all', '-z', 'now',
                     '-z', 'start-stop-visibility=hidden', '-z', 'rodynamic',
                     '-z', 'common-page-size=0x4000', '-z', 'max-page-size=0x4000',

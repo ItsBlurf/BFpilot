@@ -38,6 +38,14 @@ TOOLCHAIN_ID := $(shell $(PYTHON) scripts/build_toolchain.py --stamp $(TOOLCHAIN
 ifeq ($(strip $(TOOLCHAIN_ID)),)
 $(error Could not identify the PS5 toolchain; check PS5_PAYLOAD_SDK and LLVM_BINDIR)
 endif
+
+# These values enter the main payload through CFLAGS. Keep incremental builds
+# from retaining the previous candidate's advertised version or listen port.
+APP_BUILD_STAMP := build/app-config
+APP_BUILD_CONFIG := $(VERSION_TAG) $(BUILD_VERSION) $(WEB_PORT)
+ifneq ($(APP_BUILD_CONFIG),$(file <$(APP_BUILD_STAMP)))
+$(file >$(APP_BUILD_STAMP),$(APP_BUILD_CONFIG))
+endif
 endif
 
 BFPILOT_BIN := bfpilot.elf
@@ -215,8 +223,9 @@ LLVM_CONFIG_SHELL := $(subst \,/,$(LLVM_CONFIG))
 LLVM_BINDIR_SHELL := $(subst \,/,$(LLVM_BINDIR))
 RUN_ENV := cd "$(CURDIR_POSIX)" && export LLVM_CONFIG="$(LLVM_CONFIG_SHELL)" && export LLVM_BINDIR="$(LLVM_BINDIR_SHELL)" && export PATH="$(LLVM_BINDIR_SHELL):$$PATH"
 STRIP_CMD := "$(LLVM_BINDIR_SHELL)/llvm-strip"
-WINDOWS_CXX_LD_CMD := "$(PS5_PAYLOAD_SDK_SHELL)/win/prospero-lld.exe"
+WINDOWS_CXX_LD_CMD := "$(LLVM_BINDIR_SHELL)/ld.lld.exe"
 WINDOWS_CXX_LINK_PREFIX := -m elf_x86_64_fbsd --sysroot="$(PS5_PAYLOAD_SDK_SHELL)"
+WINDOWS_CXX_LINK_PREFIX += -T "$(PS5_PAYLOAD_SDK_SHELL)/ldscripts/elf_x86_64.x"
 WINDOWS_CXX_LINK_PREFIX += -pie --eh-frame-hdr --hash-style=sysv --build-id=sha1
 WINDOWS_CXX_LINK_PREFIX += --unresolved-symbols=report-all -z now
 WINDOWS_CXX_LINK_PREFIX += -z start-stop-visibility=hidden -z rodynamic
@@ -255,6 +264,7 @@ endif
 all: bfpilot
 
 $(BFPILOT_OBJS) $(BFPILOT_ARCHIVE_OBJS) $(PKG_WORKER_OBJ) $(PKG_WORKER_BIN) $(PKG_SOURCE_BIN) $(FULL_ARCHIVE_BIN) $(SMB_LIBRARY): $(TOOLCHAIN_STAMP)
+$(BFPILOT_OBJS): $(APP_BUILD_STAMP)
 
 bfpilot: $(BFPILOT_BIN)
 

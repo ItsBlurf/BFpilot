@@ -106,9 +106,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       slash[1] = 0;
     else if (slash)
       *slash = 0;
-    unsigned long long available, needed;
-    int space = check_free_space_for_bytes(parent, expected->st_size,
-                                           &available, &needed);
+    int space = check_free_space_for_bytes(parent, expected->st_size, NULL);
     if (space)
       return space > 0 ? -ENOSPC : -errno;
   }

@@ -1,9 +1,20 @@
 /* Linker-wrapped I/O affects only this test executable, never the main ELF. */
+#include <sys/statvfs.h>
+static int test_statvfs(const char *path, struct statvfs *vfs);
+#define statvfs(path, vfs) test_statvfs(path, vfs)
 #include "../src/transfer.c"
+#undef statvfs
 #ifdef BFPILOT_NATIVE_TEST
 #include <ps5/payload.h>
 #endif
 static int fault, writes;
+static int simulate_capacity;
+static struct statvfs capacity;
+static int test_statvfs(const char *path, struct statvfs *vfs) {
+  if(!simulate_capacity) return statvfs(path, vfs);
+  *vfs = capacity;
+  return 0;
+}
 int __real_posix_fallocate(int, off_t, off_t);
 int __real_fsync(int);
 ssize_t __real_write(int, const void *, size_t);
@@ -62,7 +73,42 @@ int main(void) {
     if(!pass)failures++;
     unlink(destination);
   }
-  fault=0;unlink(source);
+  fault = 0;
+  simulate_capacity = 1;
+  capacity.f_frsize = 65536;
+  capacity.f_bavail = 2416;
+  unsigned long long available;
+  int small_space = check_free_space_for_bytes(root, 697072, &available);
+  int fits = small_space == 0 && available == 158334976ULL &&
+             check_free_space_for_bytes(root, available, NULL) == 0 &&
+             check_free_space_for_bytes(root, available + 1, NULL) == 1;
+  fprintf(report, "%s reported low space admits small/exact fits and rejects overflow\n",
+          fits ? "PASS" : "FAIL");
+  if(!fits) failures++;
+
+  struct copy_walk_context copy = {destination};
+  int rc = copy_entry(source, "", &expected, &copy);
+  unsigned char actual[sizeof(pattern)];
+  file = fopen(destination, "rb");
+  int copied = rc == 0 && file &&
+               fread(actual, 1, sizeof(actual), file) == sizeof(actual) &&
+               !memcmp(actual, pattern, sizeof(actual));
+  if(file) fclose(file);
+  fprintf(report, "%s local copy completes on low-space destination\n",
+          copied ? "PASS" : "FAIL");
+  if(!copied) failures++;
+  unlink(destination);
+
+  capacity.f_bavail = 0;
+  writes = 0;
+  rc = copy_entry(source, "", &expected, &copy);
+  struct stat absent;
+  int rejected = rc == -ENOSPC && writes == 0 &&
+                 lstat(destination, &absent) != 0 && errno == ENOENT;
+  fprintf(report, "%s local copy rejects full destination before writing\n",
+          rejected ? "PASS" : "FAIL");
+  if(!rejected) failures++;
+  unlink(source);
   fprintf(report,"SUMMARY failures=%d\n",failures);
 #ifdef BFPILOT_NATIVE_TEST
   fclose(report);payload_exit(failures!=0);

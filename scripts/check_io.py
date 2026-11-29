@@ -117,11 +117,9 @@ def check_copy(failures: list[str]) -> None:
         "copy entry must check space before writing",
         failures,
     )
-    must(
-        "if(space != 0) return space > 0 ? -ENOSPC : -errno;" in entry,
-        "copy entry must return the free-space error",
-        failures,
-    )
+    space_guard = entry[space:write]
+    must("-ENOSPC" in space_guard and "-errno" in space_guard,
+         "copy entry must preserve insufficient space and statvfs errors", failures)
     walker = t[end:].split("\nstruct delete_context", 1)[0]
     must("bfpilot_tree_walk(src, root_dev, copy_entry," in walker,
          "tree copy does not use the checked entry callback", failures)

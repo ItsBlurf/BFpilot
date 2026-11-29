@@ -51,7 +51,9 @@ result_init(bfpilot_appinst_result_t *result) {
 }
 
 static int
-worker_request(const char *request, char *response, size_t response_size) {
+worker_request(const char *request, char *response, size_t response_size,
+               int *request_sent) {
+  if(request_sent) *request_sent = 0;
   if(!request || !response || response_size < 2) return -EINVAL;
   response[0] = 0;
   int sock = socket(AF_INET, SOCK_STREAM, 0);
@@ -87,6 +89,7 @@ worker_request(const char *request, char *response, size_t response_size) {
     }
     offset += (size_t)sent;
   }
+  if(request_sent) *request_sent = 1;
 
   size_t used = 0;
   while(used + 1 < response_size) {
@@ -94,7 +97,7 @@ worker_request(const char *request, char *response, size_t response_size) {
                             response_size - used - 1, 0);
     if(received < 0 && errno == EINTR) continue;
     if(received < 0) {
-      int rc = -errno;
+      int rc = errno == EAGAIN || errno == EWOULDBLOCK ? -ETIMEDOUT : -errno;
       close(sock);
       return rc;
     }
@@ -109,7 +112,7 @@ worker_request(const char *request, char *response, size_t response_size) {
 static int
 worker_ping(bfpilot_appinst_result_t *result) {
   char response[192];
-  int rc = worker_request("PING", response, sizeof(response));
+  int rc = worker_request("PING", response, sizeof(response), NULL);
   if(rc != 0) return rc;
   int major = 0;
   unsigned int init = 0;
@@ -127,7 +130,6 @@ worker_ping(bfpilot_appinst_result_t *result) {
   result->authid_result = identity;
   result->used_embedded_worker = 1;
   if(identity != 0) return -ENOTSUP;
-  if((int32_t)init == PKG_WORKER_INIT_PENDING) return -EAGAIN;
   if((int32_t)init != 0) return (int32_t)init;
   return 0;
 }
@@ -135,7 +137,7 @@ worker_ping(bfpilot_appinst_result_t *result) {
 static int
 worker_is_absent(int rc) {
   return rc == -ECONNREFUSED || rc == -ECONNRESET || rc == -EPIPE ||
-         rc == -ETIMEDOUT || rc == -EHOSTUNREACH || rc == -ENETUNREACH;
+         rc == -EHOSTUNREACH || rc == -ENETUNREACH;
 }
 
 static int
@@ -145,9 +147,9 @@ wait_worker_ready(bfpilot_appinst_result_t *result, int attempts) {
     usleep(100000);
     rc = worker_ping(result);
     if(rc == 0) return 0;
-    if(rc != -EAGAIN && !worker_is_absent(rc)) return rc;
+    if(rc != PKG_WORKER_INIT_PENDING && !worker_is_absent(rc)) return rc;
   }
-  return rc;
+  return rc == PKG_WORKER_INIT_PENDING ? -ETIMEDOUT : rc;
 }
 
 static int
@@ -165,9 +167,9 @@ bfpilot_pkg_worker_stop(void) {
   result_init(&identity);
   int ping = worker_ping(&identity);
   if (worker_is_absent(ping)) return 0;
-  if (ping == -EPROTO) return ping;
+  if (ping == -EPROTO || ping == -ETIMEDOUT) return ping;
   char response[64];
-  int rc = worker_request("STOP", response, sizeof(response));
+  int rc = worker_request("STOP", response, sizeof(response), NULL);
   if(worker_is_absent(rc)) return 0;
   if(rc != 0) return rc;
   return !strncmp(response, "OK STOP", 7) ? 0 : -EPROTO;
@@ -178,7 +180,7 @@ ensure_worker(bfpilot_appinst_result_t *result) {
   int rc = worker_ping(result);
   if(rc == 0) return 0;
 
-  if(rc == -EAGAIN) {
+  if(rc == PKG_WORKER_INIT_PENDING) {
     rc = wait_worker_ready(result, 100);
     if(rc == 0) return 0;
   }
@@ -186,7 +188,7 @@ ensure_worker(bfpilot_appinst_result_t *result) {
   if(worker_is_absent(rc)) return launch_worker(result);
 
   /* Do not send STOP to an unidentified service occupying our private port. */
-  if (rc == -EPROTO) return rc;
+  if (rc == -EPROTO || rc == -ETIMEDOUT) return rc;
 
   /* A reachable worker with a failed init/identity or stale protocol must not
      poison every later install. Retire it once, then start the embedded copy. */
@@ -196,6 +198,7 @@ ensure_worker(bfpilot_appinst_result_t *result) {
     usleep(100000);
     int ping_rc = worker_ping(result);
     if(worker_is_absent(ping_rc)) return launch_worker(result);
+    if(ping_rc == -ETIMEDOUT) return ping_rc;
   }
   return -EBUSY;
 }
@@ -217,6 +220,7 @@ bfpilot_appinst_install_pkg(const char *path, const char *content_name,
   if(bfpilot_pkg_file_is_system(&info)) return -ENOTSUP;
 
   rc = ensure_worker(result);
+  if(rc == -ETIMEDOUT) result->pkg_outcome = BFPILOT_PKG_OUTCOME_WORKER_TIMEOUT;
   char source_uri[128] = "";
   if (!rc && remote) rc = bfpilot_pkg_source_register(path, &stamp, source_uri, sizeof(source_uri));
   if(rc == 0) {
@@ -244,19 +248,23 @@ bfpilot_appinst_install_pkg(const char *path, const char *content_name,
       rc = -ENAMETOOLONG;
       if (source_uri[0]) (void)bfpilot_pkg_source_drop(source_uri);
     } else {
-      rc = worker_request(request, response, sizeof(response));
+      int request_sent;
+      rc = worker_request(request, response, sizeof(response), &request_sent);
+      if(request_sent) result->pkg_outcome = BFPILOT_PKG_OUTCOME_UNCONFIRMED;
       if(rc == 0 && !strncmp(response, "OK INSTALL", 10) &&
          (response[10] == 0 || response[10] == ' ')) {
         const char *content_id = response + 10;
         while(*content_id == ' ') content_id++;
         snprintf(result->content_id, sizeof(result->content_id), "%s",
                  content_id);
+        result->pkg_outcome = BFPILOT_PKG_OUTCOME_KNOWN;
         rc = 0;
       } else if(rc == 0) {
         unsigned int sony_rc = 0; int consumed = 0;
         if((sscanf(response, "ERR INSTALL 0x%x%n", &sony_rc, &consumed) == 1 && response[consumed] == 0 && sony_rc) ||
            (sscanf(response, "ERR INIT 0x%x%n", &sony_rc, &consumed) == 1 && response[consumed] == 0 && sony_rc)) {
           rc = (int32_t)sony_rc;
+          result->pkg_outcome = BFPILOT_PKG_OUTCOME_KNOWN;
           /* Only an explicit negative response proves non-acceptance. A lost
            * response can follow successful submission and retains its source. */
           if (source_uri[0] && rc) (void)bfpilot_pkg_source_drop(source_uri);
@@ -265,6 +273,7 @@ bfpilot_appinst_install_pkg(const char *path, const char *content_name,
         }
         bfpilot_log("pkg worker: install response=%s", response);
       }
+      if(source_uri[0] && !request_sent) (void)bfpilot_pkg_source_drop(source_uri);
     }
   }
   result->primary_result = rc;

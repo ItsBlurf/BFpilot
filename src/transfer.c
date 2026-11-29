@@ -66,7 +66,6 @@
 #define BFPILOT_IO_ALIGNMENT 0x4000U
 #define BFPILOT_COPY_PIPELINE_MIN_SIZE (256ULL * 1024ULL * 1024ULL)
 #define BFPILOT_WRITEBACK_SYNC_BYTES (256ULL * 1024ULL * 1024ULL)
-#define BFPILOT_SPACE_MARGIN_BYTES (256ULL * 1024ULL * 1024ULL)
 #define BFPILOT_TEXT_MAX_SIZE (5U * 1024U * 1024U)
 #define BFPILOT_ACTION_FORM_MAX_SIZE (64U * 1024U)
 #define BFPILOT_DOWNLOAD_FORM_MAX_SIZE (4U * 1024U * 1024U)
@@ -219,8 +218,7 @@ serve_error(const http_request_t *req, int status, const char *msg) {
 
 static int write_all_fd(int fd, const void *data, size_t size);
 static int check_free_space_for_bytes(const char *path, unsigned long long required,
-                                      unsigned long long *available_out,
-                                      unsigned long long *needed_out);
+                                      unsigned long long *available_out);
 static void drain_body(int fd, size_t already_read, size_t content_size);
 static int upload_segment_safe(const char *seg);
 
@@ -1086,10 +1084,15 @@ static int copy_entry(const char *src, const char *relative,
   char *slash = strrchr(parent, '/');
   if(slash == parent) slash[1] = 0;
   else if(slash) *slash = 0;
-  unsigned long long available, needed;
-  int space = check_free_space_for_bytes(parent, (unsigned long long)st->st_size,
-                                        &available, &needed);
-  if(space != 0) return space > 0 ? -ENOSPC : -errno;
+  unsigned long long required = (unsigned long long)st->st_size;
+  unsigned long long available;
+  int space = check_free_space_for_bytes(parent, required, &available);
+  if(space < 0) return -errno;
+  if(space > 0) {
+    job_set_error("not enough free space for copy: need %llu bytes, "
+                  "available %llu bytes", required, available);
+    return -ENOSPC;
+  }
   if(copy_file(src, dst, st) != 0) {
     atomic_fetch_add(&g_job.failed_files, 1);
     return -errno;
@@ -1145,6 +1148,10 @@ static int delete_recursive_force(const char *path) {
 static int
 validate_staged_merge_inner(const char *staged, const char *destination,
                             dev_t destination_dev, unsigned depth) {
+  if(job_cancelled()) {
+    errno = ECANCELED;
+    return -1;
+  }
   if(depth > BFPILOT_FS_MAX_DEPTH) {
     errno = ELOOP;
     return -1;
@@ -1790,28 +1797,43 @@ list_request(const http_request_t *req) {
   }
 
   int first = 1;
-  struct dirent *ent;
-  while((ent = readdir(d))) {
+  int error = 0;
+  for(;;) {
+    errno = 0;
+    struct dirent *ent = readdir(d);
+    if(!ent) {
+      error = errno;
+      break;
+    }
     if(!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
     char full[1024];
     if(join_path_checked(full, sizeof(full), path, ent->d_name) != 0) continue;
     struct stat st;
     if(bfpilot_fs_fstatat(dirfd(d), ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      continue;
+      if(errno == ENOENT) continue;
+      error = errno;
+      break;
     }
-    if(!first && json_append(&b, ",") != 0) break;
-    first = 0;
-    if(json_append(&b, "{\"name\":") != 0 ||
+    if((!first && json_append(&b, ",") != 0) ||
+       json_append(&b, "{\"name\":") != 0 ||
        json_string(&b, ent->d_name) != 0 ||
        json_appendf(&b, ",\"dir\":%s,\"mode\":%u",
                     S_ISDIR(st.st_mode) ? "true" : "false",
-                    (unsigned)(st.st_mode & 07777)) != 0) break;
-    if(!fast_mode &&
-       json_appendf(&b, ",\"size\":%ld,\"mtime\":%ld",
-                    (long)st.st_size, (long)st.st_mtime) != 0) break;
-    if(json_append(&b, "}") != 0) break;
+                    (unsigned)(st.st_mode & 07777)) != 0 ||
+       (!fast_mode &&
+        json_appendf(&b, ",\"size\":%ld,\"mtime\":%ld",
+                     (long)st.st_size, (long)st.st_mtime) != 0) ||
+       json_append(&b, "}") != 0) {
+      error = ENOMEM;
+      break;
+    }
+    first = 0;
   }
-  closedir(d);
+  if(closedir(d) != 0 && error == 0) error = errno;
+  if(error) {
+    free(b.data);
+    return serve_error(req, 500, strerror(error));
+  }
   if(json_append(&b, "]}") != 0) {
     free(b.data);
     return -1;
@@ -5098,11 +5120,9 @@ write_all_fd(int fd, const void *data, size_t size) {
 
 static int
 check_free_space_for_bytes(const char *path, unsigned long long required,
-                           unsigned long long *available_out,
-                           unsigned long long *needed_out) {
+                           unsigned long long *available_out) {
   struct statvfs vfs;
   if(available_out) *available_out = 0;
-  if(needed_out) *needed_out = 0;
   if(required == 0) return 0;
   if(statvfs(path, &vfs) != 0) return -1;
 
@@ -5113,14 +5133,10 @@ check_free_space_for_bytes(const char *path, unsigned long long required,
       block != 0 && vfs.f_bavail > ULLONG_MAX / block
           ? ULLONG_MAX
           : (unsigned long long)vfs.f_bavail * block;
-  unsigned long long needed =
-      required > ULLONG_MAX - BFPILOT_SPACE_MARGIN_BYTES
-          ? ULLONG_MAX
-          : required + BFPILOT_SPACE_MARGIN_BYTES;
-
+  /* Staging needs room for the full incoming file. Actual writes and sync
+   * still check for allocation overhead and changes since this snapshot. */
   if(available_out) *available_out = available;
-  if(needed_out) *needed_out = needed;
-  return available >= needed ? 0 : 1;
+  return available >= required ? 0 : 1;
 }
 
 
@@ -5231,10 +5247,8 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     return serve_error(req, 500, strerror(saved_errno));
   }
   unsigned long long upload_available = 0;
-  unsigned long long upload_needed = 0;
   int space_rc = check_free_space_for_bytes(
-      dir, (unsigned long long)content_size, &upload_available,
-      &upload_needed);
+      dir, (unsigned long long)content_size, &upload_available);
   if(space_rc != 0) {
     int saved_errno = space_rc < 0 ? errno : ENOSPC;
     drain_body(req->fd, initial_size, content_size);
@@ -5248,7 +5262,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     snprintf(msg, sizeof(msg),
              "not enough free space for upload: need %llu bytes, "
              "available %llu bytes",
-             upload_needed, upload_available);
+             (unsigned long long)content_size, upload_available);
     return serve_error(req, 507, msg);
   }
 
@@ -5458,7 +5472,8 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     unlink(staging_path);
     errno = saved_errno;
     job_end(-1, err[0] ? err : "upload failed");
-    return serve_error(req, 500, err[0] ? err : "upload failed");
+    return serve_error(req, saved_errno == ENOSPC ? 507 : 500,
+                       err[0] ? err : "upload failed");
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("upload");

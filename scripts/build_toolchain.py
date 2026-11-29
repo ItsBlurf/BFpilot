@@ -8,6 +8,14 @@ import shutil
 import subprocess
 
 
+def windows_linker(llvm_bindir=None):
+    bindir = llvm_bindir or os.environ.get('LLVM_BINDIR')
+    linker = Path(bindir) / 'ld.lld.exe' if bindir else Path(shutil.which('ld.lld.exe') or '')
+    if not linker.is_file():
+        raise RuntimeError('ld.lld.exe not found; set LLVM_BINDIR to the selected LLVM bin directory')
+    return linker.resolve()
+
+
 def fingerprint(sdk=None, llvm_bindir=None):
     sdk = Path(sdk or os.environ['PS5_PAYLOAD_SDK']).resolve()
     bindir = llvm_bindir or os.environ.get('LLVM_BINDIR')
@@ -24,14 +32,20 @@ def fingerprint(sdk=None, llvm_bindir=None):
     paths += sorted((sdk/'target/lib').glob('*.a'))
     paths += sorted((sdk/'target/lib').glob('*.so'))
     paths += sorted((sdk/'ldscripts').glob('*'))
-    linker = sdk/'win/prospero-lld.exe' if os.name == 'nt' else sdk/'bin/prospero-lld'
-    paths.append(linker)
+    if os.name == 'nt':
+        paths.append(sdk/'ldscripts/elf_x86_64.x')
+    else:
+        paths.append(sdk/'bin/prospero-lld')
     for path in paths:
         if not path.is_file():
             raise RuntimeError('missing SDK build input: ' + str(path))
-    return dict(sdk=str(sdk), compiler=str(compiler.resolve()), version=version,
-                inputs={p.relative_to(sdk).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in paths})
+    identity = dict(sdk=str(sdk), compiler=str(compiler.resolve()), version=version,
+                    inputs={p.relative_to(sdk).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                            for p in paths})
+    if os.name == 'nt':
+        linker = windows_linker(bindir or compiler.parent)
+        identity['linker'] = {'path': str(linker), 'sha256': hashlib.sha256(linker.read_bytes()).hexdigest()}
+    return identity
 
 
 def ensure_stamp(path, sdk=None, llvm_bindir=None):

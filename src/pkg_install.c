@@ -94,8 +94,8 @@ static int
 write_status(const char *state, const char *path, const char *message,
              const char *content_id, const char *title_id, size_t package_count,
              size_t submitted, size_t failed, uint64_t total_bytes,
-             unsigned int percent, const bfpilot_appinst_result_t *submit,
-             int result) {
+             size_t current_index, unsigned int percent,
+             const bfpilot_appinst_result_t *submit, int result) {
   (void)mkdir(BFPILOT_DATA_DIR, 0755);
   FILE *file = fopen(BFPILOT_PKG_STATUS_TMP, "wb");
   if(!file) return -1;
@@ -115,6 +115,7 @@ write_status(const char *state, const char *path, const char *message,
   fprintf(file,
           ",\"busy\":%s,\"packageCount\":%lu,\"submitted\":%lu,"
           "\"completed\":0,\"failed\":%lu,\"percent\":%u,"
+          "\"currentIndex\":%lu,\"unconfirmed\":%u,\"notAttempted\":%lu,"
           "\"downloadedBytes\":0,\"totalBytes\":%llu,"
           "\"result\":%d,\"resultHex\":\"0x%08x\","
           "\"firmwareMajor\":%d,\"authIdResult\":%d,\"initResult\":%d,"
@@ -125,6 +126,9 @@ write_status(const char *state, const char *path, const char *message,
            !strcmp(state, "submitting")) ? "true" : "false",
           (unsigned long)package_count, (unsigned long)submitted,
           (unsigned long)failed, percent,
+          (unsigned long)current_index,
+          submit && submit->pkg_outcome == BFPILOT_PKG_OUTCOME_UNCONFIRMED ? 1U : 0U,
+          (unsigned long)(!strcmp(state, "stopped") ? package_count - current_index : 0),
           (unsigned long long)total_bytes, result, (unsigned int)result,
           submit ? submit->firmware_major : 0,
           submit ? submit->authid_result : 0,
@@ -180,6 +184,7 @@ pkg_worker(void *argument) {
   pkg_job_t *job = argument;
   size_t submitted_count = 0;
   size_t failed_count = 0;
+  size_t last = 0;
   int last_result = 0;
   bfpilot_appinst_result_t last_submit;
   memset(&last_submit, 0, sizeof(last_submit));
@@ -187,12 +192,20 @@ pkg_worker(void *argument) {
   (void)write_status("starting", job->items[0].path,
                      "validating package queue", job->items[0].info.content_id,
                      job->items[0].info.title_id, job->count, 0, 0,
-                     job->total_bytes, 0, NULL, 0);
+                     job->total_bytes, 0, 0, NULL, 0);
   bfpilot_notify("BFpilot PKG installer", "Submitting package queue");
 
   for(size_t i = 0; i < job->count; i++) {
+    last = i;
+    unsigned int percent = (unsigned int)((i * 100U) / job->count);
+    (void)write_status("submitting", job->items[i].path,
+                       "Preparing package and waiting for AppInst",
+                       job->items[i].info.content_id,
+                       job->items[i].info.title_id, job->count,
+                       submitted_count, failed_count, job->total_bytes,
+                       i + 1, percent, NULL, 0);
     memset(&last_submit, 0, sizeof(last_submit));
-    char validation_error[256];
+    char validation_error[256] = {0};
     bfpilot_pkg_file_info_t current;
     if(bfpilot_pkg_file_validate(job->items[i].path, &current,
                                  validation_error,
@@ -214,7 +227,7 @@ pkg_worker(void *argument) {
           pkg_log("warning output content-id mismatch expected=%s actual=%s",
                   job->items[i].info.content_id, last_submit.content_id);
         }
-      } else {
+      } else if(last_submit.pkg_outcome != BFPILOT_PKG_OUTCOME_UNCONFIRMED) {
         failed_count++;
       }
       pkg_log("submit index=%lu/%lu path=%s cid=%s title=%s size=%llu "
@@ -227,33 +240,22 @@ pkg_worker(void *argument) {
               last_submit.primary_result, last_submit.fallback_result);
     }
 
-    const char *reported_content_id = job->items[i].info.content_id[0]
-        ? job->items[i].info.content_id : last_submit.content_id;
-    char reported_title_id[sizeof(job->items[i].info.title_id)];
-    snprintf(reported_title_id, sizeof(reported_title_id), "%s",
-             job->items[i].info.title_id);
-    if(!reported_title_id[0]) {
-      title_id_from_content_id(reported_content_id, reported_title_id,
-                               sizeof(reported_title_id));
-    }
-    unsigned int percent = (unsigned int)(((i + 1) * 100U) / job->count);
-    (void)write_status("submitting", job->items[i].path,
-                       last_result == 0 ? "AppInst accepted this package"
-                                        : "package submission failed or is unconfirmed; check PS5 notifications before retrying",
-                       reported_content_id, reported_title_id, job->count,
-                       submitted_count, failed_count, job->total_bytes,
-                       percent, &last_submit, last_result);
+    if(last_submit.pkg_outcome != BFPILOT_PKG_OUTCOME_KNOWN) break;
   }
 
-  const char *state = failed_count == 0 ? "accepted" :
+  const int stopped = last_submit.pkg_outcome != BFPILOT_PKG_OUTCOME_KNOWN;
+  const char *state = stopped ? "stopped" :
+                      failed_count == 0 ? "accepted" :
                       submitted_count == 0 ? "error" :
                                              "completed_with_errors";
-  const char *message = failed_count == 0
+  const char *message = last_submit.pkg_outcome == BFPILOT_PKG_OUTCOME_UNCONFIRMED
+      ? "AppInst did not confirm submission; check PS5 notifications before retrying"
+      : stopped ? "The PKG worker did not respond; check PS5 notifications before retrying"
+      : failed_count == 0
       ? "AppInst accepted the queue; monitor PS5 notifications"
       : submitted_count == 0
-          ? "package submissions failed or are unconfirmed; check PS5 notifications before retrying"
-          : "some packages were accepted; others failed or are unconfirmed; check PS5 notifications before retrying";
-  size_t last = job->count - 1;
+          ? "Package submissions failed; see Logs for details"
+          : "Some package submissions failed; see Logs for details";
   const char *reported_content_id = job->items[last].info.content_id[0]
       ? job->items[last].info.content_id : last_submit.content_id;
   char reported_title_id[sizeof(job->items[last].info.title_id)];
@@ -265,15 +267,17 @@ pkg_worker(void *argument) {
   }
   (void)write_status(state, job->items[last].path, message,
                      reported_content_id, reported_title_id, job->count,
-                     submitted_count, failed_count, job->total_bytes, 100,
+                     submitted_count, failed_count, job->total_bytes, last + 1,
+                     (unsigned int)(((last + 1) * 100U) / job->count),
                      &last_submit, last_result);
   bfpilot_notify("BFpilot PKG installer",
-                 failed_count == 0 ? "Package queue accepted"
+                 stopped ? "Package queue stopped; check notifications before retrying"
+                 : failed_count == 0 ? "Package queue accepted"
                  : submitted_count == 0 ? "Package queue failed"
                                         : "Package queue partially accepted");
-  pkg_log("queue finished count=%lu submitted=%lu failed=%lu state=%s",
+  pkg_log("queue finished count=%lu submitted=%lu failed=%lu index=%lu state=%s",
           (unsigned long)job->count, (unsigned long)submitted_count,
-          (unsigned long)failed_count, state);
+          (unsigned long)failed_count, (unsigned long)(last + 1), state);
   free(job);
   /* Release only after the final status is published; a new queue must not
    * race this queue's final rename of the shared status file. */
@@ -360,7 +364,7 @@ bfpilot_pkg_install_start(const char *const *paths, size_t path_count,
                      "waiting for direct AppInst submission",
                      job->items[0].info.content_id,
                      job->items[0].info.title_id, job->count, 0, 0,
-                     job->total_bytes, 0, NULL, 0);
+                     job->total_bytes, 0, 0, NULL, 0);
   pkg_log("queue accepted count=%lu first=%s cid=%s bytes=%llu",
           (unsigned long)job->count, job->items[0].path,
           job->items[0].info.content_id,
@@ -386,7 +390,7 @@ bfpilot_pkg_install_start(const char *const *paths, size_t path_count,
                        "could not start integrated PKG worker",
                        job->items[0].info.content_id,
                        job->items[0].info.title_id, job->count, 0, 1,
-                       job->total_bytes, 0, NULL, -rc);
+                       job->total_bytes, 0, 0, NULL, -rc);
     free(job);
     atomic_store(&g_pkg_busy, 0);
     return -rc;
@@ -397,6 +401,12 @@ bfpilot_pkg_install_start(const char *const *paths, size_t path_count,
 
 int
 bfpilot_pkg_status_request(const http_request_t *req) {
+  static const char state_prefix[] = "{\"ok\":true,\"state\":\"";
+  static const char interrupted[] =
+      "{\"ok\":true,\"state\":\"interrupted\",\"busy\":false,"
+      "\"message\":\"BFpilot could not confirm the final queue result. "
+      "Check PS5 notifications and Logs before retrying.\",\"lastKnown\":";
+  int busy_on_open = bfpilot_pkg_is_busy();
   struct stat st;
   int flags = O_RDONLY;
 #ifdef O_NOFOLLOW
@@ -415,7 +425,7 @@ bfpilot_pkg_status_request(const http_request_t *req) {
     return websrv_send_error_json(req->fd, 500, "invalid PKG status file");
   }
   size_t size = (size_t)st.st_size;
-  char *body = malloc(size);
+  char *body = malloc(size + sizeof(interrupted));
   if(!body) {
     close(fd);
     return websrv_send_error_json(req->fd, 500, "out of memory");
@@ -433,6 +443,25 @@ bfpilot_pkg_status_request(const http_request_t *req) {
     used += (size_t)got;
   }
   close(fd);
+  if(used != size) {
+    free(body);
+    return websrv_send_error_json(req->fd, 500, "truncated PKG status file");
+  }
+  body[used] = 0;
+  /* An old active record describes history once there is no live queue.
+   * Leave the snapshot untouched and never replay submissions. */
+  if(!busy_on_open && !bfpilot_pkg_is_busy() &&
+     !strncmp(body, state_prefix, sizeof(state_prefix) - 1)) {
+    const char *state = body + sizeof(state_prefix) - 1;
+    if(!strncmp(state, "queued\"", 7) || !strncmp(state, "starting\"", 9) ||
+       !strncmp(state, "submitting\"", 11)) {
+      size_t prefix_size = sizeof(interrupted) - 1;
+      memmove(body + prefix_size, body, used);
+      memcpy(body, interrupted, prefix_size);
+      used += prefix_size;
+      body[used++] = '}';
+    }
+  }
   int result = websrv_send(req->fd, 200, "application/json", body, used);
   free(body);
   return result;
