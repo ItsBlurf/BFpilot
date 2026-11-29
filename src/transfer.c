@@ -276,14 +276,6 @@ ensure_bfpilot_dir(void) {
 }
 
 
-static void
-join_path(char *out, size_t out_sz, const char *dir, const char *name) {
-  size_t n = strlen(dir);
-  snprintf(out, out_sz, "%s%s%s", dir, (n > 1 && dir[n - 1] != '/') ? "/" : "",
-           name);
-}
-
-
 static int
 join_path_checked(char *out, size_t out_sz, const char *dir,
                   const char *name) {
@@ -1383,12 +1375,11 @@ copy_worker(void *arg) {
   }
 
   const char *base = path_basename(a->src);
-  if(strlen(a->dst) + strlen(base) + 2 >= sizeof(final_dst)) {
+  if(join_path_checked(final_dst, sizeof(final_dst), a->dst, base) != 0) {
     job_end(-1, "target path too long");
     free(a);
     return NULL;
   }
-  join_path(final_dst, sizeof(final_dst), a->dst, base);
 
   /*
    * Keep an existing regular destination intact until its replacement has been
@@ -3492,9 +3483,10 @@ tar_put_number(unsigned char *field, size_t size, unsigned long long value) {
   }
   memset(field, 0, size);
   if(value <= max_octal) {
-    char format[20];
-    snprintf(format, sizeof(format), "%%0%zullo", size - 1);
-    snprintf((char *)field, size, format, value);
+    for(size_t i = size - 1; i > 0; i--) {
+      field[i - 1] = (unsigned char)('0' + (value & 7));
+      value >>= 3;
+    }
     return 0;
   }
   for(size_t i = 0; i < size; i++) {

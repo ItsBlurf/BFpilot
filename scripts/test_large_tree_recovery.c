@@ -123,6 +123,15 @@ int main(void) {
         validate_staged_merge(staged, final, st.st_dev) == 0 &&
         make_file(final, "second") == 0);
 
+  unsigned char octal[8], large[12];
+  const unsigned char expected_large[12] = {0x80, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0};
+  check("archive header keeps the exact fixed-width octal field",
+        tar_put_number(octal, sizeof(octal), 07777777) == 0 &&
+        !memcmp(octal, "7777777", sizeof(octal)));
+  check("archive header keeps the exact base-256 field",
+        tar_put_number(large, sizeof(large), 1ULL << 34) == 0 &&
+        !memcmp(large, expected_large, sizeof(large)));
+
   char path[256];
   const char *directories[] = {staged, final};
   for(size_t i = 0; i < sizeof(directories) / sizeof(directories[0]); i++) {
