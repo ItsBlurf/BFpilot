@@ -252,6 +252,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
                           rc == -ECANCELED ? "upload cancelled" :
                           rc == -ECONNRESET ? "short upload" :
                           unique_ftp && rc == -ENOTSUP ? "Server-generated FTP upload is unavailable on this connection" :
+                          *revision && rc == -ENOTSUP ? "This WebDAV connection did not confirm guarded replacement. Choose an unused filename." :
                           streamed && rc == -ENOTSUP ? "This connection cannot upload without risking replacement" :
                           rc == -EAGAIN || rc == -ESTALE ? "upload destination changed during transfer" : strerror(-rc);
     job_end(-1, message);

@@ -385,6 +385,7 @@ int main(int argc, char **argv) {
   check_replace(&request, root, endpoint, "replace-ok.bin", 256, 200, "incoming");
   check_replace(&request, root, endpoint, "replace-stale.bin", 257, 409, "new456");
   check_replace(&request, root, endpoint, "replace-restore.bin", 258, 507, "old123");
+  check_replace(&request, root, endpoint, "replace-unsupported.bin", 261, 409, "old123");
   stages = 0;
   assert(!bfpilot_net_list(net, "/", count_previous, &stages) && !stages);
   check_replace(&request, root, endpoint, "replace-race.bin", 259, 502, "concurrent");

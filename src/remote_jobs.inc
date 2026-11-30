@@ -521,8 +521,26 @@ static int remote_dav_replace(bfpilot_io_t *endpoint, const char *stage,
     return -ECANCELED;
   }
   bfpilot_log("WebDAV replacement target=%s previous=%s stage=%s", final, previous, stage);
+  /* A strong ETag alone does not show that the server checks it on MOVE.
+   * Try a known mismatched revision on the job's staged file first. */
+  rc = bfpilot_io_dav_move_version(endpoint, stage, previous,
+                                   "\"bfpilot-replacement-precondition-probe\"");
+  if (!rc) {
+    int cleaned = bfpilot_io_remove(endpoint, previous, 0);
+    if (cleaned && cleaned != -ENOENT)
+      return -EINPROGRESS;
+    previous[0] = 0;
+    return -ENOTSUP;
+  }
+  if (rc == -EIO || rc == -ETIMEDOUT || rc == -ENOMEM)
+    return -EINPROGRESS;
+  if (rc != -EEXIST || job_cancelled()) {
+    previous[0] = 0;
+    return rc == -EEXIST ? -ECANCELED : rc;
+  }
+
   rc = bfpilot_io_dav_move_version(endpoint, final, previous, etag);
-  if (rc == -EIO || rc == -ETIMEDOUT)
+  if (rc == -EIO || rc == -ETIMEDOUT || rc == -ENOMEM)
     return -EINPROGRESS;
   if (rc) {
     previous[0] = 0;
@@ -534,7 +552,7 @@ static int remote_dav_replace(bfpilot_io_t *endpoint, const char *stage,
   if (rc)
     return -EINPROGRESS;
   rc = job_cancelled() ? -ECANCELED : bfpilot_io_rename(endpoint, stage, final, 0);
-  if (rc == -EIO || rc == -ETIMEDOUT)
+  if (rc == -EIO || rc == -ETIMEDOUT || rc == -ENOMEM)
     return -EINPROGRESS;
   if (rc) {
     if (bfpilot_io_dav_move_version(endpoint, previous, final, backup_etag))
@@ -776,6 +794,8 @@ static int remote_copy_run(struct copy_arg *arg) {
         job_set_current(previous);
         job_set_error("WebDAV replacement could not be confirmed. Inspect the destination and %s", previous);
       }
+      if (rc == -ENOTSUP)
+        job_set_error("This WebDAV connection did not confirm guarded replacement. Choose an unused filename.");
       if (!rc || rc == -EINPROGRESS)
         copy.stage_owned = 0;
       if (!rc && previous[0])
