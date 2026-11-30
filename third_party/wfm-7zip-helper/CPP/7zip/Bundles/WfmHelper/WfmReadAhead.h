@@ -21,6 +21,7 @@ class WfmReadAheadStream Z7_final:
   Byte *_buffers[2];
   UInt32 _sizes[2], _offset;
   bool _ready[2], _started, _stop, _done, _enabled, _disabled, _terminal;
+  bool _largeReadsOnly;
   unsigned _readIndex, _fillIndex;
   UInt64 _position;
   HRESULT _result;
@@ -36,6 +37,7 @@ class WfmReadAheadStream Z7_final:
 public:
   explicit WfmReadAheadStream(IInStream *source);
   ~WfmReadAheadStream();
-  void EnablePrefetch(WfmPerfStats *perf = NULL) { _enabled = true; _perf = perf; }
+  void EnablePrefetch(bool largeReadsOnly = false, WfmPerfStats *perf = NULL)
+  { _enabled = true; _largeReadsOnly = largeReadsOnly; _perf = perf; }
 };
 #endif

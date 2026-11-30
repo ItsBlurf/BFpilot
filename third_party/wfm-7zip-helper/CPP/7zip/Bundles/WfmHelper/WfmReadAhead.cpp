@@ -6,7 +6,7 @@ static const UInt32 kMinPrefetchRead = 1u << 20;
 
 WfmReadAheadStream::WfmReadAheadStream(IInStream *source): _source(source),
     _offset(0), _started(false), _stop(false), _done(false), _enabled(false),
-    _disabled(false), _terminal(false), _readIndex(0), _fillIndex(0),
+    _disabled(false), _terminal(false), _largeReadsOnly(false), _readIndex(0), _fillIndex(0),
     _position(0), _result(S_OK), _perf(NULL)
 {
   _buffers[0] = _buffers[1] = NULL;
@@ -88,11 +88,11 @@ Z7_COM7F_IMF(WfmReadAheadStream::Read(void *data, UInt32 size, UInt32 *processed
 {
   if (processedSize) *processedSize = 0;
   if (!size) return S_OK;
-  if (!_enabled && size >= kMinPrefetchRead)
-    if (WfmPerfStats *perf = WfmPerfCurrent()) EnablePrefetch(perf);
+  if (!_enabled && size >= kMinPrefetchRead && WfmExtractionActive())
+    EnablePrefetch(true, WfmPerfCurrent());
   if (_terminal) return _result;
   // After a seek, small metadata/member reads should not start speculative I/O.
-  if (!_enabled || (_perf && !_started && size < kMinPrefetchRead) ||
+  if (!_enabled || (_largeReadsOnly && !_started && size < kMinPrefetchRead) ||
       (!_started && !StartReader()))
   {
     UInt32 got = 0;

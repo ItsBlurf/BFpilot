@@ -14,8 +14,8 @@ uint64_t WfmPerfThreadCpu();
 class WfmPerfStats
 {
   WfmPerfStats *_previous;
-  uint64_t _id, _start, _last, _cpuStart, _processStart;
 #if WFM_DEBUG
+  uint64_t _id, _start, _last, _cpuStart, _processStart;
   uint64_t _lastRead, _lastWrite, _lastReadNs, _lastWriteNs;
   uint64_t _lastWaitNs, _lastCopyNs;
 #endif
@@ -31,6 +31,7 @@ public:
   void Report(bool final = false);
   bool Active() const { return _active; }
 };
+bool WfmExtractionActive();
 WfmPerfStats *WfmPerfCurrent();
 void WfmPerfRecordRead(uint64_t bytes, uint64_t ns);
 #endif

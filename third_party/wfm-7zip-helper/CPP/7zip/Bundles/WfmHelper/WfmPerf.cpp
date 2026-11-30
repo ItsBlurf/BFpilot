@@ -4,7 +4,9 @@
 #include <time.h>
 #include "../../../../C/Aes.h"
 static thread_local WfmPerfStats *g_current;
+#if WFM_DEBUG
 static std::atomic<uint64_t> g_nextId(0);
+#endif
 uint64_t WfmPerfNow()
 {
   struct timespec v;
@@ -17,6 +19,7 @@ uint64_t WfmPerfThreadCpu()
   return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &v) == 0 ?
       (uint64_t)v.tv_sec * 1000000000ULL + v.tv_nsec : 0;
 }
+#if WFM_DEBUG
 static uint64_t ProcessCpu()
 {
   struct rusage v;
@@ -24,12 +27,22 @@ static uint64_t ProcessCpu()
   return ((uint64_t)v.ru_utime.tv_sec + v.ru_stime.tv_sec) *
       1000000000ULL + ((uint64_t)v.ru_utime.tv_usec + v.ru_stime.tv_usec) * 1000ULL;
 }
+#endif
+bool WfmExtractionActive()
+{ return g_current && g_current->Active(); }
+
 WfmPerfStats *WfmPerfCurrent()
-{ return g_current && g_current->Active() ? g_current : NULL; }
-WfmPerfStats::WfmPerfStats(const char *source):
-    _previous(g_current), _id(++g_nextId), _start(0), _last(0),
-    _cpuStart(0), _processStart(0),
+{
 #if WFM_DEBUG
+  return WfmExtractionActive() ? g_current : NULL;
+#else
+  return NULL;
+#endif
+}
+WfmPerfStats::WfmPerfStats(const char *source):
+    _previous(g_current),
+#if WFM_DEBUG
+    _id(++g_nextId), _start(0), _last(0), _cpuStart(0), _processStart(0),
     _lastRead(0), _lastWrite(0),
     _lastReadNs(0), _lastWriteNs(0), _lastWaitNs(0), _lastCopyNs(0),
 #endif
@@ -47,16 +60,18 @@ WfmPerfStats::WfmPerfStats(const char *source):
 }
 WfmPerfStats::~WfmPerfStats()
 {
+#if WFM_DEBUG
   if (_active) Report(true);
+#endif
   g_current = _previous;
 }
 void WfmPerfStats::BeginExtract()
 {
+  _active = true;
+#if WFM_DEBUG
   _start = _last = WfmPerfNow();
   _cpuStart = WfmPerfThreadCpu();
   _processStart = ProcessCpu();
-  _active = true;
-#if WFM_DEBUG
 #ifdef WFM_RAR_LARGE_OUTPUT
   printf("[wfm-perf] id=%llu rar5_output_step=4MiB input_prefetch=2x2MiB (large reads only)\n",
       (unsigned long long)_id);

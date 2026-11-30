@@ -7,9 +7,13 @@
 #include "../EngineGuids.cpp"
 #include "../WfmReadAhead.h"
 static bool failThread;
+static unsigned readerStarts;
 extern "C" int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 extern "C" int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), void *p)
-{ return failThread ? EAGAIN : __real_pthread_create(t, a, f, p); }
+{
+  readerStarts++;
+  return failThread ? EAGAIN : __real_pthread_create(t, a, f, p);
+}
 class Source Z7_final: public IInStream, public IStreamGetSize, public CMyUnknownImp
 {
   Z7_COM_UNKNOWN_IMP_3(IInStream, ISequentialInStream, IStreamGetSize)
@@ -94,15 +98,20 @@ int main()
     CMyComPtr<IInStream> original = source;
     CMyComPtr<IInStream> stream = new WfmReadAheadStream(original);
     UInt64 pos = 0;
+    const unsigned initialStarts = readerStarts;
     Check(stream, *source, pos, 1024);
-    assert(source->pos == pos && perf.inputCopyBytes.load() == 0);
+    assert(source->pos == pos && readerStarts == initialStarts);
     Check(stream, *source, pos, 1u << 20);
-    assert(perf.inputCopyBytes.load() != 0);
+    assert(readerStarts == initialStarts + 1);
+#if WFM_DEBUG
+    assert(WfmPerfCurrent() == &perf && perf.inputCopyBytes.load() != 0);
+#else
+    assert(!WfmPerfCurrent() && perf.inputCopyBytes.load() == 0);
+#endif
     assert(stream->Seek(17, STREAM_SEEK_SET, NULL) == S_OK);
     pos = 17;
-    const uint64_t copied = perf.inputCopyBytes.load();
     Check(stream, *source, pos, 1024);
-    assert(source->pos == pos && perf.inputCopyBytes.load() == copied);
+    assert(source->pos == pos && readerStarts == initialStarts + 1);
   }
   {
     WfmPerfStats perf("threshold-test");
@@ -110,7 +119,7 @@ int main()
     CMyComPtr<IInStream> original = source;
     WfmReadAheadStream *reader = new WfmReadAheadStream(original);
     CMyComPtr<IInStream> stream = reader;
-    reader->EnablePrefetch(&perf);
+    reader->EnablePrefetch(true, &perf);
     UInt64 pos = 0;
     Check(stream, *source, pos, 1024);
     assert(source->pos == pos && perf.inputCopyBytes.load() == 0);
