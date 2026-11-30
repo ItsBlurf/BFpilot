@@ -171,12 +171,31 @@ int main(int argc, char **argv) {
   assert(bfpilot_net_read(net, remote_file, &st, 0, readback, length) == (ssize_t)length);
   assert(!memcmp(payload, readback, length));
 
+  assert(!bfpilot_net_mkdir(net, "/received"));
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, path_basename(tree)));
+  assert(!join_path_checked(copy.dst, sizeof(copy.dst), root, "received"));
+  assert(job_begin("move") && !remote_copy_run(&copy));
+  job_end(0, NULL);
+  snprintf(remote_file, sizeof(remote_file), "/received/%s/nested/Résumé.bin", path_basename(tree));
+  assert(!bfpilot_net_stat(net, remote_file, &st));
+  assert(bfpilot_net_read(net, remote_file, &st, 0, readback, length) == (ssize_t)length);
+  assert(!memcmp(payload, readback, length));
+  assert(!bfpilot_net_mkdir(net, "/elsewhere"));
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "received"));
+  assert(!join_path_checked(copy.dst, sizeof(copy.dst), root, "elsewhere"));
+  assert(!bfpilot_net_mkdir(net, "/elsewhere/received"));
+  assert(job_begin("move") && remote_copy_run(&copy) == -EEXIST);
+  job_end(-1, "destination already exists");
+  assert(!bfpilot_net_stat(net, remote_file, &st));
+  assert(!bfpilot_net_list(net, "/elsewhere/received", count_child, &stages) && !stages);
+
   char failed_tree[] = "/tmp/bfpilot-dav-failed-tree-XXXXXX";
   char denied[256];
   assert(mkdtemp(failed_tree) == failed_tree);
   write_fixture(failed_tree, "fixture-denied.txt", payload, length);
   assert(!join_path_checked(denied, sizeof(denied), failed_tree, "fixture-denied.txt"));
   snprintf(copy.src, sizeof(copy.src), "%s", failed_tree);
+  snprintf(copy.dst, sizeof(copy.dst), "%s", root);
   assert(job_begin("move") && remote_copy_run(&copy) == -ENOSPC);
   job_end(-1, "owned write denied");
   assert(!stat(denied, &st) && st.st_size == (off_t)length);

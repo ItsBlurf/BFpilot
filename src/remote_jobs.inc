@@ -367,30 +367,59 @@ static int remote_stage(struct remote_copy *copy, const char *parent,
 }
 
 #ifdef BFPILOT_ENABLE_NET_READ
+static int remote_dav_move(const struct copy_arg *arg) {
+  if (arg->overwrite)
+    return -ENOTSUP;
+  bfpilot_io_t *endpoint = NULL;
+  int rc = bfpilot_io_endpoint(arg->src, &endpoint);
+  if (!rc && !bfpilot_io_can_create_file(endpoint)) {
+    job_set_error("Moving within this connection requires WebDAV");
+    rc = -ENOTSUP;
+  }
+  char target[1024];
+  struct stat source, destination;
+  if (!rc && !strcmp(arg->src, bfpilot_io_root(endpoint)))
+    rc = -EPERM;
+  if (!rc && join_path_checked(target, sizeof(target), arg->dst,
+                               path_basename(arg->src)) != 0)
+    rc = -errno;
+  if (!rc && path_is_same_or_child(arg->src, target))
+    rc = -EINVAL;
+  if (!rc)
+    rc = bfpilot_io_lstat(endpoint, arg->src, &source);
+  if (!rc && !S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode))
+    rc = -ENOTSUP;
+  if (!rc)
+    rc = bfpilot_io_lstat(endpoint, arg->dst, &destination);
+  if (!rc && !S_ISDIR(destination.st_mode))
+    rc = -ENOTDIR;
+  if (!rc && job_cancelled())
+    rc = -ECANCELED;
+  if (!rc) {
+    pthread_mutex_lock(&g_job.lock);
+    snprintf(g_job.source, sizeof(g_job.source), "%s", arg->src);
+    snprintf(g_job.destination, sizeof(g_job.destination), "%s", target);
+    pthread_mutex_unlock(&g_job.lock);
+    job_set_current("Moving within the WebDAV connection");
+    rc = bfpilot_io_rename(endpoint, arg->src, target, 0);
+    if (rc == -ETIMEDOUT || rc == -EIO)
+      job_set_error("WebDAV move could not be confirmed. Check both locations before retrying.");
+    if (!rc) {
+      atomic_store(&g_job.total_files, 1);
+      atomic_store(&g_job.done_files, 1);
+      if (S_ISREG(source.st_mode)) {
+        atomic_store(&g_job.total_bytes, (long)source.st_size);
+        atomic_store(&g_job.copied_bytes, (long)source.st_size);
+      }
+    }
+  }
+  bfpilot_io_end(endpoint);
+  return rc;
+}
+
 static int remote_dav_stage(const char *parent, char *path, size_t capacity) {
   unsigned char nonce[BFPILOT_DAV_STAGE_NONCE_BYTES];
-  /* The console can expose urandom through a device alias. Validate the
-   * opened descriptor so the stage still requires a kernel random device. */
-  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-  if (fd < 0)
-    return -errno;
-  struct stat device;
-  int rc = fstat(fd, &device) == 0 ? 0 : -errno;
-  if (!rc && !S_ISCHR(device.st_mode))
-    rc = -ENODEV;
-  size_t offset = 0;
-  while (!rc && offset < sizeof(nonce)) {
-    ssize_t got = read(fd, nonce + offset, sizeof(nonce) - offset);
-    if (got < 0 && errno == EINTR)
-      continue;
-    if (got <= 0) {
-      rc = got ? -errno : -EIO;
-      break;
-    }
-    offset += (size_t)got;
-  }
-  if (close(fd) && !rc)
-    rc = -errno;
+  int rc = bfpilot_random_bytes(nonce, sizeof(nonce));
   if (rc)
     return rc;
   char name[sizeof(BFPILOT_DAV_STAGE_PREFIX) + 2 * sizeof(nonce)] = BFPILOT_DAV_STAGE_PREFIX;
@@ -401,6 +430,10 @@ static int remote_dav_stage(const char *parent, char *path, size_t capacity) {
 #endif
 
 static int remote_copy_run(struct copy_arg *arg) {
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (arg->is_move && bfpilot_io_network_path(arg->src))
+    return remote_dav_move(arg);
+#endif
   struct remote_copy copy = {0};
   copy.source_path = arg->src;
   copy.moving = arg->is_move;

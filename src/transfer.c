@@ -32,6 +32,7 @@
 #include "mime.h"
 #include "smb.h"
 #include "remote_io.h"
+#include "random_bytes.h"
 #ifdef BFPILOT_ENABLE_NET_READ
 #include "net_records.h"
 #endif
@@ -2573,8 +2574,12 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
     return serve_error(req, 400, "bad src/dst");
   }
   if(!strcmp(src, dst)) return serve_error(req, 400, "src == dst");
-  if(is_move && bfpilot_io_network_path(src))
-    return serve_error(req, 409, "Move from FTP or WebDAV is currently unavailable. Copy the file first.");
+  if(is_move && bfpilot_io_network_path(src)) {
+    /* Network roots are /net/ followed by the 16-character saved ID. */
+    const size_t root_length = sizeof("/net/0000000000000000") - 1;
+    if(!bfpilot_io_network_path(dst) || strncmp(src, dst, root_length) != 0)
+      return serve_error(req, 409, "Network moves must stay within one WebDAV connection. Copy across connections.");
+  }
   if(overwrite && bfpilot_io_network_path(dst))
     return serve_error(req, 409, "This connection requires an unused destination filename");
 

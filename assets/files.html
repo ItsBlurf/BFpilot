@@ -2038,8 +2038,8 @@
       }
     }
 
-    function currentShareRoot() {
-      const parts = cleanPath(state.path).split('/');
+    function currentShareRoot(path = state.path) {
+      const parts = cleanPath(path).split('/');
       if (parts[1] === 'net' && parts[2]) return parts.slice(0, 3).join('/');
       return parts[1] === 'smb' && parts[2] && parts[3]
         ? parts.slice(0, 4).join('/') : '';
@@ -2791,9 +2791,19 @@
       status.appendChild(document.createTextNode(
         names + (count > 3 ? ' +' + (count - 3) + formatText(' more') : '')
       ));
-      el('paste').disabled = state.readOnly &&
-        clipboard.entries.some(entry => entry.dir ? !state.networkActions.copyFolder : !state.networkActions.upload);
+      el('paste').disabled = !allowsClipboardTarget(clipboard, state.path);
       el('clear-clipboard').disabled = false;
+    }
+
+    function allowsClipboardTarget(clipboard, target) {
+      const networkSources = clipboard.entries.filter(entry => /^\/net\//.test(entryPath(entry)));
+      if (clipboard.verb === 'move' && networkSources.length) {
+        const root = currentShareRoot(target);
+        return state.networkProtocol === 'webdav' && !!root &&
+          clipboard.entries.every(entry => currentShareRoot(entryPath(entry)) === root);
+      }
+      return !state.readOnly || clipboard.entries.every(entry =>
+        entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
     }
 
     function stageClipboard(verb) {
@@ -2866,9 +2876,9 @@
       setContextAction('delete', writable || (operable && state.networkActions.deleteFile &&
         entries.every(entry => !entry.dir)));
       el('copy').disabled = !operable || ntfsImage;
-      el('move').disabled = !writable;
+      el('move').disabled = !writable && !(operable && state.networkProtocol === 'webdav');
       el('copy-target').disabled = !operable || ntfsImage;
-      el('move-target').disabled = !writable;
+      el('move-target').disabled = el('move').disabled;
       if (el('edit-file')) {
         const hasSelection = entries.length === 1;
         const isEditable = hasSelection && canEdit(entries[0]);
@@ -3533,6 +3543,10 @@
       }
 
       const target = state.path;
+      if (!allowsClipboardTarget(clipboard, target)) {
+        toast('Choose a writable destination. Network moves stay within one WebDAV connection.', 'err');
+        return;
+      }
       if (transferWouldRecurse(clipboard.entries, target)) {
         toast(formatText('Cannot paste a folder into itself'), 'err');
         return;
