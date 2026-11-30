@@ -3,6 +3,9 @@
  * move-changed.bin changes before DELETE and move-unconfirmed.bin returns 207
  * after publication. move-weak.bin has no strong validator. */
 #include <assert.h>
+#ifdef BFPILOT_NET_DIR
+#define BFPILOT_UPLOAD_RECEIPT_DIR BFPILOT_NET_DIR "/upload-receipts"
+#endif
 #include "../src/transfer.c"
 
 static int response_status, drop_response;
@@ -84,7 +87,7 @@ static void check_replace(const http_request_t *request, const char *root,
   assert(!bfpilot_io_dav_file_version(endpoint, final, revision, etag));
   char id[33];
   snprintf(id, sizeof(id), "%032x", id_num);
-  assert(!upload_receipt_begin(id, 8));
+  assert(!upload_receipt_begin(id, 8, final));
   assert(!remote_upload_request(request, id, root, final, "incoming", 8, 8, 0, revision));
   assert(response_status == status);
   check_receipt(id, status == 200 ? "complete" : status == 502 ? "unconfirmed" : "failed");
@@ -118,7 +121,7 @@ int main(int argc, char **argv) {
   unsigned char payload[32768], readback[32768];
   for(size_t i = 0; i < length; i++) payload[i] = (unsigned char)i;
   http_request_t request = {.fd = -1};
-  assert(upload_receipt_begin(id, length) == 0);
+  assert(upload_receipt_begin(id, length, destination) == 0);
   drop_response = 1;
   assert(remote_upload_request(&request, id, root, destination,
                                (const char *)payload, length, length, 0, "") == -1);
@@ -126,7 +129,7 @@ int main(int argc, char **argv) {
   drop_response = 0;
   check_receipt(id, "complete");
 
-  assert(upload_receipt_begin(duplicate, 7) == 0);
+  assert(upload_receipt_begin(duplicate, 7, destination) == 0);
   assert(remote_upload_request(&request, duplicate, root, destination, "replace", 7, 7, 0, "") == 0);
   assert(response_status == 409);
   check_receipt(duplicate, "failed");
@@ -135,7 +138,7 @@ int main(int argc, char **argv) {
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
   assert(!shutdown(sockets[1], SHUT_WR));
   request.fd = sockets[0];
-  assert(upload_receipt_begin(interrupted, length) == 0);
+  assert(upload_receipt_begin(interrupted, length, cancelled) == 0);
   assert(remote_upload_request(&request, interrupted, root, cancelled, "partial", 7, length, 0, "") == 0);
   check_receipt(interrupted, "failed");
   close(sockets[0]);

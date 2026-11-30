@@ -1338,6 +1338,7 @@
       <p>Latest retained operation status. Package submissions are separate from completed Sony installations.</p>
       <div id="results-cards" aria-live="polite">
         <article><h3>File operations</h3><div id="results-files">Loading...</div></article>
+        <article id="results-upload-card" hidden><h3>Last upload</h3><div id="results-upload"></div></article>
         <article><h3>Archives</h3><div id="results-archives">Loading...</div></article>
         <article>
           <h3>Packages</h3>
@@ -3858,6 +3859,20 @@
     let resultsTimer = 0;
     let resultsEpoch = 0;
     let resultsReturnFocus = null;
+    const uploadReferenceKey = 'bfpilot.upload-reference.v1';
+    let uploadReference = null;
+    try {
+      const remembered = JSON.parse(sessionStorage.getItem(uploadReferenceKey));
+      if (remembered && typeof remembered.id === 'string' && /^[0-9a-f]{32}$/.test(remembered.id) &&
+          Number.isSafeInteger(remembered.size) && remembered.size >= 0) {
+        uploadReference = remembered;
+      }
+    } catch (err) {}
+
+    function readUploadReceipt(id, signal) {
+      return api('/api/fs/upload/status?uploadId=' + id, signal);
+    }
+
     function closeOperationResults() {
       el('results-overlay').hidden = true;
       ++resultsEpoch;
@@ -3905,6 +3920,9 @@
       let page = null;
       let offset = 0;
       let queueId = '';
+      const upload = uploadReference;
+      el('results-upload-card').hidden = !upload;
+      if (upload) resultLines('results-upload', [['Status', 'Checking upload receipt…']]);
       renderPackageResults(null);
       el('results-package-prev').onclick = () => {
         if (!page || inFlight) return;
@@ -3922,10 +3940,11 @@
         try {
           const responses = await Promise.allSettled([
             api('/api/fs/job/status'), api('/api/fs/archive/batch/status?summary=1'), api('/api/fs/pkg/status'),
-            api('/api/fs/pkg/results?offset=' + offset + (queueId ? '&id=' + encodeURIComponent(queueId) : ''))
+            api('/api/fs/pkg/results?offset=' + offset + (queueId ? '&id=' + encodeURIComponent(queueId) : '')),
+            upload ? readUploadReceipt(upload.id) : null
           ]);
           if (epoch !== resultsEpoch) return;
-          const [files, archives, packages, items] = responses;
+          const [files, archives, packages, items, uploadResult] = responses;
           if (files.status === 'fulfilled') {
             const job = files.value;
             resultLines('results-files', job.verb ? [
@@ -3933,6 +3952,20 @@
               ['Progress', jobProgressText(job)], ['Source', displayFsText(job.source || '')], ['Destination', displayFsText(job.destination || '')], ['Error', job.error]
             ] : [['Status', 'No retained file operation']]);
           } else resultLines('results-files', [['Status', 'Unavailable'], ['Error', files.reason.message]]);
+          if (upload) {
+            const receipt = uploadResult.status === 'fulfilled' ? uploadResult.value : null;
+            const labels = {pending: 'Uploading', complete: 'Completed', failed: 'Failed', unconfirmed: 'Unconfirmed'};
+            const label = receipt && receipt.uploadId === upload.id && receipt.size === upload.size ?
+              labels[receipt.state] : null;
+            if (label) {
+              resultLines('results-upload', [
+                ['State', label],
+                ['Destination', displayFsText(receipt.destination || '')],
+                ['Reported path', displayFsText(receipt.path || '')],
+                ['Details', receipt.error]
+              ]);
+            } else resultLines('results-upload', [['State', 'Unconfirmed'], ['Details', 'Upload receipt unavailable. Check the destination before retrying.']]);
+          }
           if (archives.status === 'fulfilled') {
             const batch = archives.value;
             resultLines('results-archives', batch.count ? [
@@ -4198,14 +4231,13 @@
 
     async function recoverUpload(uploadId, size) {
       if (!uploadId) return { state: 'unconfirmed' };
-      const url = '/api/fs/upload/status?uploadId=' + uploadId;
       const deadline = Date.now() + 12000;
       do {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         let timer;
         try {
           const receipt = await Promise.race([
-            api(url, controller ? controller.signal : undefined),
+            readUploadReceipt(uploadId, controller ? controller.signal : undefined),
             new Promise(resolve => {
               timer = setTimeout(() => {
                 if (controller) controller.abort();
@@ -4260,7 +4292,7 @@
             formatText('Upload failed') : formatText('Upload could not be confirmed'));
           const error = new Error(message);
           error.unconfirmed = receipt.state !== 'failed';
-          error.path = receipt.path || uncertainPath;
+          error.path = receipt.path || uncertainPath || receipt.destination;
           reject(error);
         }
 
@@ -4292,6 +4324,10 @@
         };
         xhr.onerror = recover;
         xhr.onabort = recover;
+        if (uploadId) {
+          uploadReference = {id: uploadId, size: file.size};
+          try { sessionStorage.setItem(uploadReferenceKey, JSON.stringify(uploadReference)); } catch (err) {}
+        }
         xhr.send(file);
       });
     }

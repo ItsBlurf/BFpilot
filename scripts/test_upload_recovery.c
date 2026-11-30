@@ -3,12 +3,16 @@
  * -Wl,--gc-sections,--wrap=fsync,--wrap=recv -pthread.
  * SMB controls supply deterministic responses at the VFS boundary. */
 #include <assert.h>
+#include <sys/wait.h>
+static char test_receipt_directory[256];
+#define BFPILOT_UPLOAD_RECEIPT_DIR test_receipt_directory
 #include "../src/transfer.c"
 
 static char directory[] = "/tmp/bfpilot-upload-recovery-XXXXXX";
 static char final_path[256], staging_path[256], response[4096];
 static const char *remote_root = "/smb/fixture";
 static int lose_reply, lose_smb_rename, fail_sync, recv_timeout;
+static int fail_receipt_file_after;
 static int response_status, keep_alive;
 
 static void remote_path(const char *path, char *out, size_t size) {
@@ -118,6 +122,19 @@ int bfpilot_io_remove(bfpilot_io_t *endpoint, const char *path, int is_dir) {
 
 int __real_fsync(int fd);
 int __wrap_fsync(int fd) {
+  char descriptor[48], path[1024];
+  snprintf(descriptor, sizeof(descriptor), "/proc/self/fd/%d", fd);
+  ssize_t length = readlink(descriptor, path, sizeof(path) - 1);
+  if(length >= 0) {
+    path[length] = 0;
+    size_t directory_length = strlen(test_receipt_directory);
+    if(!strncmp(path, test_receipt_directory, directory_length) &&
+       (!path[directory_length] || path[directory_length] == '/')) {
+      if(path[directory_length] && fail_receipt_file_after > 0 &&
+         !--fail_receipt_file_after) { errno = EIO; return -1; }
+      return __real_fsync(fd);
+    }
+  }
   if(fail_sync) { errno = EIO; return -1; }
   return __real_fsync(fd);
 }
@@ -152,6 +169,20 @@ static void expect_receipt(unsigned number, const char *state) {
   assert(strstr(response, id) && strstr(response, expected));
 }
 
+static void expect_receipt_after_restart(const char *program, unsigned number, const char *state,
+                                         const char *path) {
+  char id[40];
+  snprintf(id, sizeof(id), "%u", number);
+  pid_t child = fork();
+  assert(child >= 0);
+  if(!child) {
+    execl(program, program, test_receipt_directory, id, state, path, (char *)NULL);
+    _exit(127);
+  }
+  int result;
+  assert(waitpid(child, &result, 0) == child && WIFEXITED(result) && !WEXITSTATUS(result));
+}
+
 static void verify_file(const unsigned char *data, size_t size) {
   unsigned char buffer[32768];
   FILE *file = fopen(final_path, "rb");
@@ -179,8 +210,17 @@ static void *send_body(void *context) {
   return NULL;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  if(argc == 5) {
+    assert(strlen(argv[1]) < sizeof(test_receipt_directory));
+    strcpy(test_receipt_directory, argv[1]);
+    expect_receipt((unsigned)strtoul(argv[2], NULL, 10), argv[3]);
+    assert(strstr(response, argv[4]));
+    return 0;
+  }
+  assert(argc == 1);
   assert(mkdtemp(directory));
+  snprintf(test_receipt_directory, sizeof(test_receipt_directory), "%s/receipts", directory);
   snprintf(final_path, sizeof(final_path), "%s/sample.bin", directory);
   const size_t size = 32U * 1024U * 1024U;
   const size_t large_size = 2 * size;
@@ -248,21 +288,44 @@ int main(void) {
   expect_receipt(7, "complete");
   verify_file(data, large_size);
   puts("PASS next upload streams 64 MiB through a socket and recovers the lost reply");
+  expect_receipt_after_restart(argv[0], 7, "complete", final_path);
+  expect_receipt_after_restart(argv[0], 6, "unconfirmed", "/smb/fixture/sample.bin");
+  expect_receipt_after_restart(argv[0], 2, "failed", final_path);
+  fail_receipt_file_after = 1;
+  assert(!run_upload(300, 0, -1, data, size, size) && response_status == 503);
+  verify_file(data, large_size);
+  fail_receipt_file_after = 2;
+  assert(!run_upload(301, 0, -1, data, size, size) && response_status == 502);
+  expect_receipt(301, "unconfirmed");
+  expect_receipt_after_restart(argv[0], 301, "unconfirmed", final_path);
+  verify_file(data, size);
+  assert(!run_upload(301, 0, -1, data, size, size) && response_status == 409);
+  puts("PASS durable terminal results, receipt admission failure, and ambiguous publication on receipt write failure");
+
   expect_receipt(1, "complete");
   char id[UPLOAD_ID_LENGTH + 1];
   request_id(8, id, sizeof(id));
-  assert(upload_receipt_begin(id, 9) == 0);
+  assert(upload_receipt_begin(id, 9, final_path) == 0);
+  assert(!upload_receipt_update(id, UPLOAD_PENDING, NULL, "/net/test/owned-previous.bin"));
+  expect_receipt_after_restart(argv[0], 8, "unconfirmed", "owned-previous.bin");
   for(unsigned i = 9; i < 9 + 2 * UPLOAD_RECEIPT_LIMIT; i++) {
     request_id(i, id, sizeof(id));
-    assert(upload_receipt_begin(id, 3) == 0);
-    upload_receipt_finish(id, UPLOAD_COMPLETE, NULL);
+    assert(upload_receipt_begin(id, 3, final_path) == 0);
+    assert(!upload_receipt_finish(id, UPLOAD_COMPLETE, NULL));
   }
   expect_receipt(8, "pending");
   expect_receipt(1, "unknown");
+  expect_receipt_after_restart(argv[0], 8, "unconfirmed", "owned-previous.bin");
   puts("PASS bounded receipt history never evicts a pending operation");
 
   free(data);
   char remote_stage_dir[256];
   snprintf(remote_stage_dir, sizeof(remote_stage_dir), "%s/.bfpilot-staging", directory);
+  for(size_t i = 0; i < UPLOAD_RECEIPT_LIMIT; ++i) {
+    char name[24];
+    snprintf(name, sizeof(name), "slot-%03zu.receipt", i);
+    assert(!bfpilot_fs_unlinkat(upload_receipts_directory, name, 0));
+  }
+  assert(!close(upload_receipts_directory) && !rmdir(test_receipt_directory));
   assert(unlink(final_path) == 0 && rmdir(remote_stage_dir) == 0 && rmdir(directory) == 0);
 }

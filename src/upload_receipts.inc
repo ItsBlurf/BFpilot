@@ -1,7 +1,10 @@
-/* HTTP delivery can fail after filesystem publication. Retain bounded,
- * process-local receipts addressed by a browser-generated upload ID. */
+/* Record admission and its result in a bounded ring. Each slot is replaced
+ * atomically so an interrupted save leaves the last complete record readable. */
 #define UPLOAD_ID_LENGTH 32
 #define UPLOAD_RECEIPT_LIMIT 128
+#ifndef BFPILOT_UPLOAD_RECEIPT_DIR
+#define BFPILOT_UPLOAD_RECEIPT_DIR BFPILOT_DATA_DIR "/upload-receipts"
+#endif
 
 enum upload_outcome {
   UPLOAD_UNKNOWN,
@@ -12,20 +15,129 @@ enum upload_outcome {
 };
 
 struct upload_receipt {
+  uint64_t serial;
+  uint64_t size;
+  uint32_t outcome;
   char id[UPLOAD_ID_LENGTH + 1];
-  enum upload_outcome outcome;
-  size_t size;
-  char error[200];
   char path[1024];
+  char destination[1024];
+  char error[200];
+  char format[7];
+  uint32_t checksum;
 };
+_Static_assert(sizeof(struct upload_receipt) == 2312, "upload receipt layout");
 
 static pthread_mutex_t upload_receipts_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct upload_receipt upload_receipts[UPLOAD_RECEIPT_LIMIT];
 static size_t upload_receipts_next;
+static uint64_t upload_receipts_serial;
+static int upload_receipts_directory = -1;
+static int write_all_fd(int fd, const void *data, size_t size);
 
 static int upload_id_valid(const char *id) {
   return strlen(id) == UPLOAD_ID_LENGTH &&
       strspn(id, "0123456789abcdef") == UPLOAD_ID_LENGTH;
+}
+
+static uint32_t upload_receipt_checksum(const struct upload_receipt *receipt) {
+  const unsigned char *bytes = (const unsigned char *)receipt;
+  uint32_t hash = UINT32_C(2166136261);
+  for(size_t i = 0; i < offsetof(struct upload_receipt, checksum); ++i)
+    hash = (hash ^ bytes[i]) * UINT32_C(16777619);
+  return hash;
+}
+
+static int upload_receipt_read(int directory, const char *name, struct upload_receipt *receipt) {
+  int fd = bfpilot_fs_openat(directory, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW, 0);
+  if(fd < 0) return -errno;
+  struct stat st;
+  int rc = fstat(fd, &st) ? -errno : 0;
+  if(!rc && (!S_ISREG(st.st_mode) || (st.st_mode & 077) || st.st_size != (off_t)sizeof(*receipt) ||
+             (st.st_uid != geteuid() && st.st_uid != 0)))
+    rc = -EIO;
+  size_t used = 0;
+  while(!rc && used < sizeof(*receipt)) {
+    ssize_t n = read(fd, (unsigned char *)receipt + used, sizeof(*receipt) - used);
+    if(n < 0 && errno == EINTR) continue;
+    if(n <= 0) rc = n < 0 ? -errno : -EIO;
+    else used += (size_t)n;
+  }
+  close(fd);
+  if(rc) return rc;
+  if(memcmp(receipt->format, "BFUP001", sizeof(receipt->format)) ||
+     !receipt->serial || receipt->size > LONG_MAX ||
+     receipt->outcome < UPLOAD_PENDING || receipt->outcome > UPLOAD_UNCONFIRMED ||
+     receipt->id[UPLOAD_ID_LENGTH] || !upload_id_valid(receipt->id) ||
+     !memchr(receipt->path, 0, sizeof(receipt->path)) ||
+     !memchr(receipt->destination, 0, sizeof(receipt->destination)) ||
+     !memchr(receipt->error, 0, sizeof(receipt->error)) ||
+     receipt->checksum != upload_receipt_checksum(receipt))
+    return -EIO;
+  return 0;
+}
+
+/* Called with the mutex held. A disk pending record is only ever reported as
+ * unconfirmed after restart. File size or path existence cannot prove success. */
+static int upload_receipts_load(void) {
+  if(upload_receipts_directory >= 0) return 0;
+  if(mkdir(BFPILOT_UPLOAD_RECEIPT_DIR, 0700) && errno != EEXIST) return -errno;
+  int directory = open(BFPILOT_UPLOAD_RECEIPT_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if(directory < 0) return -errno;
+  struct stat st;
+  int rc = fstat(directory, &st) ? -errno : 0;
+  if(!rc && ((st.st_mode & 077) || (st.st_uid != geteuid() && st.st_uid != 0)))
+    rc = -EACCES;
+  uint64_t latest = 0;
+  size_t next = 0;
+  for(size_t i = 0; !rc && i < UPLOAD_RECEIPT_LIMIT; ++i) {
+    char name[24];
+    snprintf(name, sizeof(name), "slot-%03zu.receipt", i);
+    struct upload_receipt *entry = &upload_receipts[i];
+    memset(entry, 0, sizeof(*entry));
+    rc = upload_receipt_read(directory, name, entry);
+    if(rc == -ENOENT) { rc = 0; continue; }
+    if(rc) break;
+    if(entry->serial > latest) {
+      latest = entry->serial;
+      next = (i + 1) % UPLOAD_RECEIPT_LIMIT;
+    }
+    if(entry->outcome == UPLOAD_PENDING) {
+      entry->outcome = UPLOAD_UNCONFIRMED;
+      snprintf(entry->error, sizeof(entry->error),
+               "BFpilot restarted during the upload. Check the destination and any retained file before retrying.");
+    }
+  }
+  if(rc) {
+    close(directory);
+    bfpilot_log("upload receipt store unavailable rc=%d", rc);
+    return rc;
+  }
+  upload_receipts_directory = directory;
+  upload_receipts_serial = latest;
+  upload_receipts_next = next;
+  return 0;
+}
+
+static int upload_receipt_save(size_t slot, struct upload_receipt *receipt) {
+  char name[24], temporary[24];
+  snprintf(name, sizeof(name), "slot-%03zu.receipt", slot);
+  snprintf(temporary, sizeof(temporary), "slot-%03zu.tmp", slot);
+  int dir = upload_receipts_directory;
+  /* A previous process can leave the reserved slot's temporary file behind. */
+  if(bfpilot_fs_unlinkat(dir, temporary, 0) && errno != ENOENT) return -errno;
+  int fd = bfpilot_fs_openat(dir, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if(fd < 0) return -errno;
+  receipt->checksum = upload_receipt_checksum(receipt);
+  int rc = write_all_fd(fd, receipt, sizeof(*receipt)) || fsync(fd) ? -errno : 0;
+  if(close(fd) && !rc) rc = -errno;
+  if(!rc && bfpilot_fs_renameat(dir, temporary, dir, name)) rc = -errno;
+  if(rc) {
+    (void)bfpilot_fs_unlinkat(dir, temporary, 0);
+    return rc;
+  }
+  /* Once renamed, this is the record a restarted process will see. */
+  upload_receipts[slot] = *receipt;
+  return fsync(dir) ? -errno : 0;
 }
 
 /* upload_receipts_lock is held by the caller. */
@@ -36,41 +148,65 @@ static struct upload_receipt *upload_receipt_find(const char *id) {
   return NULL;
 }
 
-static int upload_receipt_begin(const char *id, size_t size) {
+static int upload_receipt_begin(const char *id, size_t size, const char *destination) {
   if(!*id) return 0;
   pthread_mutex_lock(&upload_receipts_lock);
-  int rc = -ENOBUFS;
+  int rc = upload_receipts_load();
+  if(rc) goto done;
+  rc = -ENOBUFS;
   if(upload_receipt_find(id)) rc = -EEXIST;
+  else if(upload_receipts_serial == UINT64_MAX) rc = -EOVERFLOW;
   else for(size_t i = 0; i < UPLOAD_RECEIPT_LIMIT; i++) {
     size_t index = (upload_receipts_next + i) % UPLOAD_RECEIPT_LIMIT;
     struct upload_receipt *receipt = &upload_receipts[index];
     if(receipt->outcome == UPLOAD_PENDING) continue;
-    *receipt = (struct upload_receipt){.outcome = UPLOAD_PENDING, .size = size};
-    memcpy(receipt->id, id, sizeof(receipt->id));
-    upload_receipts_next = (index + 1) % UPLOAD_RECEIPT_LIMIT;
-    rc = 0;
+    struct upload_receipt next = {.outcome = UPLOAD_PENDING, .size = size,
+                                  .serial = upload_receipts_serial + 1};
+    memcpy(next.format, "BFUP001", sizeof(next.format));
+    memcpy(next.id, id, sizeof(next.id));
+    snprintf(next.destination, sizeof(next.destination), "%s", destination);
+    rc = upload_receipt_save(index, &next);
+    if(receipt->serial == next.serial) {
+      upload_receipts_serial = next.serial;
+      upload_receipts_next = (index + 1) % UPLOAD_RECEIPT_LIMIT;
+      if(rc) {
+        receipt->outcome = UPLOAD_UNCONFIRMED;
+        snprintf(receipt->error, sizeof(receipt->error), "Upload receipt could not be saved.");
+      }
+    }
     break;
   }
+done:
   pthread_mutex_unlock(&upload_receipts_lock);
   return rc;
 }
 
-static void upload_receipt_finish_path(const char *id, enum upload_outcome outcome,
-                                       const char *error, const char *path) {
-  if(!*id) return;
+static int upload_receipt_update(const char *id, enum upload_outcome outcome,
+                                  const char *error, const char *path) {
+  if(!id || !*id) return 0;
   pthread_mutex_lock(&upload_receipts_lock);
   struct upload_receipt *receipt = upload_receipt_find(id);
+  int rc = -ENOENT;
   if(receipt && receipt->outcome == UPLOAD_PENDING) {
-    receipt->outcome = outcome;
-    if(error) snprintf(receipt->error, sizeof(receipt->error), "%s", error);
-    if(path) snprintf(receipt->path, sizeof(receipt->path), "%s", path);
+    struct upload_receipt next = *receipt;
+    next.outcome = outcome;
+    if(error) snprintf(next.error, sizeof(next.error), "%s", error);
+    if(path) snprintf(next.path, sizeof(next.path), "%s", path);
+    rc = upload_receipt_save((size_t)(receipt - upload_receipts), &next);
+    if(rc && outcome != UPLOAD_PENDING) {
+      receipt->outcome = UPLOAD_UNCONFIRMED;
+      snprintf(receipt->error, sizeof(receipt->error),
+               "Upload receipt could not be saved. Check the destination before retrying.");
+    }
   }
   pthread_mutex_unlock(&upload_receipts_lock);
+  if(rc) bfpilot_log("upload receipt save failed rc=%d", rc);
+  return rc;
 }
 
-static void upload_receipt_finish(const char *id, enum upload_outcome outcome,
+static int upload_receipt_finish(const char *id, enum upload_outcome outcome,
                                   const char *error) {
-  upload_receipt_finish_path(id, outcome, error, NULL);
+  return upload_receipt_update(id, outcome, error, NULL);
 }
 
 static int upload_status_request(const http_request_t *req) {
@@ -79,9 +215,13 @@ static int upload_status_request(const http_request_t *req) {
     return serve_error(req, 400, "invalid upload ID");
   struct upload_receipt snapshot = {0};
   pthread_mutex_lock(&upload_receipts_lock);
-  struct upload_receipt *receipt = upload_receipt_find(id);
-  if(receipt) snapshot = *receipt;
+  int rc = upload_receipts_load();
+  if(!rc) {
+    struct upload_receipt *receipt = upload_receipt_find(id);
+    if(receipt) snapshot = *receipt;
+  }
   pthread_mutex_unlock(&upload_receipts_lock);
+  if(rc) return serve_error(req, 503, "Upload receipt storage is unavailable");
 
   static const char *const states[] = {
     [UPLOAD_UNKNOWN] = "unknown",
@@ -97,6 +237,8 @@ static int upload_status_request(const http_request_t *req) {
      json_string(&b, snapshot.error) != 0 ||
      (snapshot.path[0] && (json_append(&b, ",\"path\":") != 0 ||
                           json_string(&b, snapshot.path) != 0)) ||
+     (snapshot.destination[0] && (json_append(&b, ",\"destination\":") != 0 ||
+                                 json_string(&b, snapshot.destination) != 0)) ||
      json_append(&b, "}") != 0) {
     free(b.data);
     return -1;

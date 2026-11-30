@@ -13,6 +13,7 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -5637,11 +5638,11 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     websrv_conn_set_keep_alive(0);
     return serve_error(req, 413, "upload is too large");
   }
-  int receipt = upload_receipt_begin(upload_id, content_size);
+  int receipt = upload_receipt_begin(upload_id, content_size, unique_ftp ? dir : final_path);
   if(receipt != 0) {
     websrv_conn_set_keep_alive(0);
     return serve_error(req, receipt == -EEXIST ? 409 : 503,
-                       receipt == -EEXIST ? "upload ID already used" : "upload status capacity exhausted");
+                       receipt == -EEXIST ? "upload ID already used" : "upload receipt storage is unavailable");
   }
   if(bfpilot_io_virtual_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,
@@ -5903,8 +5904,10 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("upload");
+  int saved_receipt = upload_receipt_finish(upload_id, UPLOAD_COMPLETE, NULL);
   job_end(0, NULL);
-  upload_receipt_finish(upload_id, UPLOAD_COMPLETE, NULL);
+  if(saved_receipt)
+    return serve_error(req, 502, "Upload was published. Its receipt could not be saved. Check the destination before retrying.");
 
   json_buf_t b = {0};
   if(json_append(&b, "{\"ok\":true,\"path\":") != 0 ||

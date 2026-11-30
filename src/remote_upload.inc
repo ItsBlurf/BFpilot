@@ -201,7 +201,8 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   if (file) { int closed = bfpilot_io_close(file); if (!rc) rc = closed; }
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && *revision) {
-    rc = remote_dav_replace(endpoint, stage, final, prior_etag, previous, sizeof(previous));
+    rc = remote_dav_replace(endpoint, stage, final, prior_etag, previous,
+                            sizeof(previous), upload_id);
     publication_unconfirmed = rc == -EINPROGRESS;
     if (publication_unconfirmed) snprintf(published, sizeof(published), "%s", previous);
     if (!rc || publication_unconfirmed) owned = 0;
@@ -256,8 +257,8 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
                           streamed && rc == -ENOTSUP ? "This connection cannot upload without risking replacement" :
                           rc == -EAGAIN || rc == -ESTALE ? "upload destination changed during transfer" : strerror(-rc);
     job_end(-1, message);
-    upload_receipt_finish_path(upload_id, publication_unconfirmed ? UPLOAD_UNCONFIRMED : UPLOAD_FAILED,
-                               message, published[0] ? published : NULL);
+    upload_receipt_update(upload_id, publication_unconfirmed ? UPLOAD_UNCONFIRMED : UPLOAD_FAILED,
+                          message, published);
     if (publication_unconfirmed && published[0]) {
       json_buf_t result = {0};
       if (json_append(&result, "{\"ok\":false,\"error\":") ||
@@ -275,8 +276,11 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("network upload");
+  int saved_receipt = upload_receipt_update(upload_id, UPLOAD_COMPLETE, NULL,
+                                             previous[0] ? previous : published);
   job_end(0, NULL);
-  upload_receipt_finish_path(upload_id, UPLOAD_COMPLETE, NULL, published[0] ? published : NULL);
+  if(saved_receipt)
+    return serve_error(req, 502, "Upload was published. Its receipt could not be saved. Check the destination before retrying.");
   json_buf_t response = {0};
   if (json_append(&response, "{\"ok\":true,\"remote\":true,\"path\":") ||
       json_string(&response, destination) ||

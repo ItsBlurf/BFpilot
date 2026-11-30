@@ -481,7 +481,7 @@ static int remote_dav_match_version(bfpilot_io_t *endpoint, const char *path,
  * between the two moves. Both moves prohibit replacing another client's file. */
 static int remote_dav_replace(bfpilot_io_t *endpoint, const char *stage,
                               const char *final, const char *etag,
-                              char *previous, size_t capacity) {
+                              char *previous, size_t capacity, const char *upload_id) {
   char parent[1024];
   const char *basename = strrchr(final, '/');
   if (!basename)
@@ -537,6 +537,11 @@ static int remote_dav_replace(bfpilot_io_t *endpoint, const char *stage,
   if (rc != -EEXIST || job_cancelled()) {
     previous[0] = 0;
     return rc == -EEXIST ? -ECANCELED : rc;
+  }
+  rc = upload_receipt_update(upload_id, UPLOAD_PENDING, NULL, previous);
+  if (rc || job_cancelled()) {
+    previous[0] = 0;
+    return rc ? rc : -ECANCELED;
   }
 
   rc = bfpilot_io_dav_move_version(endpoint, final, previous, etag);
@@ -787,7 +792,7 @@ static int remote_copy_run(struct copy_arg *arg) {
     else if (dav_replace) {
       char previous[1024] = {0};
       rc = remote_dav_replace(copy.destination, stage, final, prior_etag,
-                              previous, sizeof(previous));
+                              previous, sizeof(previous), NULL);
       if (rc == -ESTALE)
         job_set_error("The WebDAV destination changed. Review it before replacing the file.");
       if (rc == -EINPROGRESS) {
