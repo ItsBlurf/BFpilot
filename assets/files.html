@@ -2810,8 +2810,8 @@
         return clipboard.entries.every(entry => currentShareRoot(entryPath(entry)) === root ||
           (entry.protocol === 'webdav' && !entry.dir && !entry.link));
       }
-      return !state.readOnly || clipboard.entries.every(entry =>
-        entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
+      return !state.readOnly || (state.networkProtocol !== 'ftp' && clipboard.entries.every(entry =>
+        entry.dir ? state.networkActions.copyFolder : state.networkActions.upload));
     }
 
     function stageClipboard(verb) {
@@ -4263,7 +4263,7 @@
       return { state: 'unconfirmed' };
     }
 
-    function uploadOne(file, relPath, onProgress, destination, unique, revision) {
+    function uploadOne(file, relPath, onProgress, destination, unique, revision, ftpPublish) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         const random = window.crypto && typeof window.crypto.getRandomValues === 'function';
@@ -4273,6 +4273,7 @@
           '&filename=' + encodeURIComponent(file.name);
         if (relPath) url += '&relpath=' + encodeURIComponent(relPath);
         if (unique) url += '&unique=1';
+        if (ftpPublish) url += '&ftpPublish=1';
         if (revision) url += '&revision=' + encodeURIComponent(revision);
         if (uploadId) url += '&uploadId=' + uploadId;
         let replyTimer;
@@ -4354,6 +4355,10 @@
       if (!uploads.length) return;
       const destination = uniqueDestination || state.path;
       const reviewWebDAV = !uniqueDestination && state.networkProtocol === 'webdav';
+      const ftpPublish = !uniqueDestination && state.networkProtocol === 'ftp';
+      if (ftpPublish && !confirm(formatText(
+        'Upload to this FTP folder? The server may replace files with the same name.'
+      ))) return;
       state.uploadBusy = true;
       state.uploadAbort = false;
       state.uploadXhr = null;
@@ -4395,7 +4400,7 @@
           const receipt = await uploadOne(file, relPath, (loaded) => {
             updateUploadJob(uploadedBytes + loaded, totalBytes, startedAt,
               index, uploads.length, file.name, failed, state.uploadAbort);
-          }, destination, Boolean(uniqueDestination), revision);
+          }, destination, Boolean(uniqueDestination), revision, ftpPublish);
           if (uniqueDestination) uniqueLocation = receipt.path || '';
           if (receipt.previousPath) previousLocation = receipt.previousPath;
           ok++;

@@ -1131,8 +1131,15 @@ int bfpilot_net_mkdir(bfpilot_net_t *net, const char *path) {
   if (!net || !child_path(path))
     return -EINVAL;
   struct curl_slist *commands = NULL;
-  int rc = net->protocol == BFPILOT_NET_FTP
-      ? ftp_command(net, &commands, "MKD", path) : 0;
+  int rc = 0;
+  if (net->protocol == BFPILOT_NET_FTP) {
+    char resource[NET_PATH_MAX];
+    struct stat st;
+    rc = bfpilot_net_stat(net, path, &st);
+    if (rc != -ENOENT) return rc ? rc : -EEXIST;
+    rc = ftp_login_resource(net, path, resource);
+    if (!rc) rc = ftp_path_command(&commands, "MKD", resource);
+  }
   if (!rc)
     rc = net_mutation_request(net, path, "MKCOL", commands);
   curl_slist_free_all(commands);
@@ -1478,7 +1485,6 @@ int bfpilot_net_can_store_unique_ftp(void) {
 #endif
 }
 
-#ifdef CURL_BFPILOT_FTP_STOU
 static int ftp_upload_folder(char name[48]) {
   const char prefix[] = "BFpilot-upload-";
   unsigned char bytes[16];
@@ -1506,10 +1512,8 @@ static int ftp_directory_command_request(bfpilot_net_t *net,
 
 static int ftp_upload_command(bfpilot_net_t *net, const char *verb,
                                const char *absolute_path, long status) {
-  char command[NET_PATH_MAX + 8];
-  snprintf(command, sizeof(command), "%s %s", verb, absolute_path);
   struct curl_slist *commands = NULL;
-  int rc = append_header(&commands, command);
+  int rc = ftp_path_command(&commands, verb, absolute_path);
   if (!rc)
     rc = ftp_directory_command_request(net, commands, status);
   curl_slist_free_all(commands);
@@ -1523,7 +1527,50 @@ static int ftp_join_child(char *path, size_t capacity, const char *parent,
                    length && parent[length - 1] == '/' ? "" : "/", name);
   return n >= 0 && (size_t)n < capacity ? 0 : -ENAMETOOLONG;
 }
-#endif
+
+int bfpilot_net_store_named_ftp(bfpilot_net_t *net, const char *path, off_t length,
+                                bfpilot_net_source_t read, int (*cancelled)(void *),
+                                int (*remember)(void *, const char *), void *context,
+                                char *staged, size_t capacity) {
+  if (!staged || !capacity) return -EINVAL;
+  staged[0] = 0;
+  if (!net || net->protocol != BFPILOT_NET_FTP) return -ENOTSUP;
+  if (!child_path(path) || length < 0 || !read) return -EINVAL;
+  if (cancelled && cancelled(context)) return -ECANCELED;
+
+  struct stat st;
+  int rc = bfpilot_net_stat(net, path, &st);
+  if (rc && rc != -ENOENT) return rc;
+  if (!rc && !S_ISREG(st.st_mode)) return -EEXIST;
+
+  char name[48], absolute[NET_PATH_MAX], member[NET_PATH_MAX], absolute_member[NET_PATH_MAX];
+  size_t parent = (size_t)(strrchr(path, '/') - path);
+  rc = ftp_upload_folder(name);
+  if (rc) return rc;
+  int n = snprintf(staged, capacity, "%.*s/%s", (int)parent, path, name);
+  if (n < 0 || (size_t)n >= capacity) rc = -ENAMETOOLONG;
+  if (!rc) rc = ftp_login_resource(net, staged, absolute);
+  if (!rc) rc = ftp_join_child(member, sizeof(member), staged, "payload");
+  if (!rc) rc = ftp_join_child(absolute_member, sizeof(absolute_member), absolute, "payload");
+  if (!rc && cancelled && cancelled(context)) rc = -ECANCELED;
+  if (!rc && remember) rc = remember(context, staged);
+  if (!rc) rc = ftp_upload_command(net, "MKD", absolute, 257);
+  if (rc == -EIO || rc == -ETIMEDOUT) return -EINPROGRESS;
+  if (rc) { staged[0] = 0; return rc; }
+
+  rc = bfpilot_net_store(net, member, length, 0, read, cancelled, context);
+  if (rc == -EINPROGRESS) return rc;
+  if (!rc) rc = bfpilot_net_stat(net, member, &st);
+  if (!rc && (!S_ISREG(st.st_mode) || st.st_size != length)) rc = -EIO;
+  if (!rc && cancelled && cancelled(context)) rc = -ECANCELED;
+  if (!rc) rc = bfpilot_net_ftp_rename_approved(net, member, path);
+  if (rc == -EINPROGRESS) return rc;
+
+  if (rc) (void)ftp_upload_command(net, "DELE", absolute_member, 250);
+  if (ftp_upload_command(net, "RMD", absolute, 250)) return -EINPROGRESS;
+  staged[0] = 0;
+  return rc;
+}
 
 int bfpilot_net_store_unique_ftp(bfpilot_net_t *net, const char *directory,
                                  off_t length, bfpilot_net_source_t read,

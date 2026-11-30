@@ -54,6 +54,12 @@ int bfpilot_net_dav_copy_file(bfpilot_net_t *source, const char *from, const cha
 /* The source returns bytes read or -errno. Create-only is available on WebDAV. */
 int bfpilot_net_store(bfpilot_net_t *, const char *, off_t, int create_only,
                       bfpilot_net_source_t, int (*cancelled)(void *), void *);
+/* Publish from an owned FTP staging directory after explicit overwrite approval.
+ * An unconfirmed result can retain the staging directory named in staged. */
+int bfpilot_net_store_named_ftp(bfpilot_net_t *, const char *path, off_t,
+                                bfpilot_net_source_t, int (*cancelled)(void *),
+                                int (*remember)(void *, const char *), void *,
+                                char *staged, size_t capacity);
 #define BFPILOT_FTP_STORED_MAX 320
 int bfpilot_net_can_store_unique_ftp(void);
 /* Return the path relative to the chosen directory, or the retained folder

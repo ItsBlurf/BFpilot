@@ -90,6 +90,25 @@ int main(int argc, char **argv) {
   assert(!strstr(response, "\"path\""));
   close(pair[0]);
   close(pair[1]);
-  puts("FTP unique upload HTTP entry, response-loss receipt, exact bytes, named and nested rejection, short upload recovery passed.");
+
+  const char named_id[] = "72345678901234567890000000000003";
+  snprintf(query, sizeof(query), "path=/net/%s&filename=named.bin&relpath=child&ftpPublish=1&uploadId=%s",
+           record.id, named_id);
+  drop_response = 1;
+  assert(publish(query, data, sizeof(data), -1) == -1 && response_status == 200);
+  drop_response = 0;
+  get_receipt(named_id, "complete");
+  assert(strstr(response, "/child/named.bin"));
+  assert(!publish(query, data, sizeof(data), -1) && response_status == 409);
+  assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  assert(!shutdown(pair[1], SHUT_WR));
+  const char short_id[] = "72345678901234567890000000000004";
+  snprintf(query, sizeof(query), "path=/net/%s&filename=existing.bin&ftpPublish=1&uploadId=%s",
+           record.id, short_id);
+  assert(!publish(query, data, 300, pair[0]) && response_status == 500);
+  get_receipt(short_id, "failed");
+  close(pair[0]);
+  close(pair[1]);
+  puts("FTP unique and approved named upload receipts, duplicate protection, nested file, and short upload recovery passed.");
   return 0;
 }

@@ -277,6 +277,22 @@ int bfpilot_io_store_new(bfpilot_io_t *endpoint, const char *path, off_t length,
                                       source, cancelled, context) : -EXDEV;
 }
 
+int bfpilot_io_store_named_ftp(bfpilot_io_t *endpoint, const char *path, off_t length,
+                               ssize_t (*read)(void *, size_t, void *),
+                               int (*cancelled)(void *), int (*remember)(void *, const char *),
+                               void *context,
+                               char *staged, size_t capacity) {
+  if (!endpoint || !endpoint->network) return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  if (!relative) return -EXDEV;
+  size_t prefix = strlen(endpoint->prefix);
+  if (capacity <= prefix) return -ENAMETOOLONG;
+  int rc = bfpilot_net_store_named_ftp(endpoint->network, relative, length, read,
+                                       cancelled, remember, context, staged + prefix, capacity - prefix);
+  if (staged[prefix]) memcpy(staged, endpoint->prefix, prefix);
+  return rc;
+}
+
 int bfpilot_io_store_unique_ftp(bfpilot_io_t *endpoint, const char *path,
                                off_t length, ssize_t (*read)(void *, size_t, void *),
                                int (*cancelled)(void *), void *context,

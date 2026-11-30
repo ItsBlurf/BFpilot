@@ -1865,7 +1865,7 @@ static int net_list_request(const http_request_t *req, const char *path) {
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
                json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canDeleteFolder\":%s,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s,\"canUploadUnique\":%s",
-                 dav, ftp ? "true" : dav, dav, dav, dav,
+                 dav, ftp ? "true" : dav, ftp ? "true" : dav, dav, dav,
                  ftp && bfpilot_net_can_store_unique_ftp()
                      ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);
@@ -5638,10 +5638,18 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     websrv_conn_set_keep_alive(0);
     return serve_error(req, 400, "invalid server-generated FTP upload target");
   }
+  char ftp_publish[8];
+  errno = 0;
+  int named_ftp = websrv_get_query_arg(req, "ftpPublish", ftp_publish, sizeof(ftp_publish));
+  if((named_ftp && (strcmp(ftp_publish, "1") || unique_ftp || !bfpilot_io_network_path(dest))) ||
+     (!named_ftp && errno)) {
+    websrv_conn_set_keep_alive(0);
+    return serve_error(req, 400, "invalid FTP upload approval");
+  }
   char revision[17] = {0};
   errno = 0;
   int has_revision = websrv_get_query_arg(req, "revision", revision, sizeof(revision));
-  if((has_revision && (unique_ftp || !bfpilot_io_network_path(dest) || !dav_revision_valid(revision))) ||
+  if((has_revision && (unique_ftp || named_ftp || !bfpilot_io_network_path(dest) || !dav_revision_valid(revision))) ||
      (!has_revision && errno)) {
     websrv_conn_set_keep_alive(0);
     return serve_error(req, 400, "invalid WebDAV replacement revision");
@@ -5690,7 +5698,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   }
   if(bfpilot_io_virtual_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,
-                                  initial_size, content_size, unique_ftp, revision);
+                                  initial_size, content_size, unique_ftp, named_ftp, revision);
   if(!job_begin("upload")) {
     upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
     drain_body(req->fd, initial_size, content_size);
