@@ -1,0 +1,252 @@
+#include "ntfs_image.h"
+#include "ntfs_partitions.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+_Static_assert(sizeof(off_t) >= sizeof(int64_t), "NTFS images require 64-bit offsets");
+
+struct bfpilot_ntfs_image {
+    char *path;
+    void *scratch;
+    struct stat identity;
+    struct bfpilot_ntfs_extent extent;
+    struct bfntfs_source source;
+    int fd;
+    int io_error;
+    bool busy;
+};
+
+static bool same_image(const struct stat *before, const struct stat *after) {
+    return S_ISREG(after->st_mode) && after->st_nlink &&
+           before->st_dev == after->st_dev && before->st_ino == after->st_ino &&
+           before->st_size == after->st_size &&
+           before->st_ctim.tv_sec == after->st_ctim.tv_sec &&
+           before->st_ctim.tv_nsec == after->st_ctim.tv_nsec &&
+           before->st_mtim.tv_sec == after->st_mtim.tv_sec &&
+           before->st_mtim.tv_nsec == after->st_mtim.tv_nsec;
+}
+
+static void close_descriptor(struct bfpilot_ntfs_image *image) {
+    if (image->fd >= 0) {
+        close(image->fd);
+        image->fd = -1;
+    }
+}
+
+static int image_check(struct bfpilot_ntfs_image *image) {
+    if (image->fd < 0)
+        return -ESTALE;
+    struct stat descriptor, named;
+    if (fstat(image->fd, &descriptor) || lstat(image->path, &named) ||
+        !same_image(&image->identity, &descriptor) || !same_image(&image->identity, &named)) {
+        close_descriptor(image);
+        return -ESTALE;
+    }
+    return 0;
+}
+
+static int image_read(void *context, uint64_t at, void *out, size_t length) {
+    struct bfpilot_ntfs_image *image = context;
+    uint64_t size = (uint64_t)image->identity.st_size;
+    if (at > size || length > size - at)
+        return -EINVAL;
+    size_t used = 0;
+    while (used < length) {
+        ssize_t got = pread(image->fd, (char *)out + used, length - used, (off_t)(at + used));
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0) {
+            image->io_error = got < 0 ? -errno : -EIO;
+            return image->io_error;
+        }
+        used += (size_t)got;
+    }
+    return 0;
+}
+
+static int volume_read(void *context, uint64_t at, void *out, size_t length) {
+    struct bfpilot_ntfs_image *image = context;
+    if (at > image->extent.length || length > image->extent.length - at)
+        return -EINVAL;
+    return image_read(image, image->extent.start + at, out, length);
+}
+
+static int slate_status(int status) {
+    switch (status) {
+    case BFNTFS_OK: return 0;
+    case BFNTFS_ARGUMENT: return -EINVAL;
+    case BFNTFS_IO: return -EIO;
+    case BFNTFS_INVALID_IMAGE: return -EBADMSG;
+    case BFNTFS_UNSUPPORTED: return -ENOTSUP;
+    case BFNTFS_NO_ENTRY: return -ENOENT;
+    case BFNTFS_STALE: return -ESTALE;
+    case BFNTFS_NOT_DIRECTORY: return -ENOTDIR;
+    case BFNTFS_IS_DIRECTORY: return -EISDIR;
+    case BFNTFS_CANCELLED: return -ECANCELED;
+    default: return -EIO;
+    }
+}
+
+static int begin(struct bfpilot_ntfs_image *image) {
+    if (!image)
+        return -EINVAL;
+    if (image->busy)
+        return -EBUSY;
+    int rc = image_check(image);
+    if (rc)
+        return rc;
+    image->busy = true;
+    image->io_error = 0;
+    return 0;
+}
+
+static int finish(struct bfpilot_ntfs_image *image, int status) {
+    image->busy = false;
+    int rc = image_check(image);
+    if (rc)
+        return rc;
+    if (image->io_error) {
+        close_descriptor(image);
+        return image->io_error;
+    }
+    return slate_status(status);
+}
+
+int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,
+                           struct bfpilot_ntfs_image **out) {
+    if (!out)
+        return -EINVAL;
+    *out = NULL;
+    if (!path || path[0] != '/')
+        return -EINVAL;
+    struct stat before, descriptor;
+    if (lstat(path, &before))
+        return -errno;
+    if (!S_ISREG(before.st_mode))
+        return -ENOTSUP;
+    if (before.st_size <= 0)
+        return -EINVAL;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    int rc = 0;
+    if (fstat(fd, &descriptor))
+        rc = -errno;
+    else if (!same_image(&before, &descriptor))
+        rc = -ESTALE;
+    struct bfpilot_ntfs_image *image = rc ? NULL : calloc(1, sizeof(*image));
+    if (!image) {
+        close(fd);
+        return rc ? rc : -ENOMEM;
+    }
+    image->fd = fd;
+    image->identity = descriptor;
+    image->path = strdup(path);
+    image->scratch = malloc(BFNTFS_WORKSPACE_BYTES);
+    if (!image->path || !image->scratch)
+        rc = -ENOMEM;
+    if (!rc)
+        rc = image_check(image);
+    if (!rc)
+        rc = bfpilot_ntfs_partition(image_read, image, (uint64_t)descriptor.st_size,
+                                    sector, partition, &image->extent);
+    if (!rc) {
+        struct bfntfs_info info;
+        image->source = (struct bfntfs_source){image, volume_read, image->extent.length};
+        rc = bfpilot_ntfs_image_info(image, 0, &info);
+    }
+    if (rc) {
+        bfpilot_ntfs_image_close(image);
+        return rc;
+    }
+    *out = image;
+    return 0;
+}
+
+void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image) {
+    if (image && !image->busy) {
+        close_descriptor(image);
+        free(image->scratch);
+        free(image->path);
+        free(image);
+    }
+}
+
+int bfpilot_ntfs_image_info(struct bfpilot_ntfs_image *image, int scan_free,
+                           struct bfntfs_info *out) {
+    if (!out)
+        return -EINVAL;
+    int rc = begin(image);
+    if (rc)
+        return rc;
+    struct bfntfs_info info;
+    int status = bfntfs_volume(&image->source, image->scratch, BFNTFS_WORKSPACE_BYTES,
+                               scan_free, &info);
+    rc = finish(image, status);
+    if (!rc)
+        *out = info;
+    return rc;
+}
+
+int bfpilot_ntfs_image_list(struct bfpilot_ntfs_image *image, uint64_t parent,
+                           bfntfs_visit visit, void *context) {
+    if (!visit)
+        return -EINVAL;
+    int rc = begin(image);
+    if (rc)
+        return rc;
+    int status = bfntfs_list(&image->source, image->scratch, BFNTFS_WORKSPACE_BYTES,
+                             parent, visit, context);
+    return finish(image, status);
+}
+
+int bfpilot_ntfs_image_lookup(struct bfpilot_ntfs_image *image, uint64_t parent,
+                             const char *name, size_t length, struct bfntfs_entry *out) {
+    if (!out)
+        return -EINVAL;
+    int rc = begin(image);
+    if (rc)
+        return rc;
+    struct bfntfs_entry entry;
+    int status = bfntfs_lookup(&image->source, image->scratch, BFNTFS_WORKSPACE_BYTES,
+                               parent, name, length, &entry);
+    rc = finish(image, status);
+    if (!rc)
+        *out = entry;
+    return rc;
+}
+
+int bfpilot_ntfs_image_stat(struct bfpilot_ntfs_image *image, uint64_t id,
+                           struct bfntfs_entry *out) {
+    if (!out)
+        return -EINVAL;
+    int rc = begin(image);
+    if (rc)
+        return rc;
+    struct bfntfs_entry entry;
+    int status = bfntfs_stat(&image->source, image->scratch, BFNTFS_WORKSPACE_BYTES, id, &entry);
+    rc = finish(image, status);
+    if (!rc)
+        *out = entry;
+    return rc;
+}
+
+ssize_t bfpilot_ntfs_image_pread(struct bfpilot_ntfs_image *image, uint64_t id, uint64_t at,
+                                void *data, size_t length) {
+    if (!data || length > BFNTFS_MAX_READ)
+        return -EINVAL;
+    int rc = begin(image);
+    if (rc)
+        return rc;
+    size_t got;
+    int status = bfntfs_pread(&image->source, image->scratch, BFNTFS_WORKSPACE_BYTES,
+                              id, at, data, length, &got);
+    rc = finish(image, status);
+    return rc ? rc : (ssize_t)got;
+}

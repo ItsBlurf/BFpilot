@@ -1,0 +1,17 @@
+[package]
+name = "slate-ntfs"
+version = "0.7.7"
+edition = "2021"
+license = "MIT"
+autotests = false
+autoexamples = false
+autobenches = false
+
+[lib]
+name = "ntfs_rs"
+test = false
+doctest = false
+
+[features]
+aesni = []
+std = []

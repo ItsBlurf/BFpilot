@@ -1,0 +1,36 @@
+#ifndef BFPILOT_NTFS_IMAGE_H
+#define BFPILOT_NTFS_IMAGE_H
+
+#include "ntfs_slate.h"
+
+#include <sys/types.h>
+
+struct bfpilot_ntfs_image;
+
+/* Open an explicitly supplied absolute path to a regular image read-only.
+ * Sector size is the image's logical sector size. Partition 0 opens a bare
+ * volume. Positive partition numbers select a primary MBR or GPT slot.
+ * An image owns one descriptor and one scratch buffer. Serialize its calls
+ * and do not call back into the same image from a list callback. Entry IDs
+ * are scoped to that image. Except for open/close, a changed or removed
+ * image returns -ESTALE. Other failures are negative errno values. */
+int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,
+                           struct bfpilot_ntfs_image **out);
+void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image);
+
+/* With scan_free unset, free_bytes is zero. Scanning reads the volume bitmap. */
+int bfpilot_ntfs_image_info(struct bfpilot_ntfs_image *image, int scan_free,
+                           struct bfntfs_info *out);
+int bfpilot_ntfs_image_list(struct bfpilot_ntfs_image *image, uint64_t parent,
+                           bfntfs_visit visit, void *context);
+int bfpilot_ntfs_image_lookup(struct bfpilot_ntfs_image *image, uint64_t parent,
+                             const char *name, size_t length, struct bfntfs_entry *out);
+int bfpilot_ntfs_image_stat(struct bfpilot_ntfs_image *image, uint64_t id,
+                           struct bfntfs_entry *out);
+
+/* Returns bytes read, zero at EOF, or a negative errno. A transfer call may
+ * request up to BFNTFS_MAX_READ bytes. Discard results after any error. */
+ssize_t bfpilot_ntfs_image_pread(struct bfpilot_ntfs_image *image, uint64_t id, uint64_t at,
+                                void *data, size_t length);
+
+#endif

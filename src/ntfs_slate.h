@@ -1,0 +1,81 @@
+#ifndef BFPILOT_NTFS_H
+#define BFPILOT_NTFS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define BFNTFS_ROOT UINT64_C(0)
+#define BFNTFS_WORKSPACE_BYTES (512u * 1024u)
+#define BFNTFS_MAX_READ (2u * 1024u * 1024u)
+
+enum bfntfs_status {
+    BFNTFS_OK = 0,
+    BFNTFS_ARGUMENT,
+    BFNTFS_IO,
+    BFNTFS_INVALID_IMAGE,
+    BFNTFS_UNSUPPORTED,
+    BFNTFS_NO_ENTRY,
+    BFNTFS_STALE,
+    BFNTFS_NOT_DIRECTORY,
+    BFNTFS_IS_DIRECTORY,
+    BFNTFS_CANCELLED,
+};
+
+enum bfntfs_kind { BFNTFS_FILE = 1, BFNTFS_DIRECTORY, BFNTFS_REPARSE };
+
+typedef int (*bfntfs_read_at)(void *, uint64_t, void *, size_t);
+
+/* The reader fills the supplied destination completely or returns nonzero.
+ * Offsets are relative to the volume, which may begin within a disk image.
+ * Its identity must stay fixed across calls using the returned entry IDs.
+ * The C caller owns all buffers. Scratch must be distinct from other inputs
+ * and outputs. Do not reuse it from the entry callback or another thread. */
+struct bfntfs_source {
+    void *context;
+    bfntfs_read_at read;
+    uint64_t length;
+};
+
+struct bfntfs_info {
+    uint64_t serial;
+    uint64_t volume_bytes;
+    uint64_t free_bytes; /* Valid only when requested with scan_free != 0. */
+    uint32_t sector_bytes;
+    uint32_t cluster_bytes;
+    uint32_t record_bytes;
+    uint16_t flags;
+    uint8_t major;
+    uint8_t minor;
+    uint32_t dirty; /* Raw NTFS dirty bit. Other flags can also block writes. */
+};
+
+struct bfntfs_entry {
+    uint64_t id;
+    uint64_t size;
+    int64_t modified; /* Whole Unix seconds. */
+    uint32_t attributes;
+    uint32_t kind;
+};
+
+/* Names are UTF-8 and length-delimited. The callback should copy anything it
+ * retains. Nonzero stops enumeration with BFNTFS_CANCELLED. Dispose of
+ * accumulated results on error. NTFS metadata and DOS-only aliases are
+ * omitted. Enumeration metadata comes from the directory index. Stat and
+ * read recheck the sequence-numbered identity against the live file record. */
+typedef int (*bfntfs_visit)(void *, const char *, size_t,
+                            const struct bfntfs_entry *);
+
+int bfntfs_volume(const struct bfntfs_source *, void *, size_t, int scan_free,
+                  struct bfntfs_info *);
+int bfntfs_list(const struct bfntfs_source *, void *, size_t, uint64_t parent,
+                bfntfs_visit, void *);
+/* Exact name comparison. Use the matching UTF-8 spelling returned by list. */
+int bfntfs_lookup(const struct bfntfs_source *, void *, size_t, uint64_t parent,
+                  const char *, size_t, struct bfntfs_entry *);
+int bfntfs_stat(const struct bfntfs_source *, void *, size_t, uint64_t id,
+                struct bfntfs_entry *);
+/* Reads at EOF succeed with zero bytes. Reparse points cannot be followed. */
+int bfntfs_pread(const struct bfntfs_source *, void *, size_t, uint64_t id,
+                 uint64_t offset, void *, size_t, size_t *read_bytes);
+
+#endif
