@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE
 #endif
 #include "net_io.h"
+#include "random_bytes.h"
 
 #include <curl/curl.h>
 #include <errno.h>
@@ -1333,23 +1334,7 @@ int bfpilot_net_can_store_unique_ftp(void) {
 static int ftp_upload_folder(char name[48]) {
   const char prefix[] = "BFpilot-upload-";
   unsigned char bytes[16];
-  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0)
-    return -errno;
-  size_t done = 0;
-  int rc = 0;
-  while (done < sizeof(bytes)) {
-    ssize_t got = read(fd, bytes + done, sizeof(bytes) - done);
-    if (got < 0 && errno == EINTR)
-      continue;
-    if (got <= 0) {
-      rc = got ? -errno : -EIO;
-      break;
-    }
-    done += (size_t)got;
-  }
-  if (close(fd) && !rc)
-    rc = -errno;
+  int rc = bfpilot_random_bytes(bytes, sizeof(bytes));
   if (rc)
     return rc;
   memcpy(name, prefix, sizeof(prefix) - 1);

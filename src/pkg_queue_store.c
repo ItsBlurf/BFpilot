@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "fs_at.h"
+#include "random_bytes.h"
 
 #define QUEUE_FILE "current.bin"
 #define QUEUE_TEMP ".current.tmp"
@@ -88,9 +89,7 @@ int bfpilot_pkg_queue_open(const char *path, int *directory, int *lock) {
 static int new_id(char id[BFPILOT_PKG_QUEUE_ID_CAPACITY]) {
   static const char hex[] = "0123456789abcdef";
   unsigned char random[16];
-  int fd = open("/dev/urandom", O_RDONLY | O_NOFOLLOW);
-  if(fd < 0) return -errno;
-  int rc = checked_close(fd, exact_io(fd, random, sizeof(random), 0));
+  int rc = bfpilot_random_bytes(random, sizeof(random));
   if(rc) return rc;
   for(size_t i = 0; i < sizeof(random); i++) {
     id[i * 2] = hex[random[i] >> 4];

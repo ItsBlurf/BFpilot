@@ -4,6 +4,7 @@
 #include "diag.h"
 #include "fs_at.h"
 #include "paths.h"
+#include "random_bytes.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -110,13 +111,7 @@ static int secure_random(unsigned char data[16]) {
   size_t size = 16;
   if (!sysctl(mib, 2, data, &size, NULL, 0) && size == 16)
     return 0;
-  int fd = open("/dev/urandom", O_RDONLY | O_NOFOLLOW);
-  if (fd < 0)
-    return -errno;
-  int rc = exact_read(fd, data, 16);
-  if (close(fd) && !rc)
-    rc = -errno;
-  return rc;
+  return bfpilot_random_bytes(data, 16);
 }
 int bfps_store_init(void) {
   struct stat st;

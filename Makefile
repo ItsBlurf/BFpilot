@@ -78,7 +78,7 @@ FULL_ARCHIVE_INPUTS := $(shell find third_party/wfm-7zip-helper -path '*/_o_*' -
 PKG_WORKER_BIN := build/internal/bfpilot-pkg-worker.elf
 PKG_WORKER_OBJ := build/internal/pkg_worker_main.o
 PKG_SOURCE_BIN := build/internal/bf-pkg-source.elf
-PKG_SOURCE_INPUTS := $(wildcard src/pkg_source*.[ch]) src/remote_io.c src/remote_io.h src/smb.c src/smb.h src/path_ops.c src/path_ops.h src/fs_at.c src/fs_at.h src/pkg_file.c src/pkg_file.h src/paths.h src/diag.h
+PKG_SOURCE_INPUTS := $(wildcard src/pkg_source*.[ch]) src/remote_io.c src/remote_io.h src/smb.c src/smb.h src/path_ops.c src/path_ops.h src/fs_at.c src/fs_at.h src/pkg_file.c src/pkg_file.h src/paths.h src/diag.h src/random_bytes.h
 ifneq ($(NET_CURL_ROOT),)
 PKG_SOURCE_INPUTS += src/net_io.c src/net_io.h src/net_records.c src/net_records.h
 PKG_SOURCE_INPUTS += third_party/yxml/yxml.c third_party/yxml/yxml.h $(NET_CURL_PREREQ)
