@@ -7,6 +7,7 @@ p = argparse.ArgumentParser()
 p.add_argument('--out', type=Path, default=Path('build/internal/bf-pkg-source.elf'))
 p.add_argument('--library', type=Path, default=Path('build/internal/libsmb2.a'))
 p.add_argument('--build', type=Path, default=Path('build/pkg-source'))
+p.add_argument('--curl-prefix', type=Path)
 a = p.parse_args()
 sdk = Path(os.environ['PS5_PAYLOAD_SDK'])
 cc = str(sdk/'win/prospero-clang.cmd') if os.name == 'nt' else str(sdk/'bin/prospero-clang')
@@ -18,12 +19,24 @@ assert library.is_file()
 build.mkdir(parents=True, exist_ok=True); output.parent.mkdir(parents=True, exist_ok=True)
 names = ['pkg_source_main', 'pkg_source_store', 'pkg_source_codec', 'pkg_source_wire_io',
          'pkg_source_http', 'pkg_source_stream', 'pkg_file', 'remote_io', 'smb', 'path_ops', 'fs_at']
+sources = [f'src/{name}.c' for name in names]
+libraries = [Path(os.path.relpath(library, root)).as_posix()]
+network_flags = []
+if a.curl_prefix is not None:
+    curl = a.curl_prefix.resolve()
+    curl_library = curl/'lib/libcurl.a'
+    if not curl_library.is_file() or not (curl/'include/curl/curl.h').is_file():
+        p.error('--curl-prefix must contain the configured static curl library and headers')
+    libraries.append(str(curl_library))
+    network_flags = ['-DBFPILOT_ENABLE_NET_READ=1', '-DCURL_STATICLIB',
+                     '-I'+str(curl/'include'), '-Ithird_party/yxml']
+    sources += ['src/net_io.c', 'src/net_records.c', 'third_party/yxml/yxml.c']
 objects = []
-for name in names:
-    obj = build/(name+'.o'); relative = Path(os.path.relpath(obj, root)).as_posix(); objects.append(relative)
+for source in sources:
+    obj = build/(Path(source).stem+'.o'); relative = Path(os.path.relpath(obj, root)).as_posix(); objects.append(relative)
     subprocess.run([cc, '-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                     '-ffunction-sections', '-fdata-sections', '-Isrc', '-Ithird_party/libsmb2/include',
-                    '-c', 'src/'+name+'.c', '-o', relative], cwd=root, check=True)
+                    *network_flags, '-c', source, '-o', relative], cwd=root, check=True)
 # Invoke the selected LLVM linker directly to preserve Windows argument boundaries.
 if os.name == 'nt':
     # The SDK batch driver can add startup objects twice with newer Clang.
@@ -37,12 +50,12 @@ if os.name == 'nt':
                     '--default-script', 'main.script', '--gc-sections',
                     '-L'+str(sdk/'target/lib'), '-L'+str(sdk/'target/user/homebrew/lib'),
                     '-l:crt1.o', '-l:crti.o', '-l:crtbegin.o', '-o', Path(os.path.relpath(output,root)).as_posix(),
-                    *objects, Path(os.path.relpath(library,root)).as_posix(), '-lpthread', '-lc', '-lkernel_web',
+                    *objects, *libraries, '-lpthread', '-lc', '-lkernel_web',
                     '-lSceLibcInternal', '-lSceNet', '-lc_stub_weak', '-lkernel_stub_weak',
                     '-l:crtend.o', '-l:crtn.o'], cwd=root, check=True)
 else:
     subprocess.run([cc, '-Wl,--gc-sections', '-o', Path(os.path.relpath(output, root)).as_posix(),
-                    *objects, Path(os.path.relpath(library, root)).as_posix(), '-lpthread'], cwd=root, check=True)
+                    *objects, *libraries, '-lpthread'], cwd=root, check=True)
 strip = shutil.which('llvm-strip') if os.name == 'nt' else str(sdk/'bin/prospero-strip')
 subprocess.run([strip, '--strip-all', str(output)], check=True)
 print(json.dumps({'service':str(output),'sha256':hashlib.sha256(output.read_bytes()).hexdigest(),'bytes':output.stat().st_size}))

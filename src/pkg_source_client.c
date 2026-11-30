@@ -33,6 +33,9 @@ static int request(unsigned type, const void *input, size_t input_size,
   if (!rc && reply == BFPS_ERROR) {
     if (length != 4 || (int32_t)bfps_get32(data) >= 0) rc = -EPROTO;
     else rc = (int32_t)bfps_get32(data);
+    if (expected == BFPS_CAPABILITIES && length == 4 && rc == -EPROTO &&
+        (int32_t)bfps_get32(data) == -EPROTO)
+      rc = -ENOTSUP; /* Legacy service rejected the optional framed query. */
   } else if (!rc && (reply != expected || length > capacity)) rc = -EPROTO;
   if (!rc) {
     if (length) memcpy(output, data, length);
@@ -44,19 +47,65 @@ static int request(unsigned type, const void *input, size_t input_size,
 int bfpilot_pkg_source_ping(void) {
   char version[32]; size_t size;
   int rc = request(BFPS_PING, NULL, 0, BFPS_PONG, version, sizeof(version), &size);
-  return rc ? rc : size == sizeof(BFPILOT_PKG_SOURCE_VERSION) - 1 && !memcmp(version, BFPILOT_PKG_SOURCE_VERSION, size) ? 0 : -EPROTO;
+  return rc ? rc : size == sizeof(BFPILOT_PKG_SOURCE_VERSION) - 1 &&
+      !memcmp(version, BFPILOT_PKG_SOURCE_VERSION, size) ? 0 : -EPROTO;
 }
-int bfpilot_pkg_source_ensure(void) {
-  pthread_mutex_lock(&startup_lock);
+static int source_ready(int require_network) {
   int rc = bfpilot_pkg_source_ping();
+  if (rc || !require_network)
+    return rc;
+  unsigned char data[4];
+  size_t size;
+  rc = request(BFPS_CAPS, NULL, 0, BFPS_CAPABILITIES, data, sizeof(data), &size);
+  if (rc)
+    return rc;
+  if (size != sizeof(data))
+    return -EPROTO;
+  return bfps_get32(data) & BFPILOT_PKG_SOURCE_NET_CAPABILITY ? 0 : -ENOTSUP;
+}
+#if defined(BFPILOT_PKG_SOURCE_EMBED) && defined(BFPILOT_ENABLE_NET_READ)
+static int stop_idle_legacy_source(void) {
+  for (unsigned attempt = 0; attempt < 10; attempt++) {
+    int rc = bfpilot_pkg_source_stop();
+    if (rc != -EBUSY)
+      return rc;
+    unsigned records = 0, streams = 0;
+    rc = bfpilot_pkg_source_stats(&records, &streams);
+    if (rc && rc != -EBUSY)
+      return rc;
+    if (records || streams)
+      break;
+    /* The prior probe can still be releasing its control slot. */
+    usleep(50000);
+  }
+  return -EBUSY;
+}
+#endif
+static int ensure_source(int require_network) {
+  pthread_mutex_lock(&startup_lock);
+  int rc = source_ready(require_network);
 #ifdef BFPILOT_PKG_SOURCE_EMBED
+#ifdef BFPILOT_ENABLE_NET_READ
+  /* The verified legacy source accepts STOP only after all records and
+   * streams retire. Never replace a service still serving a package. */
+  if (rc == -ENOTSUP && require_network) {
+    rc = stop_idle_legacy_source();
+    if (!rc) {
+      for (unsigned attempt = 0; attempt < 50; attempt++) {
+        usleep(100000);
+        rc = source_ready(require_network);
+        if (rc != -ENOTSUP && rc != -EBUSY && rc != -ECONNRESET) break;
+      }
+    }
+  }
+#endif
   /* Only a refused connection proves absence. An occupied/unknown endpoint
    * must never be stopped or overwritten by a guessed replacement. */
   if (rc == -ECONNREFUSED) {
     rc = bfpilot_launch_payload_memory(bfpilot_pkg_source_elf,
          (size_t)(bfpilot_pkg_source_elf_end - bfpilot_pkg_source_elf), "BFpilot package source");
     if (!rc) for (unsigned attempt = 0; attempt < 50; attempt++) {
-      usleep(100000); rc = bfpilot_pkg_source_ping();
+      usleep(100000); rc = source_ready(require_network);
       if (rc != -ECONNREFUSED) break;
     }
   }
@@ -64,12 +113,15 @@ int bfpilot_pkg_source_ensure(void) {
   pthread_mutex_unlock(&startup_lock);
   return rc;
 }
+int bfpilot_pkg_source_ensure(void) {
+  return ensure_source(0);
+}
 int bfpilot_pkg_source_register(const char *path, const bfpilot_pkg_source_stamp_t *stamp, char *uri, size_t capacity) {
   if (!uri || capacity < sizeof(BFPILOT_PKG_SOURCE_PREFIX) + 32 + 4) return -EINVAL;
   uri[0] = 0;
   unsigned char encoded[BFPILOT_PKG_SOURCE_REGISTER_MAX]; size_t size, reply_size;
   int rc = bfps_register_encode(path, stamp, encoded, sizeof(encoded), &size);
-  if (!rc) rc = bfpilot_pkg_source_ensure();
+  if (!rc) rc = ensure_source(bfps_net_path(path));
   char token[33];
   if (!rc) rc = request(BFPS_REGISTER, encoded, size, BFPS_REGISTERED, token, 32, &reply_size);
   if (!rc && !bfps_token_valid(token, reply_size)) rc = -EPROTO;

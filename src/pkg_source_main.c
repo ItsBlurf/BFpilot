@@ -1,4 +1,4 @@
-/* Independent, embedded SMB package source. No AppInst/Sony identity changes. */
+/* Independent package reader retained by the AppInst worker between restarts. */
 #include "pkg_source_http.h"
 #include "pkg_source_store.h"
 #include "diag.h"
@@ -20,6 +20,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <ps5/payload.h>
+#ifndef BFPILOT_PKG_SOURCE_GUARD_PATH
+#define BFPILOT_PKG_SOURCE_GUARD_PATH "/system_tmp/bfpilot-pkg-source.lock"
+#endif
 static pthread_mutex_t admission = PTHREAD_MUTEX_INITIALIZER;
 static unsigned active_http, active_control;
 static int stopping;
@@ -39,10 +42,21 @@ static void control_serve(int fd) {
   if (rc) { send_error(fd, rc); return; }
   if (type == BFPS_PING && !size) {
     (void)bfps_send_frame(fd, BFPS_PONG, BFPILOT_PKG_SOURCE_VERSION, sizeof(BFPILOT_PKG_SOURCE_VERSION) - 1);
+  } else if (type == BFPS_CAPS && !size) {
+    unsigned char flags[4];
+#ifdef BFPILOT_ENABLE_NET_READ
+    bfps_put32(flags, BFPILOT_PKG_SOURCE_NET_CAPABILITY);
+#else
+    bfps_put32(flags, 0);
+#endif
+    (void)bfps_send_frame(fd, BFPS_CAPABILITIES, flags, sizeof(flags));
   } else if (type == BFPS_REGISTER) {
     char path[BFPILOT_PKG_SOURCE_PATH_SIZE], token[33];
     bfpilot_pkg_source_stamp_t stamp;
     rc = bfps_register_decode(data, size, path, sizeof(path), &stamp);
+#ifndef BFPILOT_ENABLE_NET_READ
+    if (!rc && bfps_net_path(path)) rc = -ENOTSUP;
+#endif
     if (!rc) rc = bfps_store_register(path, &stamp, token);
     if (rc) send_error(fd, rc);
     else (void)bfps_send_frame(fd, BFPS_REGISTERED, token, 32);
@@ -125,7 +139,7 @@ static void accept_connection(int server, int control) {
 int main(void) {
   (void)syscall(SYS_thr_set_name, -1, "bf-pkg-source.elf");
   signal(SIGPIPE, SIG_IGN);
-  int guard = open("/system_tmp/bfpilot-pkg-source.lock", O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
+  int guard = open(BFPILOT_PKG_SOURCE_GUARD_PATH, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
   if (guard < 0 || flock(guard, LOCK_EX | LOCK_NB)) {
     if (guard >= 0) close(guard);
     payload_exit(1); return 1;

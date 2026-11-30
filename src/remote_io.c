@@ -41,6 +41,7 @@ struct bfpilot_io_file {
   char *network_path;
   struct stat network_stat;
   off_t network_offset;
+  char source_etag[BFPILOT_NET_ETAG_MAX];
 #endif
 };
 #ifdef BFPILOT_ENABLE_NET_READ
@@ -424,8 +425,9 @@ ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
     return -EINVAL;
 #ifdef BFPILOT_ENABLE_NET_READ
   if (file->network_path) {
-    ssize_t count = bfpilot_net_read(file->endpoint->network, file->network_path,
-                                    &file->network_stat, file->network_offset, data, size);
+    ssize_t count = bfpilot_net_read_guarded(file->endpoint->network,
+        file->network_path, &file->network_stat, file->source_etag,
+        file->network_offset, data, size);
     if (count > 0)
       file->network_offset += count;
     return count;
@@ -477,6 +479,26 @@ int bfpilot_io_fstat(bfpilot_io_file_t *file, struct stat *out) {
   }
   return fstat(file->fd, out) == 0 ? 0 : -errno;
 }
+#ifdef BFPILOT_ENABLE_NET_READ
+int bfpilot_io_source_fstat(bfpilot_io_file_t *file, struct stat *out,
+                            uint64_t *identity) {
+  if (!file || !identity)
+    return -EINVAL;
+  if (file->network_path) {
+    char etag[BFPILOT_NET_ETAG_MAX];
+    int rc = bfpilot_net_source_stat(file->endpoint->network, file->network_path,
+                                    out, identity, etag);
+    if (!rc && file->source_etag[0] && strcmp(file->source_etag, etag))
+      rc = -ESTALE;
+    if (!rc)
+      strcpy(file->source_etag, etag);
+    return rc;
+  }
+  int rc = bfpilot_io_fstat(file, out);
+  if (!rc) *identity = (uint64_t)out->st_ino;
+  return rc;
+}
+#endif
 int bfpilot_io_sync(bfpilot_io_file_t *file) {
   if (!file)
     return -EINVAL;

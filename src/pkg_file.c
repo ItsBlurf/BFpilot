@@ -14,7 +14,7 @@
 #include "pkg_file.h"
 #ifdef BFPILOT_ENABLE_REMOTE_PKG
 #include "pkg_remote.h"
-#include "smb.h"
+#include "remote_io.h"
 #endif
 
 #if defined(_WIN32)
@@ -142,7 +142,7 @@ int
 bfpilot_pkg_file_validate(const char *path, bfpilot_pkg_file_info_t *info,
                           char *error, size_t error_size) {
 #ifdef BFPILOT_ENABLE_REMOTE_PKG_INSTALL
-  if(bfpilot_smb_path(path))return bfpilot_pkg_remote_validate(path,info,error,error_size);
+  if(bfpilot_io_virtual_path(path))return bfpilot_pkg_remote_validate(path,info,error,error_size);
 #endif
   unsigned char header[PKG_PROBE_SIZE];
   struct stat before;
@@ -647,7 +647,7 @@ int bfpilot_pkg_icon_reader(const bfpilot_pkg_reader_t *reader,
 int
 bfpilot_pkg_parse_details(const char *path, bfpilot_pkg_details_t *details) {
 #ifdef BFPILOT_ENABLE_REMOTE_PKG
-  if(bfpilot_smb_path(path))return bfpilot_pkg_remote_details(path,details);
+  if(bfpilot_io_virtual_path(path))return bfpilot_pkg_remote_details(path,details);
 #endif
   if(!path || !details || !bfpilot_path_is_safe(path)) return -EINVAL;
   memset(details, 0, sizeof(*details));
@@ -673,7 +673,7 @@ bfpilot_pkg_parse_details(const char *path, bfpilot_pkg_details_t *details) {
 int
 bfpilot_pkg_read_icon(const char *path, void **icon_buf, size_t *icon_size) {
 #ifdef BFPILOT_ENABLE_REMOTE_PKG
-  if(bfpilot_smb_path(path))return bfpilot_pkg_remote_icon(path,icon_buf,icon_size);
+  if(bfpilot_io_virtual_path(path))return bfpilot_pkg_remote_icon(path,icon_buf,icon_size);
 #endif
   if(!path || !icon_buf || !icon_size || !bfpilot_path_is_safe(path)) return -EINVAL;
   *icon_buf = NULL;

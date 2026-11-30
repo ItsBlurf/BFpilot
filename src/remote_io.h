@@ -44,6 +44,16 @@ ssize_t bfpilot_io_read(bfpilot_io_file_t *, void *, size_t);
 ssize_t bfpilot_io_write(bfpilot_io_file_t *, const void *, size_t);
 int bfpilot_io_seek(bfpilot_io_file_t *, off_t offset);
 int bfpilot_io_fstat(bfpilot_io_file_t *, struct stat *);
+#ifdef BFPILOT_ENABLE_NET_READ
+int bfpilot_io_source_fstat(bfpilot_io_file_t *, struct stat *, uint64_t *);
+#else
+static inline int bfpilot_io_source_fstat(bfpilot_io_file_t *file,
+                                          struct stat *st, uint64_t *identity) {
+  int rc = bfpilot_io_fstat(file, st);
+  if (!rc) *identity = (uint64_t)st->st_ino;
+  return rc;
+}
+#endif
 int bfpilot_io_sync(bfpilot_io_file_t *);
 int bfpilot_io_chmod_file(bfpilot_io_file_t *,mode_t);
 int bfpilot_io_close(bfpilot_io_file_t *);

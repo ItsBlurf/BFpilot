@@ -109,7 +109,12 @@ int main(void) {
                        "/smb/85328221df355b81//owned.pkg",
                        "/smb/85328221df355b81/share/./owned.pkg",
                        "/smb/85328221df355b81/share/owned.pkg\n",
-                       "/smb/85328221df355b81/share/owned.txt"};
+                       "/smb/85328221df355b81/share/owned.txt",
+                       "/smb/85328221df355b81/owned.pkg",
+                       "/net/85328221df355b81//owned.pkg",
+                       "/net/85328221df355b81/../owned.pkg",
+                       "/net/85328221df355b81/./owned.pkg",
+                       "/net/85328221df355B81/owned.pkg"};
   for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
     assert(bfps_register_encode(bad[i], &stamp, buffer, sizeof(buffer), &size) <
            0);
@@ -139,6 +144,15 @@ int main(void) {
                                sizeof(restored), &decoded) < 0);
     journal[i] ^= 1;
   }
+  const char *network = "/net/85328221df355b81/远程.PKG";
+  assert(!bfps_register_encode(network, &stamp, buffer, sizeof(buffer), &size));
+  assert(!bfps_register_decode(buffer, size, restored, sizeof(restored),
+                              &decoded) && !strcmp(restored, network));
+  assert(!bfps_journal_encode(id, 123456, network, &stamp, journal,
+                              sizeof(journal), &record_size));
+  assert(!bfps_journal_decode(journal, record_size, token, &seen, restored,
+                              sizeof(restored), &decoded) &&
+         !strcmp(token, id) && !strcmp(restored, network));
   bfpilot_pkg_source_range_t r;
   assert(!bfps_range_parse(NULL, 2048, &r) && !r.partial && r.first == 0 &&
          r.count == 2048);

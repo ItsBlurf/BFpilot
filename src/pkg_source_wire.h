@@ -5,6 +5,7 @@
 #define BFPILOT_PKG_SOURCE_CONTROL_PORT 9043
 #define BFPILOT_PKG_SOURCE_PREFIX "http://127.0.0.1:9042/source/"
 #define BFPILOT_PKG_SOURCE_VERSION "BFPSRC/1"
+#define BFPILOT_PKG_SOURCE_NET_CAPABILITY UINT32_C(1)
 #define BFPILOT_PKG_SOURCE_HEADER_SIZE 0x440U
 #define BFPILOT_PKG_SOURCE_PATH_SIZE 1024U
 #define BFPILOT_PKG_SOURCE_FRAME_MAX 4096U
@@ -21,6 +22,8 @@ enum {
   BFPS_DROPPED = 6,
   BFPS_STATS = 7,
   BFPS_STATISTICS = 8,
+  BFPS_CAPS = 9,
+  BFPS_CAPABILITIES = 10,
   BFPS_STOP = 100,
   BFPS_STOPPED = 101,
   BFPS_ERROR = 65535
@@ -31,6 +34,10 @@ typedef struct bfpilot_pkg_source_stamp {
   uint32_t mtime_nsec;
   unsigned char header[BFPILOT_PKG_SOURCE_HEADER_SIZE];
 } bfpilot_pkg_source_stamp_t;
+static inline int bfps_net_path(const char *path) {
+  return path && path[0] == '/' && path[1] == 'n' && path[2] == 'e' &&
+         path[3] == 't' && path[4] == '/';
+}
 typedef struct bfpilot_pkg_source_range {
   uint64_t first, count;
   int partial;

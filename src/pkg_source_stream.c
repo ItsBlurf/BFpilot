@@ -4,10 +4,11 @@
 #include <string.h>
 int bfps_stream_unchanged(bfps_stream_t *stream) {
   struct stat st;
-  int rc = bfpilot_io_fstat(stream->file, &st);
+  uint64_t identity;
+  int rc = bfpilot_io_source_fstat(stream->file, &st, &identity);
   if (!rc && (!S_ISREG(st.st_mode) || st.st_size < 0 ||
       (uint64_t)st.st_size != stream->stamp.size ||
-      (uint64_t)st.st_ino != stream->stamp.inode ||
+      identity != stream->stamp.inode ||
       st.st_mtim.tv_sec != stream->stamp.mtime_sec ||
       st.st_mtim.tv_nsec != stream->stamp.mtime_nsec)) rc = -ESTALE;
   return rc;

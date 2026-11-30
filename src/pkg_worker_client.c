@@ -19,7 +19,7 @@
 #include "pkg_source_client.h"
 #include "pkg_worker_uri.h"
 #include "path_ops.h"
-#include "smb.h"
+#include "remote_io.h"
 
 #define PKG_WORKER_PORT 9041
 #define PKG_WORKER_PROTOCOL "BFPKG/2"
@@ -211,7 +211,7 @@ bfpilot_appinst_install_pkg(const char *path, const char *content_name,
 
   bfpilot_pkg_file_info_t info;
   char validation_error[256];
-  int remote = bfpilot_smb_path(path);
+  int remote = bfpilot_io_virtual_path(path);
   bfpilot_pkg_source_stamp_t stamp;
   int rc = remote ? bfpilot_pkg_remote_stamp(path, &stamp, &info)
       : bfpilot_pkg_file_validate(path, &info, validation_error,

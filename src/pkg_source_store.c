@@ -197,6 +197,12 @@ int bfps_store_init(void) {
           loaded);
       continue;
     }
+#ifndef BFPILOT_ENABLE_NET_READ
+    /* Leave network records on disk for a compatible detached service,
+     * without reserving unusable active slots in this build. */
+    if (bfps_net_path(candidate.path))
+      continue;
+#endif
     candidate.used = 1;
     candidate.persisted = candidate.seen;
     if (expired(&candidate, now_seconds())) {

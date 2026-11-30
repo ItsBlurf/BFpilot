@@ -862,6 +862,28 @@ int bfpilot_net_stat(bfpilot_net_t *net, const char *path, struct stat *st) {
   return rc ? rc : lookup.found ? 0 : -ENOENT;
 }
 
+int bfpilot_net_source_stat(bfpilot_net_t *net, const char *path, struct stat *st,
+                             uint64_t *identity, char etag[BFPILOT_NET_ETAG_MAX]) {
+  if (!net || !valid_path(path) || !*path || !st || !identity || !etag)
+    return -EINVAL;
+  etag[0] = 0;
+  int rc;
+  if (net->protocol == BFPILOT_NET_WEBDAV) {
+    const struct listing list = {.net = net, .path = path, .direct_etag = etag};
+    rc = listing_request(&list, st);
+  } else {
+    rc = bfpilot_net_stat(net, path, st);
+  }
+  if (rc)
+    return rc;
+  if (!S_ISREG(st->st_mode))
+    return -ESTALE;
+  if (!etag[0] && !st->st_mtim.tv_sec)
+    return -ENOTSUP;
+  *identity = identity_hash(etag, identity_hash("\n", network_scope(net, path)));
+  return 0;
+}
+
 int bfpilot_net_space(bfpilot_net_t *net, const char *path, uint64_t *used,
                      uint64_t *available) {
   if (!net || !used || !available || !valid_path(path))
@@ -917,9 +939,9 @@ static size_t range_header(char *data, size_t size, size_t count, void *context)
   return length;
 }
 
-ssize_t bfpilot_net_read(bfpilot_net_t *net, const char *path,
-                         const struct stat *st, off_t offset, void *buffer,
-                         size_t length) {
+ssize_t bfpilot_net_read_guarded(bfpilot_net_t *net, const char *path,
+                                 const struct stat *st, const char *etag,
+                                 off_t offset, void *buffer, size_t length) {
   if (!net || !st || !buffer || !valid_path(path) || !S_ISREG(st->st_mode) ||
       offset < 0 || st->st_size < 0)
     return -EINVAL;
@@ -946,8 +968,31 @@ ssize_t bfpilot_net_read(bfpilot_net_t *net, const char *path,
     SETOPT(CURLOPT_HEADERFUNCTION, range_header);
     SETOPT(CURLOPT_HEADERDATA, &range);
   }
+  struct curl_slist *headers = NULL;
+  if (etag && *etag) {
+    if (net->protocol != BFPILOT_NET_WEBDAV || !strong_etag(etag))
+      return -EINVAL;
+    char match[sizeof("If-Match: ") + BFPILOT_NET_ETAG_MAX];
+    snprintf(match, sizeof(match), "If-Match: %s", etag);
+    headers = curl_slist_append(NULL, match);
+    if (!headers)
+      return -ENOMEM;
+    CURLcode configured = curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers);
+    if (configured != CURLE_OK) {
+      curl_slist_free_all(headers);
+      return configured == CURLE_OUT_OF_MEMORY ? -ENOMEM : -EIO;
+    }
+  }
   long status = 0;
   rc = perform(net, &status);
+  curl_slist_free_all(headers);
+  if (etag && *etag) {
+    struct curl_header *actual = NULL;
+    if (status == 412 ||
+        (curl_easy_header(easy, "ETag", 0, CURLH_HEADER, -1, &actual) == CURLHE_OK &&
+         (actual->amount != 1 || strcmp(actual->value, etag))))
+      return -ESTALE;
+  }
   if (range.output.error)
     return net->protocol == BFPILOT_NET_WEBDAV && status == 200 ? -ENOTSUP :
            range.output.error;
@@ -958,6 +1003,12 @@ ssize_t bfpilot_net_read(bfpilot_net_t *net, const char *path,
   if (range.output.size != length)
     return -EIO;
   return (ssize_t)length;
+}
+
+ssize_t bfpilot_net_read(bfpilot_net_t *net, const char *path,
+                         const struct stat *st, off_t offset, void *buffer,
+                         size_t length) {
+  return bfpilot_net_read_guarded(net, path, st, NULL, offset, buffer, length);
 }
 
 static int child_path(const char *path) {

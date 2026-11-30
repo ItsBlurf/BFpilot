@@ -8,12 +8,16 @@
 #include <limits.h>
 #include <string.h>
 static int source_path_valid(const char *path) {
-  if (!path || strncmp(path, "/smb/", 5) ||
+  int network = bfps_net_path(path);
+  if (!path || (!network && strncmp(path, "/smb/", 5)) ||
       strlen(path) >= BFPILOT_PKG_SOURCE_PATH_SIZE ||
       !bfpilot_path_is_safe(path))
     return 0;
   size_t length = strlen(path);
-  if (length < 5 + 16 + 1 + 1 + 1 + 5 || path[21] != '/')
+  size_t min_length = network ? 5 + 16 + 1 + 5 : 5 + 16 + 1 + 1 + 1 + 5;
+  if (length < min_length || path[21] != '/')
+    return 0;
+  if (!network && !strchr(path + 22, '/'))
     return 0;
   for (size_t i = 5; i < 21; i++)
     if (!((path[i] >= '0' && path[i] <= '9') ||

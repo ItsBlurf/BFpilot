@@ -1,4 +1,4 @@
-/* Bounded request-owned SMB readers for the shared portable PKG parser. */
+/* Bounded request-owned remote readers for the shared portable PKG parser. */
 #include "pkg_remote.h"
 #include "remote_io.h"
 #include <errno.h>
@@ -47,7 +47,7 @@ int bfpilot_pkg_remote_validate(const char *path,bfpilot_pkg_file_info_t *info,
   remote_pkg_t source;bfpilot_pkg_reader_t reader;int rc=open_reader(path,&source,&reader);
   if(!rc)rc=bfpilot_pkg_validate_reader(&reader,info);
   rc=close_reader(&source,rc);
-  if(rc && error && error_size)snprintf(error,error_size,"cannot validate SMB PKG: %s",strerror(-rc));
+  if(rc && error && error_size)snprintf(error,error_size,"cannot validate remote PKG: %s",strerror(-rc));
   return rc;
 }
 int bfpilot_pkg_remote_details(const char *path,bfpilot_pkg_details_t *details) {
@@ -71,14 +71,26 @@ int bfpilot_pkg_remote_stamp(const char *path, bfpilot_pkg_source_stamp_t *stamp
   memset(stamp, 0, sizeof(*stamp));
   remote_pkg_t source; bfpilot_pkg_reader_t reader;
   int rc = open_reader(path, &source, &reader);
+  struct stat before, after;
+  uint64_t identity = 0, latest = 0;
   if (!rc && (!S_ISREG(source.before.st_mode) || reader.size < sizeof(stamp->header))) rc = -EINVAL;
+  if (!rc) rc = bfpilot_io_source_fstat(source.file, &before, &identity);
+  if (!rc && ((uint64_t)before.st_size != reader.size ||
+              before.st_mtim.tv_sec != source.before.st_mtim.tv_sec ||
+              before.st_mtim.tv_nsec != source.before.st_mtim.tv_nsec))
+    rc = -ESTALE;
   if (!rc) rc = read_at(&source, stamp->header, sizeof(stamp->header), 0);
   if (!rc) rc = bfpilot_pkg_header_validate(stamp->header, sizeof(stamp->header), reader.size, info);
   if (!rc && bfpilot_pkg_file_is_system(info)) rc = -ENOTSUP;
+  if (!rc) rc = bfpilot_io_source_fstat(source.file, &after, &latest);
+  if (!rc && (identity != latest || before.st_size != after.st_size ||
+              before.st_mtim.tv_sec != after.st_mtim.tv_sec ||
+              before.st_mtim.tv_nsec != after.st_mtim.tv_nsec))
+    rc = -ESTALE;
   if (!rc) {
-    stamp->size = reader.size; stamp->inode = (uint64_t)source.before.st_ino;
-    stamp->mtime_sec = source.before.st_mtim.tv_sec;
-    stamp->mtime_nsec = source.before.st_mtim.tv_nsec;
+    stamp->size = reader.size; stamp->inode = identity;
+    stamp->mtime_sec = before.st_mtim.tv_sec;
+    stamp->mtime_nsec = before.st_mtim.tv_nsec;
   }
   return close_reader(&source, rc);
 }

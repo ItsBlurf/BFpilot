@@ -2850,10 +2850,10 @@
       setContextAction('load-payload', !!(one && canLaunchPayload(one)));
       const pkgCount = entries.filter((entry) => !entry.dir && isPkgName(entry.name)).length;
       const allPackages = hasSelection && pkgCount === entries.length;
-      setContextAction('install-pkg', allPackages && !state.readOnly);
+      setContextAction('install-pkg', allPackages && operable);
       el('install-pkg').textContent = pkgCount > 1 ? formatText('Install ') + pkgCount + formatText(' PKGs') : formatText('Install PKG');
       const onePkg = one && !one.dir && isPkgName(one.name);
-      setContextAction('pkg-info', !!onePkg && !state.readOnly);
+      setContextAction('pkg-info', !!onePkg);
       el('chmod').disabled = entries.length === 0 || entries.some(entry => entry.remote);
       setContextAction('extract', writable && entries.every(entry => !entry.dir && isArchiveName(entry.name)));
       setContextAction('delete', writable || (operable && state.networkActions.deleteFile &&
@@ -4545,10 +4545,13 @@
      * PKG Inspection Modal
      * ========================================================================= */
     let pkgModalCurrentPath = null;
+    let pkgModalRequest = 0;
 
     function openPkgModal(path) {
       if (!path) return;
       pkgModalCurrentPath = path;
+      const request = ++pkgModalRequest;
+      el('pkg-modal-install').disabled = true;
       el('pkg-modal-icon').src = '/icon.png';
       el('pkg-modal-title').textContent = formatText('Loading ') + baseName(path) + '...';
       el('pkg-modal-subtitle').textContent = path;
@@ -4564,7 +4567,9 @@
 
       api('/api/fs/pkg/info?path=' + encodeURIComponent(path))
         .then(data => {
+          if (request !== pkgModalRequest) return;
           if (!data || !data.ok) throw new Error(data && data.error ? data.error : formatText('Invalid package'));
+          el('pkg-modal-install').disabled = false;
           el('pkg-modal-title').textContent = data.title_name || baseName(path);
           el('pkg-modal-subtitle').textContent = (data.title_id ? data.title_id + ' · ' : '') + (data.platform || '');
           el('pkg-badge-platform').textContent = data.platform || 'PS4';
@@ -4608,6 +4613,7 @@
           }
         })
         .catch(err => {
+          if (request !== pkgModalRequest) return;
           toast('PKG Info: ' + err.message, 'err');
           el('pkg-modal-title').textContent = baseName(path);
           el('pkg-modal-fields').textContent = formatText('Could not load package details: ') + err.message;
@@ -4617,6 +4623,7 @@
     function closePkgModal() {
       el('pkg-overlay').style.display = 'none';
       pkgModalCurrentPath = null;
+      pkgModalRequest++;
     }
 
     /* =========================================================================

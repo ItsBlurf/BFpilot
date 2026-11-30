@@ -30,10 +30,14 @@ void bfpilot_net_close(bfpilot_net_t *);
 int bfpilot_net_can_create_file(const bfpilot_net_t *);
 int bfpilot_net_list(bfpilot_net_t *, const char *, bfpilot_net_entry_t, void *);
 int bfpilot_net_stat(bfpilot_net_t *, const char *, struct stat *);
+int bfpilot_net_source_stat(bfpilot_net_t *, const char *, struct stat *,
+                             uint64_t *, char [BFPILOT_NET_ETAG_MAX]);
 int bfpilot_net_space(bfpilot_net_t *, const char *, uint64_t *used,
                      uint64_t *available);
 ssize_t bfpilot_net_read(bfpilot_net_t *, const char *, const struct stat *,
                         off_t, void *, size_t);
+ssize_t bfpilot_net_read_guarded(bfpilot_net_t *, const char *, const struct stat *,
+                                 const char *, off_t, void *, size_t);
 int bfpilot_net_mkdir(bfpilot_net_t *, const char *);
 int bfpilot_net_unlink(bfpilot_net_t *, const char *);
 int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace);

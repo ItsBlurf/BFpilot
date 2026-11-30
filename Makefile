@@ -32,7 +32,7 @@ LLVM_BINDIR ?= $(shell "$(LLVM_CONFIG)" --bindir 2>/dev/null || dirname "$$(comm
 export LLVM_BINDIR
 export LLVM_CONFIG
 
-# Optional read-only FTP/WebDAV adapter, pending saved-connection UI wiring.
+# Opt-in FTP/WebDAV adapter and detached package source.
 ifneq ($(strip $(BFPILOT_NET_CURL_PREFIX)),)
 NET_CURL_ROOT := $(subst \,/,$(BFPILOT_NET_CURL_PREFIX))
 NET_CURL_LIBRARY := $(NET_CURL_ROOT)/lib/libcurl.a
@@ -67,6 +67,11 @@ PKG_WORKER_BIN := build/internal/bfpilot-pkg-worker.elf
 PKG_WORKER_OBJ := build/internal/pkg_worker_main.o
 PKG_SOURCE_BIN := build/internal/bf-pkg-source.elf
 PKG_SOURCE_INPUTS := $(wildcard src/pkg_source*.[ch]) src/remote_io.c src/remote_io.h src/smb.c src/smb.h src/path_ops.c src/path_ops.h src/fs_at.c src/fs_at.h src/pkg_file.c src/pkg_file.h src/paths.h src/diag.h
+ifneq ($(NET_CURL_ROOT),)
+PKG_SOURCE_INPUTS += src/net_io.c src/net_io.h src/net_records.c src/net_records.h
+PKG_SOURCE_INPUTS += third_party/yxml/yxml.c third_party/yxml/yxml.h $(NET_CURL_PREREQ)
+PKG_SOURCE_CURL_ARG := --curl-prefix "$(NET_CURL_ROOT)"
+endif
 LEGACY_HELPER_BINS := bfpilot-launcher-installer.elf
 LEGACY_HELPER_BINS += bfpilot-archive-worker.elf bfpilot-pkg-installer.elf
 
@@ -315,8 +320,8 @@ endif
 
 build/bfpilot/src/pkg_worker_client.o: $(PKG_WORKER_BIN)
 
-$(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(SMB_LIBRARY) scripts/build_pkg_source.py Makefile
-	$(call run,$(PYTHON) scripts/build_pkg_source.py)
+$(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(APP_BUILD_STAMP) $(SMB_LIBRARY) scripts/build_pkg_source.py Makefile
+	$(call run,$(PYTHON) scripts/build_pkg_source.py $(PKG_SOURCE_CURL_ARG))
 
 build/bfpilot/src/pkg_source_client.o: $(PKG_SOURCE_BIN)
 
