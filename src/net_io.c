@@ -1263,6 +1263,7 @@ int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const 
   rc = bfpilot_net_stat(net, to, &destination);
   if (rc && rc != -ENOENT)
     return rc;
+  int destination_exists = rc == 0;
   if (!rc && (!S_ISREG(source.st_mode) || !S_ISREG(destination.st_mode)))
     return -EEXIST;
 
@@ -1277,6 +1278,7 @@ int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const 
   if (!rc) rc = ftp_path_command(&commands, "RNTO", new_path);
   if (!rc) rc = net_mutation_request(net, from, "MOVE", commands);
   curl_slist_free_all(commands);
+  if (rc == -ENOENT && destination_exists) return -EEXIST;
   return rc == -EIO || rc == -ETIMEDOUT ? -EINPROGRESS : rc;
 }
 

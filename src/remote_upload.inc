@@ -271,6 +271,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
                                        "Remote upload publication could not be confirmed") :
                           rc == -ECANCELED ? "upload cancelled" :
                           rc == -ECONNRESET ? "short upload" :
+                          named_ftp && rc == -EEXIST ? "The FTP server declined this destination. Choose another name or check its permissions." :
                           unique_ftp && rc == -ENOTSUP ? "Server-generated FTP upload is unavailable on this connection" :
                           *revision && rc == -ENOTSUP ? "This WebDAV connection did not confirm guarded replacement. Choose an unused filename." :
                           streamed && rc == -ENOTSUP ? "This connection cannot upload without risking replacement" :

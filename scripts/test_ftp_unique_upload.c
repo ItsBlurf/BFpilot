@@ -109,6 +109,11 @@ int main(int argc, char **argv) {
   get_receipt(short_id, "failed");
   close(pair[0]);
   close(pair[1]);
+  const char declined_id[] = "72345678901234567890000000000005";
+  snprintf(query, sizeof(query), "path=/net/%s&filename=existing.bin&ftpPublish=1&uploadId=%s",
+           record.id, declined_id);
+  assert(!publish(query, data, sizeof(data), -1) && response_status == 409);
+  get_receipt(declined_id, "failed");
   puts("FTP unique and approved named upload receipts, duplicate protection, nested file, and short upload recovery passed.");
   return 0;
 }
