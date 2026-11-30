@@ -93,6 +93,14 @@ struct ArchiveConfig {
   unsigned merge = BFAB_NEW_DESTINATION;
 };
 
+struct ArchiveTimings {
+  unsigned long long started = 0, run_started = 0;
+  unsigned long long helper_started = 0, record_started = 0, request_ready = 0;
+  unsigned long long accepted = 0, helper_finished = 0, first_progress = 0;
+  unsigned long long record_us = 0, output_sync_us = 0, publish_us = 0;
+  bool reattached = false;
+};
+
 struct WorkerStatus {
   std::string request_id;
   std::string state;
@@ -104,6 +112,7 @@ struct WorkerStatus {
   std::string error;
   std::string conflict_path;
   bool incomplete_output = false;
+  ArchiveTimings timings;
   unsigned long long total_bytes = 0;
   unsigned long long bytes_written = 0;
   unsigned long long files_done = 0;
@@ -157,6 +166,11 @@ NowUsec(void) {
   if(clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
   return (unsigned long long)ts.tv_sec * 1000000ULL +
          (unsigned long long)(ts.tv_nsec / 1000ULL);
+}
+
+static unsigned long long
+ElapsedUsec(unsigned long long begin, unsigned long long end) {
+  return begin && end >= begin ? end - begin : 0;
 }
 
 static void
@@ -719,6 +733,7 @@ WriteStatus(bool force) {
   const int displayed_percent = done ? 100 : rar ? 0 : std::min(99, g_status.percent);
   const char *worker_name = "bfpilot-integrated-archive";
   const char *requires_injection = "false";
+  const ArchiveTimings &timing = g_status.timings;
   int n = snprintf(
       body.get(), capacity,
       "{\"ok\":true,\"worker\":\"%s\","
@@ -749,7 +764,11 @@ WriteStatus(bool force) {
       "\"priorityNice\":%d,\"priorityRc\":%d,\"priorityErrno\":%d,"
       "\"archiveExitCode\":%d,"
       "\"requiresInjection\":%s,\"requestId\":\"%s\","
-      "\"conflictPath\":\"%s\",\"incompleteOutput\":%s}",
+      "\"conflictPath\":\"%s\",\"incompleteOutput\":%s,"
+      "\"phaseUs\":{\"setup\":%llu,\"preflight\":%llu,"
+      "\"helperSetup\":%llu,\"activeRecord\":%llu,\"helperAdmission\":%llu,\"helperTask\":%llu,"
+      "\"firstDecoderProgress\":%llu,\"outputSync\":%llu,\"publish\":%llu,"
+      "\"reattached\":%s}}",
       worker_name,
       escaped[0].c_str(),
       escaped[1].c_str(),
@@ -779,7 +798,14 @@ WriteStatus(bool force) {
       g_status.priority_nice, g_status.priority_rc,
       g_status.priority_errno,
       g_status.archive_exit_code, requires_injection, escaped[7].c_str(),
-      escaped[8].c_str(), g_status.incomplete_output ? "true" : "false");
+      escaped[8].c_str(), g_status.incomplete_output ? "true" : "false",
+      ElapsedUsec(timing.started, timing.run_started),
+      ElapsedUsec(timing.run_started, timing.helper_started),
+      ElapsedUsec(timing.helper_started, timing.record_started), timing.record_us,
+      ElapsedUsec(timing.request_ready, timing.accepted),
+      ElapsedUsec(timing.accepted, timing.helper_finished),
+      ElapsedUsec(timing.started, timing.first_progress),
+      timing.output_sync_us, timing.publish_us, timing.reattached ? "true" : "false");
   if(n < 0 || (size_t)n >= capacity) return;
   size_t len = (size_t)n;
 
@@ -2067,27 +2093,37 @@ static bool LoadActiveFullArchive(ActiveFullArchive &job, std::string &error) {
 static int RunFullArchive(const std::string &source, const std::string &stage,
                           const std::string &password, std::string &error, uint64_t resume_id = 0) {
   g_status.full_engine = true;
+  g_status.timings.helper_started = NowUsec();
+  g_status.timings.reattached = resume_id != 0;
   g_status.effective_threads = 0; // The service uses its decoder's bounded defaults.
   bfpilot_full_archive_callbacks_t callbacks = {};
   callbacks.started = [](void *, uint64_t id) -> int {
+    g_status.timings.record_started = NowUsec();
     int rc=SaveActiveFullArchive(id);
+    g_status.timings.record_us = ElapsedUsec(g_status.timings.record_started, NowUsec());
     if(rc)return rc;
     g_status.helper_task_id = id;
     g_status.helper_quiescent = false;
     WriteStatus(true);
+    g_status.timings.request_ready = NowUsec();
     return 0;
   };
-  callbacks.accepted = [](void *) { g_status.helper_task_admitted=true; };
+  callbacks.accepted = [](void *) {
+    g_status.helper_task_admitted = true;
+    if(!g_status.timings.accepted) g_status.timings.accepted = NowUsec();
+  };
   callbacks.cancelled = [](void *) -> int {
     return __atomic_load_n(&g_archive_cancel, __ATOMIC_RELAXED);
   };
   callbacks.progress = [](void *, uint64_t done, uint64_t total) {
+    bool first_progress = done && !g_status.timings.first_progress;
+    if(first_progress) g_status.timings.first_progress = NowUsec();
     g_status.decoder_done = done;
     g_status.decoder_total = total;
     // Decoder totals are not universally output byte totals. Label separately.
     g_status.percent = total ? (int)std::min<long double>(99,
         ((long double)done * 100) / (long double)total) : 0;
-    WriteStatus(false);
+    WriteStatus(first_progress);
   };
   callbacks.current = [](void *, const char *path) {
     g_status.current = path;
@@ -2099,6 +2135,7 @@ static int RunFullArchive(const std::string &source, const std::string &stage,
       &callbacks,message,sizeof(message),&quiet) :
       bfpilot_full_archive_extract(source.c_str(), stage.c_str(), password.c_str(),
       &callbacks, message, sizeof(message), &quiet);
+  g_status.timings.helper_finished = NowUsec();
   g_status.helper_quiescent = quiet != 0;
   if(rc) {
     errno = -rc;
@@ -2306,11 +2343,13 @@ static int FinalizeArchive(const ArchiveConfig &cfg, ArchiveType type, int rc, s
   if(rc == 0) {
     SetStatus("finalizing", "checking and syncing extracted files", true);
     bfpilot_tree_totals_t totals = {};
+    unsigned long long sync_start = NowUsec();
     int permission_rc = bfpilot_tree_finalize_stats(g_status.stage.c_str(), 0777,
         [](void *) -> int {
           WriteStatus(false);
           return __atomic_load_n(&g_archive_cancel, __ATOMIC_RELAXED);
         }, NULL, &totals);
+    g_status.timings.output_sync_us = ElapsedUsec(sync_start, NowUsec());
     if(permission_rc == 0 && g_status.full_engine) {
       g_status.total_bytes = g_status.bytes_written = totals.bytes;
       g_status.total_files = g_status.files_done = totals.files;
@@ -2352,6 +2391,7 @@ static int FinalizeArchive(const ArchiveConfig &cfg, ArchiveType type, int rc, s
   }
 
   SetStatus("finalizing", "renaming staging directory", true);
+  unsigned long long publish_start = NowUsec();
   if(PathExists(cfg.destination)) {
     g_status.state = "error";
     g_status.error = "destination appeared before finalize";
@@ -2372,13 +2412,16 @@ static int FinalizeArchive(const ArchiveConfig &cfg, ArchiveType type, int rc, s
             g_status.stage.c_str(), cfg.destination.c_str(), errno);
     return 21;
   }
+  g_status.timings.publish_us = ElapsedUsec(publish_start, NowUsec());
 
   g_status.stage.clear();
   g_stage_owned = false;
   g_status.current = cfg.destination;
   g_status.percent = 100;
   g_status.state = "done";
+  unsigned long long status_start = NowUsec();
   WriteStatus(true);
+  unsigned long long status_end = NowUsec();
   // Keep the full helper's publication identity until terminal success is
   // durably recorded. Reload can then reconcile this exact batch item.
   if(g_terminal_status_durable) ClearActiveFullArchive();
@@ -2386,9 +2429,11 @@ static int FinalizeArchive(const ArchiveConfig &cfg, ArchiveType type, int rc, s
     LogLine("published extraction terminal status not durable; recovery identity retained");
     return 21;
   }
-  LogLine("extract done type=%s destination=%s bytes_written=%llu files=%llu",
+  unsigned long long released = NowUsec();
+  LogLine("extract done type=%s destination=%s bytes_written=%llu files=%llu request=%s status_us=%llu release_us=%llu",
           ArchiveTypeName(type), cfg.destination.c_str(),
-          g_status.bytes_written, g_status.files_done);
+          g_status.bytes_written, g_status.files_done, g_status.request_id.c_str(),
+          ElapsedUsec(status_start, status_end), ElapsedUsec(status_end, released));
   return 0;
 }
 
@@ -2485,6 +2530,8 @@ bfpilot_archive_run_prepared_job_impl(void) {
   g_terminal_status_durable = false;
   g_status.state = "starting";
   g_status.started_ms = NowMs();
+  g_status.timings = {};
+  g_status.timings.started = NowUsec();
   g_status.percent = 0;
   g_status.archive_exit_code = 0;
   g_status.full_engine = false;
@@ -2607,6 +2654,7 @@ bfpilot_archive_run_prepared_job_impl(void) {
           cfg.threads, g_status.effective_threads,
           cfg.threads == 0 ? "auto" : "manual");
 
+  g_status.timings.run_started = NowUsec();
   int rc = RunArchive(cfg, type, error);
   return FinalizeArchive(cfg,type,rc,error);
 }
@@ -2633,6 +2681,7 @@ static void
 MarkInterruptedArchiveStatus(const std::string &old_status) {
   g_status.state = "error";
   g_status.started_ms = NowMs();
+  g_status.timings = {};
   g_status.percent = 0;
   g_status.archive_exit_code = RARX_USERBREAK;
   g_status.errno_code = EINTR;
@@ -2667,6 +2716,8 @@ static bool RecoverActiveFullArchive() {
   if(lstat(BFPILOT_FULL_ACTIVE,&marker)!=0)return false;
   g_full_marker_pending=true;
   g_status.started_ms=NowMs();
+  g_status.timings = {};
+  g_status.timings.started = NowUsec();
   g_status.full_engine=true;g_status.helper_quiescent=false;
   g_status.archive_type="auto";g_status.state="recovering";
   ActiveFullArchive active;ArchiveConfig cfg;std::string error;

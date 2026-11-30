@@ -252,7 +252,9 @@ static int wait_result(connection_t *c,unsigned char *payload,
       continue;
     }
     if(frame.type==21 && frame.size==16) {
-      if(callbacks && callbacks->progress)callbacks->progress(callbacks->context,get64(payload),get64(payload+8));
+      /* The helper sends total first, like the retained-task snapshot. */
+      if(callbacks && callbacks->progress)
+        callbacks->progress(callbacks->context,get64(payload+8),get64(payload));
       continue;
     }
     if(frame.type==22 && frame.size>=4 && get32(payload)==frame.size-4 && !memchr(payload+4,0,frame.size-4)) {

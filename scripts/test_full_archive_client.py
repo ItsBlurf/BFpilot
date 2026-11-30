@@ -28,7 +28,7 @@ def error(code,message):
  return struct.pack('>II',len(code),len(message))+code+message
 def snapshot(source,destination):
  current=b'finished-file'
- return struct.pack('>IIIIQQIII',2,1,0,1,100,100,len(current),0,0)+current+struct.pack('>II',len(source),len(destination))+source+destination
+ return struct.pack('>IIIIQQIII',2,1,0,1,100,73,len(current),0,0)+current+struct.pack('>II',len(source),len(destination))+source+destination
 results=[]
 for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_magic']:
  if endpoint.exists():endpoint.unlink()
@@ -53,8 +53,9 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
      if case=='busy':fragmented(client,frame(25,identifier,error(b'busy',b'already running')));continue
      fragmented(client,frame(20,identifier))
      if case in ['reconnect','mismatch']:
-      client.sendall(frame(21,identifier,struct.pack('>QQ',2,100))[:7]);continue
-     fragmented(client,frame(21,identifier,struct.pack('>QQ',50,100)))
+      client.sendall(frame(21,identifier,struct.pack('>QQ',100,2))[:7]);continue
+     fragmented(client,frame(21,identifier,struct.pack('>QQ',100,0)))
+     fragmented(client,frame(21,identifier,struct.pack('>QQ',100,50)))
      current=b'file';fragmented(client,frame(22,identifier,struct.pack('>I',len(current))+current))
      if case=='cancel':
       kind,got_id,_=read_frame(client);assert kind==11 and got_id==identifier;counts['cancel']+=1
@@ -87,6 +88,8 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
  if case in ['reconnect','mismatch']:pass_=pass_ and counts['attach']==1
  if case=='busy':pass_=pass_ and counts['ack']==0
  if case in ['success','cancel','no_space','reconnect']:pass_=pass_ and counts['ack']==1
+ if case in ['success','cancel','no_space']:pass_=pass_ and 'decoder=50/100' in process.stdout
+ if case=='reconnect':pass_=pass_ and 'decoder=73/100' in process.stdout
  results.append({'case':case,'pass':pass_,'counts':counts,'stdout':process.stdout,'stderr':process.stderr,'serverErrors':errors})
  print(('PASS ' if pass_ else 'FAIL ')+case,flush=True)
  if not pass_:print(json.dumps(results[-1],indent=2),flush=True)
