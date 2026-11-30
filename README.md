@@ -68,13 +68,20 @@ On Linux or WSL, run `bash scripts/build_net_curl.sh ps5 curl-8.23.0.tar.xz <new
 with the PS5 SDK and LLVM configured. The script checks the archive SHA-256 and
 keeps the build outside the SDK. Pass the resulting `install` directory as
 `BFPILOT_NET_CURL_PREFIX` when running Make (or `build.cmd` with a Windows-readable
-prefix). The adapter currently supports plain FTP with MLSD and HTTP WebDAV.
+prefix). Enabled builds expose FTP and WebDAV in **Network Connections**.
+Plain FTP supports MLSD and compatible LIST listings. FTP and HTTP WebDAV
+use unencrypted connections.
+
+Use **Upload Files** or **Upload Folder** to keep your filenames on FTP.
+BFpilot uploads to a unique staging folder before publishing the requested
+name. The server decides whether it can replace an existing file. The same
+confirmation applies to **Rename**. When a reply is lost, open **Results**
+to see the destination and recorded staging path before retrying.
 
 Pass `--ftp-stou` as the fourth argument to `build_net_curl.sh` to enable
 **Upload with a server-generated name**. This action uploads one file into a
 fresh BFpilot upload folder. It requires an FTP server that supports STOU and
 allows creating files and directories. The upload result shows the path.
-Saved connections and file-manager routes for these backends are still pending.
 
 ## Documentation
 
