@@ -28,11 +28,11 @@ def check_upload(failures: list[str]) -> None:
     t = read("transfer.c")
     w = read("websrv_lite.c")
     # Upload path must not call posix_fallocate (large-file stall regression).
-    upload_fn = t.split("transfer_upload_request", 1)
-    must(len(upload_fn) == 2, "transfer_upload_request missing", failures)
-    body = upload_fn[1]
-    # Only the upload function region until next top-level int function-ish end:
-    body = body[: body.find("\nint\n")] if "\nint\n" in body else body[:8000]
+    upload_fn = re.search(r"^transfer_upload_request\([^\n]*\n.*?^}", t, re.M | re.S)
+    if upload_fn is None:
+        failures.append("transfer_upload_request missing")
+        return
+    body = upload_fn.group()
     # Strip C comments so documentation of the anti-pattern does not fail the gate.
     body_nc = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
     body_nc = re.sub(r"//.*?$", "", body_nc, flags=re.M)
