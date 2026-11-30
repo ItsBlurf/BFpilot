@@ -31,7 +31,7 @@ struct bfpilot_net {
   char *base;
   char *user;
   char *password;
-  int ftp_typed_walk;
+  int ftp_typed_walk, ftp_relay;
 };
 
 struct body {
@@ -149,6 +149,10 @@ int bfpilot_net_can_create_file(const bfpilot_net_t *net) {
 
 int bfpilot_net_is_ftp(const bfpilot_net_t *net) {
   return net && net->protocol == BFPILOT_NET_FTP;
+}
+
+void bfpilot_net_enable_ftp_relay(bfpilot_net_t *net) {
+  if (bfpilot_net_is_ftp(net)) net->ftp_relay = 1;
 }
 
 static int resource_path(const bfpilot_net_t *net, const char *path,
@@ -1478,6 +1482,10 @@ static int store_request(bfpilot_net_t *net, const char *path, off_t length,
   CURL *easy = net->session;
   SETOPT(CURLOPT_UPLOAD, 1L);
   SETOPT(CURLOPT_INFILESIZE_LARGE, (curl_off_t)length);
+  /* Each relay callback can require another FTP data connection for RETR. */
+  const long relay_buffer = 1024L * 1024L;
+  if (net->ftp_relay && length >= relay_buffer)
+    SETOPT(CURLOPT_UPLOAD_BUFFERSIZE, relay_buffer);
   SETOPT(CURLOPT_READFUNCTION, upload_read);
   SETOPT(CURLOPT_READDATA, source);
   SETOPT(CURLOPT_WRITEFUNCTION, discard_response);

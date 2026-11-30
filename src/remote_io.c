@@ -260,6 +260,11 @@ int bfpilot_io_is_ftp(const bfpilot_io_t *endpoint) {
   return endpoint && bfpilot_net_is_ftp(endpoint->network);
 }
 
+void bfpilot_io_enable_ftp_relay(bfpilot_io_t *destination, const bfpilot_io_t *source) {
+  if (destination && bfpilot_io_is_ftp(source))
+    bfpilot_net_enable_ftp_relay(destination->network);
+}
+
 int bfpilot_io_ftp_rename_approved(bfpilot_io_t *endpoint, const char *source,
                                  const char *destination, int overwrite, int (*cancelled)(void)) {
   if (!endpoint || !endpoint->network)

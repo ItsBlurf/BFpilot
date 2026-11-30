@@ -1025,6 +1025,7 @@ static int remote_copy_run(struct copy_arg *arg) {
   }
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && ftp_copy) {
+    bfpilot_io_enable_ftp_relay(copy.destination, copy.source);
     rc = copy.ftp_collection ? remote_ftp_copy_collection(&copy, arg->dst, stage, sizeof(stage))
                              : remote_copy_file(&copy, arg->src, final, &source);
     atomic_store(&g_job.total_known, 1);
