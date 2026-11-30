@@ -1049,6 +1049,8 @@ static int net_mutation_request(bfpilot_net_t *net, const char *path,
     return -ENOSPC;
   if (rc)
     return rc;
+  if (!strcmp(method, "MKCOL"))
+    return status == 201 ? 0 : -EIO;
   /* A WebDAV multi-status response can describe partial mutation. */
   return status == 200 || status == 201 || status == 204 ? 0 : -EIO;
 }
@@ -1101,6 +1103,27 @@ int bfpilot_net_unlink(bfpilot_net_t *net, const char *path) {
     rc = net_mutation_request(net, path, "DELETE", commands);
   curl_slist_free_all(commands);
   return rc == -EEXIST ? -ESTALE : rc;
+}
+
+int bfpilot_net_remove_staged_collection(bfpilot_net_t *net, const char *path) {
+  if (!bfpilot_net_can_create_file(net) || !child_path(path))
+    return -ENOTSUP;
+  const char *name = strrchr(path, '/');
+  if (!name)
+    return -EINVAL;
+  ++name;
+  size_t prefix_size = sizeof(BFPILOT_DAV_STAGE_PREFIX) - 1;
+  if (strncmp(name, BFPILOT_DAV_STAGE_PREFIX, prefix_size))
+    return -EPERM;
+  const char *nonce = name + prefix_size;
+  if (strlen(nonce) != 2 * BFPILOT_DAV_STAGE_NONCE_BYTES ||
+      strspn(nonce, "0123456789abcdef") != 2 * BFPILOT_DAV_STAGE_NONCE_BYTES)
+    return -EPERM;
+  struct stat st;
+  int rc = bfpilot_net_stat(net, path, &st);
+  if (rc || !S_ISDIR(st.st_mode))
+    return rc ? rc : -ENOTDIR;
+  return net_mutation_request(net, path, "DELETE", NULL);
 }
 
 int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,

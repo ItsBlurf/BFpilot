@@ -546,6 +546,16 @@ int bfpilot_io_mkdir(bfpilot_io_t *endpoint, const char *path, mode_t mode) {
   int rc = remote_path(endpoint, path, &relative);
   return rc ? rc : smb2_mkdir(endpoint->smb, relative);
 }
+
+#ifdef BFPILOT_ENABLE_NET_READ
+int bfpilot_io_remove_staged_collection(bfpilot_io_t *endpoint, const char *path) {
+  if (!network_endpoint(endpoint))
+    return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_remove_staged_collection(endpoint->network, relative) : -EXDEV;
+}
+#endif
+
 int bfpilot_io_remove(bfpilot_io_t *endpoint, const char *path, int directory) {
   if (!endpoint)
     return -EINVAL;

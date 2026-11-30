@@ -1845,7 +1845,8 @@ static int net_list_request(const http_request_t *req, const char *path) {
     rc = bfpilot_net_record_get(id, &record);
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
-               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canRename\":%s,\"canUpload\":%s,\"canCreateText\":%s",
+               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s",
+                 !strcmp(record.protocol, "webdav") ? "true" : "false",
                  !strcmp(record.protocol, "webdav") ? "true" : "false",
                  !strcmp(record.protocol, "webdav") ? "true" : "false",
                  !strcmp(record.protocol, "webdav") ? "true" : "false") != 0)) rc = -ENOMEM;

@@ -10,7 +10,7 @@ struct remote_copy {
   const char *source_path, *stage, *final;
   int moving, stage_owned;
   struct remote_record *records;
-  size_t count, capacity, names;
+  size_t count, capacity, names, verified_count;
   int space_checked, space_known;
   unsigned long long space_available;
 };
@@ -301,6 +301,7 @@ static int remote_verify_source(const char *path, const char *relative,
     job_set_error("source changed before move cleanup: %s", path);
     return -EAGAIN;
   }
+  ++copy->verified_count;
   return 0;
 }
 static int remote_merge_entry(const char *path, const char *relative,
@@ -364,6 +365,36 @@ static int remote_stage(struct remote_copy *copy, const char *parent,
            monotonic_ms(), atomic_fetch_add(&sequence, 1));
   return join_path_checked(path, capacity, base, name) == 0 ? 0 : -errno;
 }
+
+#ifdef BFPILOT_ENABLE_NET_READ
+static int remote_dav_stage(const char *parent, char *path, size_t capacity) {
+  unsigned char nonce[BFPILOT_DAV_STAGE_NONCE_BYTES];
+  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0)
+    return -errno;
+  size_t offset = 0;
+  int rc = 0;
+  while (offset < sizeof(nonce)) {
+    ssize_t got = read(fd, nonce + offset, sizeof(nonce) - offset);
+    if (got < 0 && errno == EINTR)
+      continue;
+    if (got <= 0) {
+      rc = got ? -errno : -EIO;
+      break;
+    }
+    offset += (size_t)got;
+  }
+  if (close(fd) && !rc)
+    rc = -errno;
+  if (rc)
+    return rc;
+  char name[sizeof(BFPILOT_DAV_STAGE_PREFIX) + 2 * sizeof(nonce)] = BFPILOT_DAV_STAGE_PREFIX;
+  for (size_t i = 0; i < sizeof(nonce); ++i)
+    snprintf(name + sizeof(BFPILOT_DAV_STAGE_PREFIX) - 1 + i * 2, 3, "%02x", nonce[i]);
+  return join_path_checked(path, capacity, parent, name) == 0 ? 0 : -errno;
+}
+#endif
+
 static int remote_copy_run(struct copy_arg *arg) {
   struct remote_copy copy = {0};
   copy.source_path = arg->src;
@@ -375,13 +406,14 @@ static int remote_copy_run(struct copy_arg *arg) {
     rc = bfpilot_io_endpoint(arg->dst, &copy.destination);
   if (!rc)
     rc = bfpilot_io_lstat(copy.source, arg->src, &source);
+  int dav_collection = 0;
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && bfpilot_io_network_path(arg->dst) &&
-      (!bfpilot_io_can_create_file(copy.destination) ||
-       !S_ISREG(source.st_mode) || arg->overwrite)) {
-    job_set_error("WebDAV transfers require a regular file and an unused destination");
+      (!bfpilot_io_can_create_file(copy.destination) || arg->overwrite)) {
+    job_set_error("This connection requires a WebDAV destination with an unused name");
     rc = -ENOTSUP;
   }
+  dav_collection = !rc && S_ISDIR(source.st_mode) && bfpilot_io_network_path(arg->dst);
 #endif
   if (!rc && arg->is_move && !strcmp(arg->src, bfpilot_io_root(copy.source)))
     rc = -EPERM;
@@ -471,12 +503,20 @@ static int remote_copy_run(struct copy_arg *arg) {
         rc = 0;
     }
   }
-  if (!rc && !renamed)
+  if (!rc && !renamed) {
+#ifdef BFPILOT_ENABLE_NET_READ
+    if (dav_collection)
+      rc = remote_dav_stage(arg->dst, stage, sizeof(stage));
+    else
+#endif
     rc = remote_stage(&copy, arg->dst, stage, sizeof(stage));
+  }
   if (!rc && !renamed && S_ISDIR(source.st_mode)) {
     rc = bfpilot_io_mkdir(copy.destination, stage, 0777);
     if (!rc)
       copy.stage_owned = 1;
+    else if (dav_collection && (rc == -ETIMEDOUT || rc == -EIO))
+      bfpilot_log("WebDAV stage creation unconfirmed stage=%s", stage);
   }
   if (!rc && !renamed)
     rc = bfpilot_io_walk(copy.source, arg->src, 0, remote_copy_entry,
@@ -502,12 +542,22 @@ static int remote_copy_run(struct copy_arg *arg) {
         rc = -EAGAIN;
       else
         rc = bfpilot_io_rename(copy.destination, stage, final, arg->overwrite);
+      if (dav_collection && (rc == -ETIMEDOUT || rc == -EIO))
+        job_set_error("WebDAV folder publication could not be confirmed: %s", final);
       if (!rc)
         copy.stage_owned = 0;
     }
   }
   if (copy.stage_owned) {
-    int cleaned = remote_remove_tree(copy.destination, stage, 0, NULL);
+    int cleaned;
+#ifdef BFPILOT_ENABLE_NET_READ
+    if (dav_collection)
+      cleaned = bfpilot_io_remove_staged_collection(copy.destination, stage);
+    else
+#endif
+      cleaned = remote_remove_tree(copy.destination, stage, 0, NULL);
+    if (cleaned == -ENOENT)
+      cleaned = 0;
     if (!rc && cleaned)
       rc = cleaned;
     if (cleaned)
@@ -520,6 +570,10 @@ static int remote_copy_run(struct copy_arg *arg) {
     job_set_current("Verifying moved source before cleanup");
     rc = bfpilot_io_walk(copy.source, arg->src, 0, remote_verify_source,
                          remote_cancelled, &copy);
+    if (!rc && copy.verified_count != copy.count) {
+      job_set_error("source entries disappeared before move cleanup: %s", arg->src);
+      rc = -EAGAIN;
+    }
     if (!rc)
       rc = remote_remove_tree(copy.source, arg->src, 0, &copy);
   }

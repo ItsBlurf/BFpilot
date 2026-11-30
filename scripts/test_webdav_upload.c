@@ -41,6 +41,20 @@ static int count_child(const char *name, const struct stat *st, void *value) {
   return 0;
 }
 
+static int count_collection_stage(const char *name, const struct stat *st, void *value) {
+  (void)st;
+  if (!strncmp(name, BFPILOT_DAV_STAGE_PREFIX, sizeof(BFPILOT_DAV_STAGE_PREFIX) - 1))
+    ++*(int *)value;
+  return 0;
+}
+
+static void write_fixture(const char *path, const char *filename, const void *data, size_t size) {
+  char output[256];
+  assert(!join_path_checked(output, sizeof(output), path, filename));
+  int fd = open(output, O_CREAT | O_EXCL | O_WRONLY, 0600);
+  assert(fd >= 0 && write(fd, data, size) == (ssize_t)size && !close(fd));
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && strlen(argv[1]) < sizeof(((bfpilot_net_record_t *)0)->server));
   bfpilot_net_record_t record = {.protocol = "webdav", .base = "/media", .label = "Owned fixture"};
@@ -131,9 +145,48 @@ int main(int argc, char **argv) {
   assert(!bfpilot_net_record_config(&record, &config) && !bfpilot_net_open(&config, &net));
   int stages = 0;
   assert(!bfpilot_net_list(net, "/.bfpilot-staging", count_child, &stages) && !stages);
+
+  char tree[] = "/tmp/bfpilot-webdav-tree-XXXXXX";
+  char nested[256], remote_file[320];
+  assert(mkdtemp(tree) == tree);
+  assert(!join_path_checked(nested, sizeof(nested), tree, "nested"));
+  assert(!mkdir(nested, 0700));
+  write_fixture(nested, "Résumé.bin", payload, length);
+  snprintf(copy.src, sizeof(copy.src), "%s", tree);
+  assert(job_begin("move") && !remote_copy_run(&copy));
+  job_end(0, NULL);
+  assert(access(tree, F_OK) && errno == ENOENT);
+  assert(atomic_load(&g_job.done_files) == 1);
+  snprintf(remote_file, sizeof(remote_file), "/%s/nested/Résumé.bin", path_basename(tree));
+  assert(!bfpilot_net_stat(net, remote_file, &st));
+  assert(bfpilot_net_read(net, remote_file, &st, 0, readback, length) == (ssize_t)length);
+  assert(!memcmp(payload, readback, length));
+  assert(bfpilot_net_remove_staged_collection(net, remote_file) == -EPERM);
+  assert(!bfpilot_net_list(net, "/", count_collection_stage, &stages) && !stages);
+  assert(!mkdir(tree, 0700));
+  assert(job_begin("move") && remote_copy_run(&copy) == -EEXIST);
+  job_end(-1, "destination already exists");
+  assert(!rmdir(tree));
+  assert(!bfpilot_net_stat(net, remote_file, &st));
+  assert(bfpilot_net_read(net, remote_file, &st, 0, readback, length) == (ssize_t)length);
+  assert(!memcmp(payload, readback, length));
+
+  char failed_tree[] = "/tmp/bfpilot-dav-failed-tree-XXXXXX";
+  char denied[256];
+  assert(mkdtemp(failed_tree) == failed_tree);
+  write_fixture(failed_tree, "fixture-denied.txt", payload, length);
+  assert(!join_path_checked(denied, sizeof(denied), failed_tree, "fixture-denied.txt"));
+  snprintf(copy.src, sizeof(copy.src), "%s", failed_tree);
+  assert(job_begin("move") && remote_copy_run(&copy) == -ENOSPC);
+  job_end(-1, "owned write denied");
+  assert(!stat(denied, &st) && st.st_size == (off_t)length);
+  snprintf(remote_file, sizeof(remote_file), "/%s", path_basename(failed_tree));
+  assert(bfpilot_net_stat(net, remote_file, &st) == -ENOENT);
+  assert(!bfpilot_net_list(net, "/", count_collection_stage, &stages) && !stages);
+  assert(!unlink(denied) && !rmdir(failed_tree));
   bfpilot_net_close(net);
   assert(!bfpilot_net_record_remove(record.id));
   assert(!atomic_load(&g_job.busy));
-  puts("PASS WebDAV lost-reply upload, no-clobber, disconnect, local copy/move, exact bytes and stage cleanup");
+  puts("PASS WebDAV upload controls and file/folder copy/move, exact bytes, source preservation and stage cleanup");
   return 0;
 }

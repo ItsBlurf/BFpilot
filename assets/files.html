@@ -2790,7 +2790,7 @@
         names + (count > 3 ? ' +' + (count - 3) + formatText(' more') : '')
       ));
       el('paste').disabled = state.readOnly &&
-        (!state.networkActions.upload || clipboard.entries.some(entry => entry.dir));
+        clipboard.entries.some(entry => entry.dir ? !state.networkActions.copyFolder : !state.networkActions.upload);
       el('clear-clipboard').disabled = false;
     }
 
@@ -3342,6 +3342,7 @@
           rename: data.canRename === true,
           deleteFile: data.canDeleteFile === true,
           upload: data.canUpload === true,
+          copyFolder: data.canCopyFolder === true,
           createText: data.canCreateText === true
         };
         savePath(state.path);
