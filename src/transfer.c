@@ -1534,15 +1534,29 @@ delete_worker(void *arg) {
     struct stat current;
     int rc = job_cancelled() ? -ECANCELED : bfpilot_io_lstat(a->network, a->path, &current);
     if(!rc && !remote_identity(&a->network_entry, &current, 1)) rc = -ESTALE;
-    if(!rc) {
+    int ftp_tree = !rc && S_ISDIR(current.st_mode) && !bfpilot_io_can_create_file(a->network);
+    if(ftp_tree) {
+      rc = remote_ftp_delete_tree(a->network, a->path);
+    } else if(!rc) {
       atomic_store(&g_job.total_files, 1);
+      job_set_current(a->path);
       rc = S_ISDIR(current.st_mode) ? remote_dav_delete_collection(a->network, a->path) :
                                     bfpilot_io_remove(a->network, a->path, 0);
+      if(!rc) atomic_store(&g_job.done_files, 1);
     }
     bfpilot_io_end(a->network);
-    if(!rc) atomic_store(&g_job.done_files, 1);
+    int removed = atomic_load(&g_job.done_files);
+    if (removed || rc == -EINPROGRESS) bfpilot_search_mark_stale("network delete");
     if(rc) errno = -rc;
-    job_end(rc, rc ? strerror(-rc) : NULL);
+    const char *message = rc == -EINPROGRESS ?
+        "FTP delete could not be confirmed. Inspect the remaining files before retrying." :
+        ftp_tree && rc == -ENOTSUP ?
+        "FTP folder deletion requires a Unix-style listing without links or special files." :
+        ftp_tree && rc == -ECANCELED ? "FTP folder delete cancelled. Already deleted items stay deleted." :
+        ftp_tree && rc == -ESTALE ? "FTP folder changed during deletion. Refresh before retrying." :
+        ftp_tree && rc == -ENOENT ? "FTP server declined removal or an item disappeared." :
+        rc ? strerror(-rc) : NULL;
+    job_end(rc, message);
     free(a);
     return NULL;
   }
@@ -1865,7 +1879,7 @@ static int net_list_request(const http_request_t *req, const char *path) {
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
                json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canDeleteFolder\":%s,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s,\"canUploadUnique\":%s",
-                 dav, ftp ? "true" : dav, ftp ? "true" : dav, dav, dav,
+                 ftp ? "true" : dav, ftp ? "true" : dav, ftp ? "true" : dav, dav, dav,
                  ftp && bfpilot_net_can_store_unique_ftp()
                      ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);
@@ -2721,10 +2735,9 @@ delete_handler_values(const http_request_t *req, const char *path,
     if(rc)return serve_error(req,rc==-EPERM?403:404,strerror(-rc));
   } else if(lstat(path, &st) != 0) return serve_error(req, 404, strerror(errno));
 #ifdef BFPILOT_ENABLE_NET_READ
-  if(network && !S_ISREG(st.st_mode) &&
-     !(S_ISDIR(st.st_mode) && bfpilot_io_can_create_file(network))) {
+  if(network && !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) {
     bfpilot_io_end(network);
-    return serve_error(req, 409, "This connection supports deleting regular files only");
+    return serve_error(req, 409, "Only regular files and folders can be deleted on this connection");
   }
 #endif
   if(S_ISDIR(st.st_mode) && !recursive) {

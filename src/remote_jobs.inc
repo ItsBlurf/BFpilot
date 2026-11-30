@@ -5,12 +5,16 @@ struct remote_record {
   char *relative;
   struct stat st;
 };
+struct remote_manifest {
+  struct remote_record *records;
+  size_t count, capacity, names;
+};
 struct remote_copy {
   bfpilot_io_t *source, *destination;
   const char *source_path, *stage, *final;
   int moving, stage_owned, move_dav_file;
-  struct remote_record *records;
-  size_t count, capacity, names, verified_count;
+  struct remote_manifest manifest;
+  size_t verified_count;
   int space_checked, space_known;
   unsigned long long space_available;
 #ifdef BFPILOT_ENABLE_NET_READ
@@ -29,50 +33,53 @@ static int remote_identity(const struct stat *a, const struct stat *b,
           (a->st_size == b->st_size && a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
            a->st_mtim.tv_nsec == b->st_mtim.tv_nsec));
 }
-static int remote_record_add(struct remote_copy *copy, const char *relative,
+static int remote_record_add(struct remote_manifest *manifest, const char *relative,
                              const struct stat *st) {
-  if (!copy->moving)
-    return 0;
-  size_t bytes = strlen(relative) + 1, capacity = copy->capacity;
-  if (copy->count == capacity)
+  size_t bytes = strlen(relative) + 1, capacity = manifest->capacity;
+  if (manifest->count == capacity)
     capacity = capacity ? capacity * 2 : 128;
-  if (capacity > REMOTE_MANIFEST_MAX / sizeof(*copy->records) ||
-      bytes > REMOTE_MANIFEST_MAX - copy->names ||
-      capacity * sizeof(*copy->records) >
-          REMOTE_MANIFEST_MAX - copy->names - bytes)
+  if (capacity > REMOTE_MANIFEST_MAX / sizeof(*manifest->records) ||
+      bytes > REMOTE_MANIFEST_MAX - manifest->names ||
+      capacity * sizeof(*manifest->records) >
+          REMOTE_MANIFEST_MAX - manifest->names - bytes)
     return -E2BIG;
-  if (capacity != copy->capacity) {
-    void *records = realloc(copy->records, capacity * sizeof(*copy->records));
+  if (capacity != manifest->capacity) {
+    void *records = realloc(manifest->records, capacity * sizeof(*manifest->records));
     if (!records)
       return -ENOMEM;
-    copy->records = records;
-    copy->capacity = capacity;
+    manifest->records = records;
+    manifest->capacity = capacity;
   }
   char *name = strdup(relative);
   if (!name)
     return -ENOMEM;
-  copy->records[copy->count++] = (struct remote_record){name, *st};
-  copy->names += bytes;
+  manifest->records[manifest->count++] = (struct remote_record){name, *st};
+  manifest->names += bytes;
   return 0;
 }
 static int remote_record_compare(const void *a, const void *b) {
   return strcmp(((const struct remote_record *)a)->relative,
                 ((const struct remote_record *)b)->relative);
 }
-static const struct stat *remote_record_find(struct remote_copy *copy,
+static const struct stat *remote_record_find(const struct remote_manifest *manifest,
                                              const char *relative) {
-  size_t lo = 0, hi = copy->count;
+  size_t lo = 0, hi = manifest->count;
   while (lo < hi) {
     size_t mid = lo + (hi - lo) / 2;
-    int order = strcmp(relative, copy->records[mid].relative);
+    int order = strcmp(relative, manifest->records[mid].relative);
     if (!order)
-      return &copy->records[mid].st;
+      return &manifest->records[mid].st;
     if (order < 0)
       hi = mid;
     else
       lo = mid + 1;
   }
   return NULL;
+}
+static void remote_manifest_free(struct remote_manifest *manifest) {
+  for (size_t i = 0; i < manifest->count; i++)
+    free(manifest->records[i].relative);
+  free(manifest->records);
 }
 #ifdef BFPILOT_ENABLE_NET_READ
 static ssize_t remote_copy_upload_read(void *buffer, size_t size, void *context) {
@@ -288,7 +295,7 @@ static int remote_copy_entry(const char *path, const char *relative,
       return -errno;
   } else
     snprintf(destination, sizeof(destination), "%s", copy->stage);
-  rc = remote_record_add(copy, relative, st);
+  rc = copy->moving ? remote_record_add(&copy->manifest, relative, st) : 0;
   if (rc)
     return rc;
   job_set_current(path);
@@ -314,7 +321,7 @@ static int remote_remove_entry(const char *path, const char *relative,
     return -EAGAIN;
   }
   if (remove->verify) {
-    const struct stat *old = remote_record_find(remove->copy, relative);
+    const struct stat *old = remote_record_find(&remove->copy->manifest, relative);
     if (!old || !remote_identity(old, &current, S_ISREG(old->st_mode))) {
       job_set_error("source changed before removal: %s", path);
       return -EAGAIN;
@@ -335,10 +342,63 @@ static int remote_remove_tree(bfpilot_io_t *endpoint, const char *path,
                       progress || verify ? remote_cancelled : NULL, &remove);
   return rc == -ENOENT && !progress && !verify ? 0 : rc;
 }
+#ifdef BFPILOT_ENABLE_NET_READ
+struct ftp_tree_delete {
+  bfpilot_io_t *endpoint;
+  struct remote_manifest manifest;
+};
+static int ftp_scan_delete_entry(const char *path, const char *relative,
+                                 const struct stat *st, void *context) {
+  struct ftp_tree_delete *job = context;
+  job_set_current(path);
+  return remote_record_add(&job->manifest, relative, st);
+}
+
+static int ftp_delete_entry(const char *path, const char *relative,
+                            const struct stat *st, void *context) {
+  struct ftp_tree_delete *job = context;
+  if (job_cancelled()) return -ECANCELED;
+  job_set_current(path);
+  const struct stat *recorded = remote_record_find(&job->manifest, relative);
+  if (!recorded || !remote_identity(recorded, st, S_ISREG(st->st_mode)))
+    return -ESTALE;
+  int rc = bfpilot_io_remove(job->endpoint, path, S_ISDIR(st->st_mode));
+  if (!rc) atomic_fetch_add(&g_job.done_files, 1);
+  return rc;
+}
+
+static int remote_ftp_delete_tree(bfpilot_io_t *endpoint, const char *path) {
+  atomic_store(&g_job.total_known, 0);
+  job_set_current(path);
+  int rc = bfpilot_io_ftp_begin_tree_delete(endpoint, path, job_cancelled);
+  if (rc) return rc;
+  struct ftp_tree_delete job = {.endpoint = endpoint};
+  rc = bfpilot_io_walk(endpoint, path, 0, ftp_scan_delete_entry, remote_cancelled, &job);
+  if (!rc) {
+    qsort(job.manifest.records, job.manifest.count, sizeof(*job.manifest.records), remote_record_compare);
+    for (size_t i = 1; i < job.manifest.count; ++i) {
+      if (!remote_record_compare(&job.manifest.records[i - 1], &job.manifest.records[i])) {
+        rc = -EPROTO;
+        break;
+      }
+    }
+  }
+  if (!rc) {
+    atomic_store(&g_job.total_files, (int)job.manifest.count);
+    atomic_store(&g_job.total_known, 1);
+    rc = bfpilot_io_ftp_begin_tree_delete(endpoint, path, job_cancelled);
+    if (!rc) rc = bfpilot_io_walk(endpoint, path, 1, ftp_delete_entry, remote_cancelled, &job);
+  }
+  remote_manifest_free(&job.manifest);
+  if (!rc) atomic_store(&g_job.total_files, atomic_load(&g_job.done_files));
+  return rc;
+}
+#endif
+
 static int remote_verify_source(const char *path, const char *relative,
                                 const struct stat *st, void *context) {
   struct remote_copy *copy = context;
-  const struct stat *old = remote_record_find(copy, relative);
+  const struct stat *old = remote_record_find(&copy->manifest, relative);
   if (!old || !remote_identity(old, st, 1)) {
     job_set_error("source changed before move cleanup: %s", path);
     return -EAGAIN;
@@ -863,21 +923,19 @@ static int remote_copy_run(struct copy_arg *arg) {
   }
 #endif
   if (!rc && !renamed && copy.moving) {
-    qsort(copy.records, copy.count, sizeof(*copy.records),
+    qsort(copy.manifest.records, copy.manifest.count, sizeof(*copy.manifest.records),
           remote_record_compare);
     job_set_current("Verifying moved source before cleanup");
     rc = bfpilot_io_walk(copy.source, arg->src, 0, remote_verify_source,
                          remote_cancelled, &copy);
-    if (!rc && copy.verified_count != copy.count) {
+    if (!rc && copy.verified_count != copy.manifest.count) {
       job_set_error("source entries disappeared before move cleanup: %s", arg->src);
       rc = -EAGAIN;
     }
     if (!rc)
       rc = remote_remove_tree(copy.source, arg->src, 0, &copy);
   }
-  for (size_t i = 0; i < copy.count; i++)
-    free(copy.records[i].relative);
-  free(copy.records);
+  remote_manifest_free(&copy.manifest);
   bfpilot_io_end(copy.source);
   bfpilot_io_end(copy.destination);
   return rc;

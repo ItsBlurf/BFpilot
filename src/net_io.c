@@ -31,6 +31,7 @@ struct bfpilot_net {
   char *base;
   char *user;
   char *password;
+  int ftp_tree_delete;
 };
 
 struct body {
@@ -319,6 +320,7 @@ struct listing {
   void *context;
   char *direct_etag;
   struct dav_quota *direct_quota;
+  int ftp_tree_entries;
 };
 
 static int emit_entry(const struct listing *list, const char *name,
@@ -461,7 +463,7 @@ static int ftp_unix_list_entry(const struct listing *list, char *line) {
   /* Ignore links and special entries. LIST does not identify their targets
    * well enough to use them as files or follow them during a tree walk. */
   if (mode[0] != 'd' && mode[0] != '-')
-    return 0;
+    return list->ftp_tree_entries ? -ENOTSUP : 0;
   const char *links = ftp_list_field(&cursor);
   const char *owner = ftp_list_field(&cursor);
   const char *group = ftp_list_field(&cursor);
@@ -515,6 +517,8 @@ static int ftp_legacy_listing(const struct listing *list, char *data) {
     int rc;
     if (strchr("-dlbcps", line[0]))
       rc = ftp_unix_list_entry(list, line);
+    else if (list->net->ftp_tree_delete)
+      return -ENOTSUP;
     else if (line[0] >= '0' && line[0] <= '9')
       rc = ftp_dos_list_entry(list, line);
     else
@@ -815,6 +819,11 @@ static int listing_request_with_command(const struct listing *list,
 }
 
 static int listing_request(const struct listing *list, struct stat *direct) {
+  if (list->net->ftp_tree_delete) {
+    /* MLSD may follow links. Walk only a complete typed Unix-style listing. */
+    int rc = listing_request_with_command(list, direct, "LIST -a");
+    return rc == -ENOSYS ? -ENOTSUP : rc;
+  }
   int rc = listing_request_with_command(list, direct, "MLSD");
   if (rc != -ENOSYS)
     return rc;
@@ -829,6 +838,7 @@ int bfpilot_net_list(bfpilot_net_t *net, const char *path,
     return -EINVAL;
   const struct listing list = {
     .net = net, .path = *path ? path : "/", .entry = entry, .context = context,
+    .ftp_tree_entries = net->ftp_tree_delete,
   };
   return listing_request(&list, NULL);
 }
@@ -870,7 +880,10 @@ int bfpilot_net_stat(bfpilot_net_t *net, const char *path, struct stat *st) {
   }
   *name++ = 0;
   struct stat_search lookup = {name, st, 0};
-  int rc = bfpilot_net_list(net, parent, stat_child, &lookup);
+  const struct listing list = {
+    .net = net, .path = *parent ? parent : "/", .entry = stat_child, .context = &lookup,
+  };
+  int rc = listing_request(&list, NULL);
   return rc ? rc : lookup.found ? 0 : -ENOENT;
 }
 
@@ -1182,12 +1195,47 @@ int bfpilot_net_unlink(bfpilot_net_t *net, const char *path) {
       return -ENOTSUP;
     return bfpilot_net_dav_unlink_version(net, path, etag);
   }
+  if (!net->ftp_tree_delete) {
+    struct stat st;
+    int rc = bfpilot_net_stat(net, path, &st);
+    if (rc) return rc;
+    if (!S_ISREG(st.st_mode)) return -EISDIR;
+  }
+  return bfpilot_net_ftp_delete_entry(net, path, 0);
+}
+
+int bfpilot_net_ftp_begin_tree_delete(bfpilot_net_t *net, const char *path,
+                                      int (*cancelled)(void)) {
+  if (!net || net->protocol != BFPILOT_NET_FTP) return -ENOTSUP;
+  if (!child_path(path) || path[strlen(path) - 1] == '/') return -EINVAL;
+  net->ftp_tree_delete = 1;
+  char parent[NET_PATH_MAX];
+  strcpy(parent, path);
+  for (char *end = parent + 1; ; ++end) {
+    if (*end && *end != '/') continue;
+    if (cancelled && cancelled()) return -ECANCELED;
+    char saved = *end;
+    *end = 0;
+    struct stat st;
+    int rc = bfpilot_net_stat(net, parent, &st);
+    if (rc) return rc;
+    if (!S_ISDIR(st.st_mode)) return -ENOTDIR;
+    if (!saved) return 0;
+    *end = saved;
+  }
+}
+
+int bfpilot_net_ftp_delete_entry(bfpilot_net_t *net, const char *path, int directory) {
+  if (!net || net->protocol != BFPILOT_NET_FTP || (directory && !net->ftp_tree_delete))
+    return -ENOTSUP;
+  if (!child_path(path) || path[strlen(path) - 1] == '/') return -EINVAL;
+  char resource[NET_PATH_MAX];
+  int rc = ftp_login_resource(net, path, resource);
   struct curl_slist *commands = NULL;
-  int rc = ftp_command(net, &commands, "DELE", path);
-  if (!rc)
-    rc = net_mutation_request(net, path, "DELETE", commands);
+  if (!rc) rc = ftp_path_command(&commands, directory ? "RMD" : "DELE", resource);
+  if (!rc) rc = net_mutation_request(net, path, "DELETE", commands);
   curl_slist_free_all(commands);
-  return rc == -EEXIST ? -ESTALE : rc;
+  return rc == -ETIMEDOUT || rc == -EIO ? -EINPROGRESS : rc;
 }
 
 int bfpilot_net_remove_staged_collection(bfpilot_net_t *net, const char *path) {

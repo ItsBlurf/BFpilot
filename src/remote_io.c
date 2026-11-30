@@ -650,6 +650,15 @@ int bfpilot_io_dav_move_version(bfpilot_io_t *endpoint, const char *source,
 }
 #endif
 
+#ifdef BFPILOT_ENABLE_NET_READ
+int bfpilot_io_ftp_begin_tree_delete(bfpilot_io_t *endpoint, const char *path,
+                                     int (*cancelled)(void)) {
+  if (!network_endpoint(endpoint)) return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_ftp_begin_tree_delete(endpoint->network, relative, cancelled) : -EXDEV;
+}
+#endif
+
 int bfpilot_io_remove(bfpilot_io_t *endpoint, const char *path, int directory) {
   if (!endpoint)
     return -EINVAL;
@@ -658,7 +667,8 @@ int bfpilot_io_remove(bfpilot_io_t *endpoint, const char *path, int directory) {
     const char *relative = network_relative(endpoint, path);
     if (!relative)
       return -EXDEV;
-    return directory ? -ENOTSUP : bfpilot_net_unlink(endpoint->network, relative);
+    return directory ? bfpilot_net_ftp_delete_entry(endpoint->network, relative, 1) :
+                       bfpilot_net_unlink(endpoint->network, relative);
   }
 #endif
   if (!endpoint->smb)
