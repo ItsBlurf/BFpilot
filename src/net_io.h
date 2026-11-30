@@ -46,6 +46,8 @@ int bfpilot_net_dav_unlink_version(bfpilot_net_t *, const char *, const char *et
 /* Internal cleanup for an exclusively created, job-owned collection. */
 int bfpilot_net_remove_staged_collection(bfpilot_net_t *, const char *);
 int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace);
+/* FTP RNTO may replace the target. Call only for an explicitly approved operation. */
+int bfpilot_net_ftp_rename_approved(bfpilot_net_t *, const char *, const char *);
 int bfpilot_net_dav_move_version(bfpilot_net_t *, const char *, const char *, const char *);
 int bfpilot_net_dav_copy_file(bfpilot_net_t *source, const char *from, const char *etag,
                                bfpilot_net_t *destination, const char *to);

@@ -1093,14 +1093,38 @@ static int net_mutation_request(bfpilot_net_t *net, const char *path,
   return status == 200 || status == 201 || status == 204 ? 0 : -EIO;
 }
 
+static int ftp_path_command(struct curl_slist **commands, const char *verb,
+                            const char *resource) {
+  char command[NET_PATH_MAX + 8];
+  int n = snprintf(command, sizeof(command), "%s %s", verb, resource);
+  if (n < 0 || (size_t)n >= sizeof(command))
+    return -ENAMETOOLONG;
+  return append_header(commands, command);
+}
+
 static int ftp_command(bfpilot_net_t *net, struct curl_slist **commands,
                        const char *verb, const char *path) {
-  char resource[NET_PATH_MAX], command[NET_PATH_MAX + 8];
+  char resource[NET_PATH_MAX];
+  int rc = resource_path(net, path, resource);
+  return rc ? rc : ftp_path_command(commands, verb, resource);
+}
+
+/* FTP URLs resolve relative to the login directory, while absolute commands
+ * must name the same location even if the control connection changed CWD. */
+static int ftp_login_resource(bfpilot_net_t *net, const char *path,
+                              char out[NET_PATH_MAX]) {
+  char resource[NET_PATH_MAX];
   int rc = resource_path(net, path, resource);
   if (rc)
     return rc;
-  snprintf(command, sizeof(command), "%s %s", verb, resource);
-  return append_header(commands, command);
+  char *login = NULL;
+  if (curl_easy_getinfo(net->session, CURLINFO_FTP_ENTRY_PATH, &login) != CURLE_OK ||
+      !login || login[0] != '/' || !valid_path(login))
+    return -ENOTSUP;
+  size_t prefix = strlen(login);
+  if (login[prefix - 1] == '/') prefix--;
+  int n = snprintf(out, NET_PATH_MAX, "%.*s%s", (int)prefix, login, resource);
+  return n >= 0 && n < NET_PATH_MAX ? 0 : -ENAMETOOLONG;
 }
 
 int bfpilot_net_mkdir(bfpilot_net_t *net, const char *path) {
@@ -1215,6 +1239,38 @@ static int net_rename(bfpilot_net_t *net, const char *from, const char *to,
 int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,
                        int replace) {
   return net_rename(net, from, to, replace, NULL);
+}
+
+int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const char *to) {
+  if (!net || net->protocol != BFPILOT_NET_FTP)
+    return -ENOTSUP;
+  if (!child_path(from) || !child_path(to) || !strcmp(from, to))
+    return -EINVAL;
+  struct stat source;
+  int rc = bfpilot_net_stat(net, from, &source);
+  if (rc)
+    return rc;
+  if (!S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode))
+    return -EPERM;
+  struct stat destination;
+  rc = bfpilot_net_stat(net, to, &destination);
+  if (rc && rc != -ENOENT)
+    return rc;
+  if (!rc && (!S_ISREG(source.st_mode) || !S_ISREG(destination.st_mode)))
+    return -EEXIST;
+
+  char old_path[NET_PATH_MAX], new_path[NET_PATH_MAX];
+  rc = ftp_login_resource(net, from, old_path);
+  if (!rc) rc = ftp_login_resource(net, to, new_path);
+  if (rc)
+    return rc;
+
+  struct curl_slist *commands = NULL;
+  rc = ftp_path_command(&commands, "RNFR", old_path);
+  if (!rc) rc = ftp_path_command(&commands, "RNTO", new_path);
+  if (!rc) rc = net_mutation_request(net, from, "MOVE", commands);
+  curl_slist_free_all(commands);
+  return rc == -EIO || rc == -ETIMEDOUT ? -EINPROGRESS : rc;
 }
 
 int bfpilot_net_dav_move_version(bfpilot_net_t *net, const char *from, const char *to,

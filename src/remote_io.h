@@ -28,6 +28,7 @@ int bfpilot_io_space(bfpilot_io_t *, const char *, bfpilot_io_space_t *);
 int bfpilot_io_mkdirs(bfpilot_io_t *, const char *, mode_t);
 #ifdef BFPILOT_ENABLE_NET_READ
 int bfpilot_io_can_create_file(const bfpilot_io_t *);
+int bfpilot_io_ftp_rename_approved(bfpilot_io_t *, const char *, const char *);
 int bfpilot_io_store_new(bfpilot_io_t *, const char *, off_t,
                         ssize_t (*read)(void *, size_t, void *),
                         int (*cancelled)(void *), void *);

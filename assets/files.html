@@ -3653,9 +3653,13 @@
       const srcPath = entryPath(entries[0]);
       const dstPath = joinPath(parentPath(srcPath), next);
       try {
-        await api('/api/fs/rename?src=' +
-          encodeURIComponent(srcPath) +
-          '&dst=' + encodeURIComponent(dstPath));
+        if (state.networkProtocol === 'ftp') {
+          if (!confirm(formatText('Rename to {name}? The FTP server may replace an existing destination.', { name: displayFsText(next) }))) return;
+          await postForm('/api/fs/ftp/rename', { src: srcPath, dst: dstPath, replace: '1' });
+        } else {
+          await api('/api/fs/rename?src=' + encodeURIComponent(srcPath) +
+            '&dst=' + encodeURIComponent(dstPath));
+        }
         await refreshCurrentView();
         toast(formatText('Renamed'), 'ok');
       } catch (err) {

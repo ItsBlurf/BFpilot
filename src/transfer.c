@@ -1861,11 +1861,12 @@ static int net_list_request(const http_request_t *req, const char *path) {
     bfpilot_net_record_t record;
     rc = bfpilot_net_record_get(id, &record);
     const char *dav = !rc && !strcmp(record.protocol, "webdav") ? "true" : "false";
+    const int ftp = !rc && !strcmp(record.protocol, "ftp");
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
                json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canDeleteFolder\":%s,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s,\"canUploadUnique\":%s",
-                 dav, dav, dav, dav, dav,
-                 !strcmp(record.protocol, "ftp") && bfpilot_net_can_store_unique_ftp()
+                 dav, ftp ? "true" : dav, dav, dav, dav,
+                 ftp && bfpilot_net_can_store_unique_ftp()
                      ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);
   }
@@ -4123,6 +4124,44 @@ done:
 }
 
 
+#ifdef BFPILOT_ENABLE_NET_READ
+static int ftp_rename_request(const http_request_t *req, const char *body) {
+  char src[1024], dst[1024], replace[8];
+  if(!form_get_arg(body, "src", src, sizeof(src)) ||
+     !form_get_arg(body, "dst", dst, sizeof(dst)) ||
+     !path_is_safe(src) || !path_is_safe(dst) ||
+     !bfpilot_io_network_path(src) || !bfpilot_io_network_path(dst))
+    return serve_error(req, 400, "invalid FTP rename paths");
+  const char *from_name = strrchr(src, '/');
+  const char *to_name = strrchr(dst, '/');
+  if(!from_name || !to_name || from_name - src != to_name - dst ||
+     strncmp(src, dst, (size_t)(from_name - src)) ||
+     !upload_segment_safe(from_name + 1) || !upload_segment_safe(to_name + 1) ||
+     !strcmp(from_name, to_name))
+    return serve_error(req, 400, "FTP rename requires a different name in the same folder");
+  if(!form_get_arg(body, "replace", replace, sizeof(replace)) || strcmp(replace, "1"))
+    return serve_error(req, 400, "FTP rename requires approval to replace the destination");
+  if(!job_begin("rename"))
+    return serve_error(req, 409, "another file-manager job is running");
+
+  bfpilot_io_t *endpoint = NULL;
+  int rc = bfpilot_io_endpoint(src, &endpoint);
+  if(!rc) rc = bfpilot_io_ftp_rename_approved(endpoint, src, dst);
+  bfpilot_io_end(endpoint);
+  if(rc) {
+    const char *message = rc == -EINPROGRESS ?
+        "FTP rename could not be confirmed. Refresh and check both names before trying again." :
+        rc == -ENOENT ? "FTP server declined the rename or the name no longer exists" :
+        rc == -ENOTSUP ? "FTP rename is unavailable on this connection" : strerror(-rc);
+    job_end(-1, message);
+    return serve_error(req, rc == -EINPROGRESS ? 502 : 409, message);
+  }
+  job_end(0, NULL);
+  bfpilot_search_mark_stale("FTP rename");
+  return websrv_send_text(req->fd, 200, "application/json", "{\"ok\":true}");
+}
+#endif
+
 int
 transfer_action_post_request(const http_request_t *req, const char *url,
                              const char *initial_data, size_t initial_size,
@@ -4138,6 +4177,11 @@ transfer_action_post_request(const http_request_t *req, const char *url,
 #ifdef BFPILOT_ENABLE_NET_READ
   if(!strcmp(url, "/api/fs/net/save") || !strcmp(url, "/api/fs/net/remove"))
     return net_action_request(req, url, body);
+  if(!strcmp(url, "/api/fs/ftp/rename")) {
+    int result = ftp_rename_request(req, body);
+    free(body);
+    return result;
+  }
 #endif
   int rc;
   if(!strcmp(url,"/api/fs/smb/save") || !strcmp(url,"/api/fs/smb/remove")) {

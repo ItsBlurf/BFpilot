@@ -256,6 +256,17 @@ int bfpilot_io_can_create_file(const bfpilot_io_t *endpoint) {
   return endpoint && bfpilot_net_can_create_file(endpoint->network);
 }
 
+int bfpilot_io_ftp_rename_approved(bfpilot_io_t *endpoint, const char *source,
+                                 const char *destination) {
+  if (!endpoint || !endpoint->network)
+    return -ENOTSUP;
+  const char *from = network_relative(endpoint, source);
+  const char *to = network_relative(endpoint, destination);
+  if (!from || !to)
+    return -EXDEV;
+  return bfpilot_net_ftp_rename_approved(endpoint->network, from, to);
+}
+
 int bfpilot_io_store_new(bfpilot_io_t *endpoint, const char *path, off_t length,
                         ssize_t (*source)(void *, size_t, void *),
                         int (*cancelled)(void *), void *context) {

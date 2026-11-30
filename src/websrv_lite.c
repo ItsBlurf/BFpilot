@@ -856,6 +856,7 @@ dispatch_request(const http_request_t *req, const char *initial_body,
        !strcmp(req->path, "/api/fs/net/remove") ||
 #endif
        !strcmp(req->path, "/api/fs/move") ||
+       !strcmp(req->path, "/api/fs/ftp/rename") ||
        !strcmp(req->path, "/api/fs/delete") ||
        !strcmp(req->path, "/api/fs/chmod") ||
        !strcmp(req->path, "/api/fs/launch") ||
