@@ -2797,6 +2797,7 @@
     }
 
     function stageClipboard(verb) {
+      if (state.networkProtocol === 'ntfs') return;
       const entries = selectedEntries();
       if (!entries.length) {
         toast(formatText('Select files or folders first'), 'err');
@@ -2835,6 +2836,8 @@
       const hasSelection = entries.length > 0;
       const operable = hasSelection && entries.every(entry => !entry.virtual);
       const writable = operable && !state.readOnly;
+      const ntfsImage = state.networkProtocol === 'ntfs';
+      const canDownload = operable && (!ntfsImage || Boolean(one && !one.dir && !one.link));
       el('new-folder').disabled = state.readOnly && !state.networkActions.mkdir;
       el('new-text').disabled = state.readOnly && !state.networkActions.createText;
       const uploadDisabled = state.readOnly && !state.networkActions.upload;
@@ -2846,25 +2849,25 @@
       setContextAction('open-folder', !!(one && one.dir));
       setContextAction('save-folder-shortcut', !!(one && one.dir && !one.virtual));
       setContextAction('rename', !!one && operable && (!state.readOnly || state.networkActions.rename));
-      setContextAction('download', operable);
-      el('download-options').hidden = !operable;
-      setContextAction('download-mode', entries.length > 1 && operable);
-      el('download').disabled = !operable || Boolean(state.downloadQueue);
+      setContextAction('download', canDownload);
+      el('download-options').hidden = !canDownload;
+      setContextAction('download-mode', entries.length > 1 && canDownload);
+      el('download').disabled = !canDownload || Boolean(state.downloadQueue);
       el('download-mode').disabled = Boolean(state.downloadQueue);
       setContextAction('load-payload', !!(one && canLaunchPayload(one)));
       const pkgCount = entries.filter((entry) => !entry.dir && isPkgName(entry.name)).length;
       const allPackages = hasSelection && pkgCount === entries.length;
-      setContextAction('install-pkg', allPackages && operable);
+      setContextAction('install-pkg', allPackages && operable && !ntfsImage);
       el('install-pkg').textContent = pkgCount > 1 ? formatText('Install ') + pkgCount + formatText(' PKGs') : formatText('Install PKG');
       const onePkg = one && !one.dir && isPkgName(one.name);
-      setContextAction('pkg-info', !!onePkg);
-      el('chmod').disabled = entries.length === 0 || entries.some(entry => entry.remote);
+      setContextAction('pkg-info', !!onePkg && !ntfsImage);
+      el('chmod').disabled = ntfsImage || entries.length === 0 || entries.some(entry => entry.remote);
       setContextAction('extract', writable && entries.every(entry => !entry.dir && isArchiveName(entry.name)));
       setContextAction('delete', writable || (operable && state.networkActions.deleteFile &&
         entries.every(entry => !entry.dir)));
-      el('copy').disabled = !operable;
+      el('copy').disabled = !operable || ntfsImage;
       el('move').disabled = !writable;
-      el('copy-target').disabled = !operable;
+      el('copy-target').disabled = !operable || ntfsImage;
       el('move-target').disabled = !writable;
       if (el('edit-file')) {
         const hasSelection = entries.length === 1;
@@ -2903,7 +2906,7 @@
         let note = '';
         if (entry.virtual) {
           note = formatText('Open this connection to browse its shared folders.');
-        } else if (entry.dir) {
+        } else if (entry.dir && !ntfsImage) {
           note = formatText('Calculating full folder size...');
           loadFolderSize(path, token, entry);
         }
@@ -2967,7 +2970,7 @@
       const path = parent ? parentPath(state.path) : entryPath(entry);
       const key = entryKey(entry);
       const isSelected = !parent && state.selected.has(key);
-      const chkHtml = parent ? '<span class="chk-col"></span>' : `<span class="chk-col select-hit"><input type="checkbox" class="row-checkbox" aria-label="${escHtml(formatText('Select'))} ${escHtml(displayFsText(entry.name || entry.path || 'item'))}" ${isSelected ? 'checked' : ''} style="cursor: pointer; pointer-events: auto;"></span>`;
+      const chkHtml = parent ? '<span class="chk-col"></span>' : `<span class="chk-col select-hit"><input type="checkbox" class="row-checkbox" aria-label="${escHtml(formatText('Select'))} ${escHtml(displayFsText(entry.displayName || entry.name || entry.path || 'item'))}" ${isSelected ? 'checked' : ''} style="cursor: pointer; pointer-events: auto;"></span>`;
 
       const row = document.createElement('div');
       row.className = 'file-row ' + (entry.dir ? 'dir ' : '') +
@@ -2995,7 +2998,7 @@
       row.querySelector('.mtime').textContent = entry.mtime ? new Date(entry.mtime * 1000).toLocaleDateString('en') : '';
       const modeCol = row.querySelector('.mode');
       modeCol.textContent = parent ? '' : entry.remote ? formatText('SMB ACL') : formatMode(entry.mode);
-      if (!parent && !entry.remote && entry.mode !== undefined) {
+      if (!parent && !entry.remote && entry.mode !== undefined && state.networkProtocol !== 'ntfs') {
         modeCol.classList.add('mode-clickable');
         modeCol.title = formatText('Click to edit permissions');
       }
@@ -3636,6 +3639,18 @@
       const entries = selectedEntries();
       if (!entries.length) {
         toast(formatText('Select files or folders'), 'err');
+        return;
+      }
+      if (state.networkProtocol === 'ntfs') {
+        const entry = entries[0];
+        if (entries.length !== 1 || entry.dir || entry.link) return;
+        const link = document.createElement('a');
+        link.href = fileUrl(entryPath(entry));
+        link.download = entry.name;
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
         return;
       }
       const individual = entries.length > 1 && el('download-mode').value === 'individual';
@@ -4481,7 +4496,8 @@
     }
 
     function canViewImage(entry) {
-      return entry && !entry.dir && isImageName(entry.name);
+      return entry && !entry.dir && (state.networkProtocol !== 'ntfs' || !entry.link) &&
+        isImageName(entry.name);
     }
 
     let imageScale = 1;
@@ -4513,11 +4529,12 @@
     }
 
     function canEdit(entry) {
-      return entry && !entry.dir && isTextName(entry.name) && entry.size < 5 * 1024 * 1024;
+      return state.networkProtocol !== 'ntfs' && entry && !entry.dir &&
+        isTextName(entry.name) && entry.size < 5 * 1024 * 1024;
     }
 
     function canLaunchPayload(entry) {
-      if (!entry || entry.dir || !entry.name) return false;
+      if (state.networkProtocol === 'ntfs' || !entry || entry.dir || !entry.name) return false;
       return /\.(elf|bin|js)$/i.test(entry.name);
     }
 
@@ -4913,11 +4930,15 @@
         return;
       }
       const next = entryPath(item);
+      if (state.networkProtocol === 'ntfs' && item.link) {
+        toast(formatText('This NTFS entry cannot be opened'), 'err');
+        return;
+      }
       if (item.dir) {
         openPath(next);
       } else if (canLaunchPayload(item)) {
         launchPayloadPath(next);
-      } else if (isPkgName(item.name)) {
+      } else if (state.networkProtocol !== 'ntfs' && isPkgName(item.name)) {
         openPkgModal(entryPath(item));
       } else if (canEdit(item)) {
         openEditor(next);

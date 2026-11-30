@@ -66,6 +66,7 @@ int main(int argc, char **argv) {
     }
     request("GET", root_query, NULL, 200);
     assert(strstr(body, "\"readOnly\":true") && strstr(body, "\"protocol\":\"ntfs\""));
+    assert(strstr(body, "\"displayName\":\"NTFS image\""));
     const char *name = strstr(body, "\"name\":\"");
     assert(name);
     name += strlen("\"name\":\"");

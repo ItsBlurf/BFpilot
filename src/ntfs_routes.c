@@ -124,6 +124,7 @@ struct listing {
     size_t capacity;
     unsigned entries;
     int error;
+    const char *display_name;
 };
 
 static void append(struct listing *list, const char *data, size_t length) {
@@ -174,6 +175,10 @@ static int add_entry(void *context, const char *name, size_t length,
         text(list, ",");
     text(list, "{\"name\":");
     quoted(list, name, length);
+    if (list->display_name) {
+        text(list, ",\"displayName\":");
+        quoted(list, list->display_name, strlen(list->display_name));
+    }
     char metadata[180];
     snprintf(metadata, sizeof(metadata),
              ",\"dir\":%s,\"link\":%s,\"mode\":%u,\"size\":%" PRIu64 ",\"mtime\":%" PRId64 "}",
@@ -200,8 +205,10 @@ static int listing_request(const http_request_t *req, const char *path, const ch
     int rc;
     if (!*suffix || !strcmp(suffix, "/")) {
         rc = bfpilot_ntfs_image_stat(image, BFNTFS_ROOT, &target);
-        if (!rc)
+        if (!rc) {
+            list.display_name = "NTFS image";
             (void)add_entry(&list, generation, GENERATION_BYTES, &target);
+        }
     } else {
         rc = resolve(suffix, &target);
         if (!rc)
