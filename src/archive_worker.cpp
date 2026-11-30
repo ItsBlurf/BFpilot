@@ -2561,7 +2561,6 @@ bfpilot_archive_run_prepared_job_impl(void) {
   g_last_progress = -1;
   g_stage_owned = false;
   ResetIoCounters();
-  WriteStatus(true);
   LogLine("archive job entry reached");
 
   ArchiveConfig cfg;
@@ -2584,21 +2583,29 @@ bfpilot_archive_run_prepared_job_impl(void) {
   WriteStatus(true);
 
   struct stat src_st;
-  if(stat(cfg.source.c_str(), &src_st) != 0 || !S_ISREG(src_st.st_mode)) {
+  int source_error = lstat(cfg.source.c_str(), &src_st) != 0 ? errno :
+                        !S_ISREG(src_st.st_mode) ? EINVAL : 0;
+  if(source_error) {
     g_status.state = "error";
     g_status.error = "source archive is not a regular file";
-    g_status.errno_code = errno;
+    g_status.errno_code = source_error;
     WriteStatus(true);
-    LogLine("source stat failed path=%s errno=%d", cfg.source.c_str(), errno);
+    LogLine("source stat failed path=%s errno=%d", cfg.source.c_str(), source_error);
     return 3;
   }
 
-  if(PathExists(cfg.destination) && !(cfg.merge && IsDirPath(cfg.destination))) {
+  struct stat destination_st;
+  bool destination_exists = lstat(cfg.destination.c_str(), &destination_st) == 0;
+  int destination_error = destination_exists ?
+      (!(cfg.merge && S_ISDIR(destination_st.st_mode)) ? EEXIST : 0) :
+      (errno == ENOENT ? 0 : errno);
+  if(destination_error) {
     g_status.state = "error";
-    g_status.error = "destination already exists";
-    g_status.errno_code = EEXIST;
+    g_status.error = destination_error == EEXIST ? "destination already exists" :
+                      std::string("destination lookup: ") + strerror(destination_error);
+    g_status.errno_code = destination_error;
     WriteStatus(true);
-    LogLine("destination exists path=%s", cfg.destination.c_str());
+    LogLine("destination lookup failed path=%s errno=%d", cfg.destination.c_str(), destination_error);
     return 4;
   }
 
@@ -2613,7 +2620,7 @@ bfpilot_archive_run_prepared_job_impl(void) {
   }
 
   char stage_path[1024];
-  const std::string stage_parent = cfg.merge && IsDirPath(cfg.destination) ? cfg.destination : parent;
+  const std::string &stage_parent = destination_exists ? cfg.destination : parent;
   if(bfpilot_stage_path(stage_parent.c_str(), "extract", stage_path, sizeof(stage_path)) != 0) {
     g_status.state = "error";
     g_status.error = "failed to select private staging on destination filesystem";
@@ -2621,21 +2628,15 @@ bfpilot_archive_run_prepared_job_impl(void) {
     WriteStatus(true); return 6;
   }
   g_status.stage = stage_path;
-  if(PathExists(g_status.stage)) {
-    g_status.state = "error";
-    g_status.error = "staging path already exists";
-    g_status.errno_code = EEXIST;
-    WriteStatus(true);
-    LogLine("stage exists path=%s", g_status.stage.c_str());
-    return 6;
-  }
   if(mkdir(g_status.stage.c_str(), 0700) != 0) {
+    int stage_error = errno;
     g_status.state = "error";
-    g_status.error = "failed to create staging directory";
-    g_status.errno_code = errno;
+    g_status.error = stage_error == EEXIST ? "staging path already exists" :
+                     "failed to create staging directory";
+    g_status.errno_code = stage_error;
     WriteStatus(true);
-    LogLine("stage mkdir failed path=%s errno=%d", g_status.stage.c_str(), errno);
-    return 7;
+    LogLine("stage mkdir failed path=%s errno=%d", g_status.stage.c_str(), stage_error);
+    return stage_error == EEXIST ? 6 : 7;
   }
 
   ArchiveType type = DetectArchiveType(cfg.source);
