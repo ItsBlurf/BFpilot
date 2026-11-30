@@ -190,7 +190,7 @@ GEN_SRCS := $(patsubst assets/%,gen/assets/%,$(ASSETS:=.c))
 APP_ASSETS := assets-app/param.json assets-app/icon0.png assets-app/pic1.png
 
 ifneq ($(NTFS_LIBRARY),)
-WEB_SRCS += src/ntfs_image.c src/ntfs_partitions.c
+WEB_SRCS += src/ntfs_image.c src/ntfs_partitions.c src/ntfs_routes.c
 endif
 BFPILOT_OBJS := $(patsubst %.c,build/bfpilot/%.o,$(WEB_SRCS) $(GEN_SRCS))
 BFPILOT_ARCHIVE_OBJS := $(patsubst %.cpp,build/bfpilot-archive/%.o,$(ARCHIVE_WORKER_SRCS) $(ARCHIVE_UNRAR_SRCS) $(ARCHIVE_SEVENZ_CPP_SRCS))

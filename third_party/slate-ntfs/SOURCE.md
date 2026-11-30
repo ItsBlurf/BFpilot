@@ -6,4 +6,6 @@ This copy takes the core `src/lib.rs`, `src/format.rs`, `src/crypto`, `src/engin
 
 BFpilot's adapter exposes read-only operations. There is no write callback in its source interface.
 
-To compile the experimental image backend with the BFpilot build, install the Rust `x86_64-unknown-freebsd` target and pass `BFPILOT_NTFS_IMAGE=1` to Make. Cargo runs offline with the vendored core and lockfile. This option currently builds the library and C adapter for integration testing. The image and USB routes are pending.
+To compile the experimental image backend with the BFpilot build, install the Rust `x86_64-unknown-freebsd` target and pass `BFPILOT_NTFS_IMAGE=1` to Make. Cargo runs offline with the vendored core and lockfile.
+
+Set `BFPILOT_NTFS_IMAGE_PATH` to the absolute path of a regular NTFS image in the BFpilot process environment. Use `BFPILOT_NTFS_IMAGE_SECTOR` to override the default 512-byte sector size and `BFPILOT_NTFS_IMAGE_PARTITION` to select a 1-based primary partition slot. Enter `/@ntfs-image` in the file manager path field to find the current image. Its generation directory supports listing, stat, and direct file reads including HTTP ranges. Restart BFpilot to attach a replaced image. This experimental build exposes the configured image to clients of the BFpilot file server.

@@ -33,6 +33,9 @@
 #include "transfer.h"
 #include "version.h"
 #include "websrv.h"
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+#include "ntfs_routes.h"
+#endif
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
 #include "web_gzip.h"
 #endif
@@ -793,6 +796,10 @@ shutdown_request(const http_request_t *req) {
 static int
 dispatch_request(const http_request_t *req, const char *initial_body,
                  size_t initial_size, size_t content_size) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  int ntfs_result;
+  if (bfpilot_ntfs_route(req, &ntfs_result)) return ntfs_result;
+#endif
   if(!strcmp(req->method, "GET") || !strcmp(req->method, "HEAD")) {
     if(!strcmp(req->path, "/") || !strcmp(req->path, "/files") ||
        !strcmp(req->path, "/index.html")) {
@@ -965,7 +972,10 @@ client_thread(void *arg) {
       websrv_send_error_json(fd, 400, "invalid or overlong URL path");
       goto done;
     }
-    (void)bfpilot_path_decode_byte_tokens(decoded_path);
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+    if (!bfpilot_ntfs_file_url(decoded_path))
+#endif
+      (void)bfpilot_path_decode_byte_tokens(decoded_path);
     if(strlen(decoded_path) >= sizeof(req.path)) {
       websrv_conn_set_keep_alive(0);
       websrv_send_error_json(fd, 400, "URL path too long");

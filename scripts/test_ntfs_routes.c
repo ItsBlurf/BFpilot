@@ -1,0 +1,122 @@
+#include <assert.h>
+#include "websrv_lite.c"
+
+/* Platform services outside the tested dispatcher fail if reached. */
+int unused_stub(void) { abort(); }
+
+void bfpilot_diag_mark_first_http(const char *method, const char *path) {
+    (void)method;
+    (void)path;
+}
+
+int fs_request(const http_request_t *req, const char *path) {
+    if (!bfpilot_path_is_safe(path + 3))
+        return websrv_send_error_json(req->fd, 400, "unsafe path");
+    abort();
+}
+
+static char response[2 * 1024 * 1024];
+static char *body;
+static size_t body_size;
+
+static void request(const char *method, const char *target, const char *extra, int expected) {
+    char wire[4096], status[32];
+    int fds[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+    struct timeval timeout = {.tv_sec = 5};
+    assert(!setsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)));
+    client_arg_t *arg = malloc(sizeof(*arg));
+    assert(arg);
+    arg->fd = fds[1];
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, client_thread, arg));
+    int size = snprintf(wire, sizeof(wire), "%s %s HTTP/1.1\r\nHost: localhost\r\n"
+                        "Connection: close\r\n%s\r\n", method, target, extra ? extra : "");
+    assert(size > 0 && size < (int)sizeof(wire));
+    assert(write(fds[0], wire, (size_t)size) == size);
+    size_t used = 0;
+    while (1) {
+        ssize_t got = read(fds[0], response + used, sizeof(response) - used - 1);
+        assert(got >= 0);
+        if (!got)
+            break;
+        used += (size_t)got;
+        assert(used < sizeof(response) - 1);
+    }
+    assert(!close(fds[0]) && !pthread_join(worker, NULL));
+    response[used] = '\0';
+    snprintf(status, sizeof(status), "HTTP/1.1 %d ", expected);
+    if (strncmp(response, status, strlen(status)))
+        fprintf(stderr, "%s %s returned %.300s, expected %s\n",
+                method, target, response, status);
+    assert(!strncmp(response, status, strlen(status)));
+    body = strstr(response, "\r\n\r\n");
+    assert(body);
+    body += 4;
+    body_size = used - (size_t)(body - response);
+}
+
+int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
+    assert(argc == 2 || argc == 3);
+    const char *root_query = "/api/fs/list?path=%2F%40ntfs-image";
+    if (argc == 2) {
+        request("GET", root_query, NULL, atoi(argv[1]));
+        return 0;
+    }
+    request("GET", root_query, NULL, 200);
+    assert(strstr(body, "\"readOnly\":true") && strstr(body, "\"protocol\":\"ntfs\""));
+    const char *name = strstr(body, "\"name\":\"");
+    assert(name);
+    name += strlen("\"name\":\"");
+    char generation[33];
+    memcpy(generation, name, 32);
+    generation[32] = '\0';
+    assert(strspn(generation, "0123456789abcdef") == 32 && name[32] == '"');
+    assert(!strstr(body, argv[1]));
+
+    char file[180], list[180], stat[180];
+    snprintf(list, sizeof(list), "%s%%2F%s", root_query, generation);
+    request("GET", list, NULL, 200);
+    assert(strstr(body, "Résumé.txt") && strstr(body, "Music-🎵.bin"));
+    snprintf(stat, sizeof(stat), "/api/fs/stat?path=%%2F%%40ntfs-image%%2F%s%%2FR%%C3%%A9sum%%C3%%A9.txt", generation);
+    request("GET", stat, NULL, 200);
+    assert(strstr(body, "\"size\":15") && strstr(body, "\"readOnly\":true"));
+    request("HEAD", stat, NULL, 200);
+    assert(!body_size);
+
+    snprintf(file, sizeof(file), "/fs/%%40ntfs-image/%s/R%%C3%%A9sum%%C3%%A9.txt", generation);
+    request("GET", file, NULL, 200);
+    assert(body_size == 15 && !memcmp(body, "abc fixture xyz", 15));
+    assert(strstr(response, "Content-Security-Policy: default-src 'none'; sandbox\r\n"));
+    request("HEAD", file, NULL, 200);
+    assert(!body_size && strstr(response, "Content-Length: 15\r\n"));
+    request("GET", file, "Range: bytes=4-10\r\n", 206);
+    assert(body_size == 7 && !memcmp(body, "fixture", 7) &&
+           strstr(response, "Content-Range: bytes 4-10/15\r\n"));
+    request("GET", file, "Range: bytes=99-\r\n", 416);
+    assert(!body_size && strstr(response, "Content-Range: bytes */15\r\n"));
+    request("POST", file, NULL, 405);
+
+    snprintf(file, sizeof(file), "/fs/@ntfs-image/%s/Music-%%F0%%9F%%8E%%B5.bin", generation);
+    request("GET", file, NULL, 200);
+    assert(body_size == 1048576);
+    for (size_t i = 0; i < body_size; ++i)
+        assert((unsigned char)body[i] == (unsigned char)i);
+
+    int index = snprintf(file, sizeof(file), "/fs/@ntfs-image/%s/../escaped", generation);
+    assert(index > 0 && (size_t)index < sizeof(file));
+    request("GET", file, NULL, 400);
+    request("GET", "/fs/@ntfs-image/00000000000000000000000000000000", NULL, 409);
+    request("GET", "/fs//./@NtFs-ImAgE", NULL, 400);
+    assert(!bfpilot_path_is_safe(BFPILOT_NTFS_IMAGE_ROOT));
+    assert(!bfpilot_path_is_safe("//./@NTFS-image/anything"));
+    assert(bfpilot_path_is_safe("/@ntfs-image-example/anything"));
+
+    /* Ensure the old generation never silently rebinds to a new regular image. */
+    assert(!rename(argv[2], argv[1]));
+    request("GET", list, NULL, 409);
+    request("GET", stat, NULL, 409);
+    request("GET", root_query, NULL, 409);
+    puts("PASS actual HTTP dispatch, read-only browsing and stat, HEAD, exact ranges and bytes, reserved path and stale generation");
+}

@@ -84,6 +84,21 @@ bfpilot_path_is_safe(const char *path) {
   const unsigned char *p;
 
   if(!path || path[0] != '/') return 0;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  /* Ignore redundant leading separators and dot segments when testing the
+   * reserved virtual root, so alternate spellings cannot reach local I/O. */
+  const char *root = path + 1;
+  do {
+    while (*root == '/') ++root;
+    if (root[0] != '.' || root[1] != '/') break;
+    root += 2;
+  } while (*root);
+  static const char image_root[] = BFPILOT_NTFS_IMAGE_ROOT;
+  const size_t reserved = sizeof(image_root) - 2;
+  if (!strncasecmp(root, image_root + 1, reserved) &&
+      (!root[reserved] || root[reserved] == '/'))
+    return 0;
+#endif
   p = (const unsigned char *)path;
   while(*p) {
     const unsigned char *start;

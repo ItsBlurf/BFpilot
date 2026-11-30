@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+#define BFPILOT_NTFS_IMAGE_ROOT "/@ntfs-image"
+
 /* Absolute path, no ".." segments. */
 int bfpilot_path_is_safe(const char *path);
 

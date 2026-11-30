@@ -30,7 +30,8 @@ int bfpilot_url_decode(char *out, size_t capacity, const char *input, size_t len
 invalid:
   out[0] = 0; errno = EINVAL; return -1;
 }
-int bfpilot_form_arg(const char *body, const char *name, char *out, size_t capacity) {
+static int form_arg(const char *body, const char *name, char *out, size_t capacity,
+                    int decode_byte_tokens) {
   if(!body || !name || !out || !capacity) { errno = EINVAL; return 0; }
   out[0] = 0;
   for(const char *p = body; *p;) {
@@ -44,8 +45,8 @@ int bfpilot_form_arg(const char *body, const char *name, char *out, size_t capac
       char decoded[4097];
       size_t value_size = equal ? length - key_size - 1 : 0;
       if(bfpilot_url_decode(decoded, sizeof(decoded), equal ? equal + 1 : "", value_size) != 0) return 0;
-      if(!strcmp(name, "path") || !strcmp(name, "src") ||
-         !strcmp(name, "dst") || !strcmp(name, "root")) {
+      if(decode_byte_tokens && (!strcmp(name, "path") || !strcmp(name, "src") ||
+         !strcmp(name, "dst") || !strcmp(name, "root"))) {
         (void)bfpilot_path_decode_byte_tokens(decoded);
       }
       length = strlen(decoded);
@@ -57,3 +58,13 @@ int bfpilot_form_arg(const char *body, const char *name, char *out, size_t capac
   }
   return 0;
 }
+
+int bfpilot_form_arg(const char *body, const char *name, char *out, size_t capacity) {
+  return form_arg(body, name, out, capacity, 1);
+}
+
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+int bfpilot_form_arg_raw(const char *body, const char *name, char *out, size_t capacity) {
+  return form_arg(body, name, out, capacity, 0);
+}
+#endif

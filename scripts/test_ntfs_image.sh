@@ -105,3 +105,26 @@ cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-poi
     cd -- "$fixture"
     sha256sum -c before.sha256
 )
+
+# Exercise the HTTP request parser and dispatcher over Unix socket pairs.
+# Non-NTFS platform services are linked to an aborting stub.
+flags=(-D_GNU_SOURCE '-Dsin_len=sin_zero[0]' -DBFPILOT_ENABLE_NTFS_IMAGE=1
+    -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
+    -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc)
+cc "${flags[@]}" -c scripts/test_ntfs_routes.c -o "$fixture/http.o"
+aliases=()
+while read -r symbol; do
+    case "$symbol" in
+        asset_request|bfpilot_appinst_firmware_major|bfpilot_diag_*|bfpilot_log|bfpilot_pkg_is_busy|bfpilot_tile_bootstrap_busy|transfer_*)
+            aliases+=("-Wl,--defsym=$symbol=unused_stub")
+            ;;
+    esac
+done < <(nm -u "$fixture/http.o" | awk '{print $2}')
+cc "${flags[@]}" -no-pie "$fixture/http.o" src/ntfs_routes.c src/ntfs_partitions.c src/ntfs_image.c \
+    src/url_codec.c src/path_ops.c src/mime.c "$archive" -Wl,--gc-sections "${aliases[@]}" \
+    -pthread -o "$fixture/http"
+cp --reflink=auto "$fixture/raw-512.img" "$fixture/http.img"
+cp --reflink=auto "$fixture/raw-512.img" "$fixture/http-replacement.img"
+env -u BFPILOT_NTFS_IMAGE_PATH "$fixture/http" 404
+BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" BFPILOT_NTFS_IMAGE_SECTOR=bad "$fixture/http" 503
+BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" "$fixture/http" "$fixture/http.img" "$fixture/http-replacement.img"
