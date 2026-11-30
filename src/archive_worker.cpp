@@ -96,7 +96,7 @@ struct ArchiveTimings {
   unsigned long long started = 0, run_started = 0;
   unsigned long long helper_started = 0, record_started = 0, request_ready = 0;
   unsigned long long accepted = 0, helper_finished = 0, first_progress = 0;
-  unsigned long long record_us = 0, output_sync_us = 0, publish_us = 0;
+  unsigned long long record_us = 0, output_sync_us = 0, merge_plan_us = 0, publish_us = 0;
   bool reattached = false;
 };
 
@@ -759,7 +759,7 @@ WriteStatus(bool force) {
       "\"conflictPath\":\"%s\",\"incompleteOutput\":%s,"
       "\"phaseUs\":{\"setup\":%llu,\"preflight\":%llu,"
       "\"helperSetup\":%llu,\"activeRecord\":%llu,\"helperAdmission\":%llu,\"helperTask\":%llu,"
-      "\"firstDecoderProgress\":%llu,\"outputSync\":%llu,\"publish\":%llu,"
+      "\"firstDecoderProgress\":%llu,\"outputSync\":%llu,\"mergePlan\":%llu,\"publish\":%llu,"
       "\"reattached\":%s}}",
       worker_name,
       escaped[0].c_str(),
@@ -797,7 +797,8 @@ WriteStatus(bool force) {
       ElapsedUsec(timing.request_ready, timing.accepted),
       ElapsedUsec(timing.accepted, timing.helper_finished),
       ElapsedUsec(timing.started, timing.first_progress),
-      timing.output_sync_us, timing.publish_us, timing.reattached ? "true" : "false");
+      timing.output_sync_us, timing.merge_plan_us, timing.publish_us,
+      timing.reattached ? "true" : "false");
   if(n < 0 || (size_t)n >= capacity) return;
   size_t len = (size_t)n;
 
@@ -2477,6 +2478,9 @@ static int FinalizeArchiveMerge(const ArchiveConfig &cfg) {
   }
   if(!rc) rc=bfpilot_archive_merge(stage.c_str(),cfg.destination.c_str(),cfg.request_id.c_str(),
                                   manifest.c_str(),&options,&result);
+  g_status.timings.output_sync_us = result.output_sync_us;
+  g_status.timings.merge_plan_us = result.plan_us;
+  g_status.timings.publish_us = result.publish_us;
   g_status.total_bytes=g_status.bytes_written=result.bytes;
   g_status.total_files=g_status.files_done=result.files;
   if(rc) {

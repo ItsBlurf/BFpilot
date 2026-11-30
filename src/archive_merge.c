@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MERGE_PATH 1024U
@@ -42,6 +43,18 @@ typedef struct {
   int resuming, forgetting;
   char stage_parent[MERGE_PATH], control_parent[MERGE_PATH];
 } merge_context_t;
+
+static uint64_t monotonic_us(void) {
+  struct timespec stamp;
+  if (clock_gettime(CLOCK_MONOTONIC, &stamp)) return 0;
+  return (uint64_t)stamp.tv_sec * 1000000 + (uint64_t)stamp.tv_nsec / 1000;
+}
+
+static uint64_t elapsed_us(uint64_t start) {
+  if (!start) return 0;
+  uint64_t end = monotonic_us();
+  return end >= start ? end - start : 0;
+}
 
 static uint32_t crc_update(uint32_t crc, const void *data, size_t n) {
   const unsigned char *p = data;
@@ -518,8 +531,10 @@ static int prepare_manifest(merge_context_t *c, const char *name) {
   if (c->source < 0)
     return -ENOENT;
   bfpilot_tree_totals_t totals = {0};
+  uint64_t sync_start = monotonic_us();
   int rc =
       bfpilot_tree_finalize_stats(c->header.stage, 0777, cancelled, c, &totals);
+  c->result->output_sync_us = elapsed_us(sync_start);
   if (rc)
     return rc;
   char temporary[MERGE_PATH];
@@ -865,6 +880,7 @@ int bfpilot_archive_merge(const char *stage, const char *destination,
   if (!result)
     return -EINVAL;
   memset(result, 0, sizeof(*result));
+  uint64_t plan_start = monotonic_us();
   merge_context_t c;
   int rc = context_open(&c, stage, destination, id, options, result, manifest);
   if (rc)
@@ -886,6 +902,12 @@ int bfpilot_archive_merge(const char *stage, const char *destination,
     result->entries = c.header.entries;
     result->files = c.header.files;
     result->bytes = c.header.bytes;
+  }
+  uint64_t plan_total = elapsed_us(plan_start);
+  if (plan_total >= result->output_sync_us)
+    result->plan_us = plan_total - result->output_sync_us;
+  uint64_t publish_start = f && !rc ? monotonic_us() : 0;
+  if (f) {
     for (uint32_t i = 0; !rc && i < c.header.entries; i++) {
       if (cancelled(&c)) {
         rc = -ECANCELED;
@@ -907,6 +929,7 @@ int bfpilot_archive_merge(const char *stage, const char *destination,
   if (!rc && c.source >= 0)
     rc = bfpilot_tree_walk_post(stage, (dev_t)c.header.source_dev,
                                 remove_empty_directory, NULL, NULL);
+  result->publish_us = elapsed_us(publish_start);
   if (!rc)
     result->error_path[0] = 0;
   return context_close(&c, rc);

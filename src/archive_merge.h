@@ -16,6 +16,8 @@ typedef struct bfpilot_merge_options {
 } bfpilot_merge_options_t;
 typedef struct bfpilot_merge_result {
   uint64_t files, bytes;
+  /* Staged tree sync, manifest preparation and validation, and entry publication. */
+  uint64_t output_sync_us, plan_us, publish_us;
   uint32_t entries, published;
   char error_path[1024];
   int incomplete_output;
