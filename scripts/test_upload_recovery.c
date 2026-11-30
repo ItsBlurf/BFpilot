@@ -3,6 +3,7 @@
  * -Wl,--gc-sections,--wrap=fsync,--wrap=recv -pthread.
  * SMB controls supply deterministic responses at the VFS boundary. */
 #include <assert.h>
+#include <signal.h>
 #include <sys/wait.h>
 static char test_receipt_directory[256];
 #define BFPILOT_UPLOAD_RECEIPT_DIR test_receipt_directory
@@ -214,8 +215,12 @@ int main(int argc, char **argv) {
   if(argc == 5) {
     assert(strlen(argv[1]) < sizeof(test_receipt_directory));
     strcpy(test_receipt_directory, argv[1]);
-    expect_receipt((unsigned)strtoul(argv[2], NULL, 10), argv[3]);
+    unsigned number = (unsigned)strtoul(argv[2], NULL, 10);
+    expect_receipt(number, argv[3]);
     assert(strstr(response, argv[4]));
+    char id[UPLOAD_ID_LENGTH + 1];
+    request_id(number, id, sizeof(id));
+    assert(upload_receipt_begin(id, 9, argv[4]) == -EEXIST);
     return 0;
   }
   assert(argc == 1);
@@ -317,6 +322,34 @@ int main(int argc, char **argv) {
   expect_receipt(1, "unknown");
   expect_receipt_after_restart(argv[0], 8, "unconfirmed", "owned-previous.bin");
   puts("PASS bounded receipt history never evicts a pending operation");
+
+  assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  pid_t interrupted = fork();
+  assert(interrupted >= 0);
+  if(!interrupted) {
+    close(pair[1]);
+    _exit(run_upload(400, 0, pair[0], data, 128, size) ? 1 : 0);
+  }
+  close(pair[0]);
+  struct stat partial;
+  int observed = 0;
+  for(unsigned attempt = 0; attempt < 300; ++attempt) {
+    if(!stat(staging_path, &partial) && partial.st_size == 128) {
+      observed = 1;
+      break;
+    }
+    const struct timespec delay = {0, 10 * 1000 * 1000};
+    nanosleep(&delay, NULL);
+  }
+  assert(!kill(interrupted, SIGKILL));
+  int status;
+  assert(waitpid(interrupted, &status, 0) == interrupted && WIFSIGNALED(status));
+  close(pair[1]);
+  assert(observed);
+  expect_receipt_after_restart(argv[0], 400, "unconfirmed", final_path);
+  assert(!unlink(staging_path));
+  verify_file(data, size);
+  puts("PASS a terminated upload process leaves its partial stage and a non-replayable unconfirmed receipt");
 
   free(data);
   char remote_stage_dir[256];
