@@ -31,6 +31,11 @@ int bfpilot_io_can_create_file(const bfpilot_io_t *);
 int bfpilot_io_store_new(bfpilot_io_t *, const char *, off_t,
                         ssize_t (*read)(void *, size_t, void *),
                         int (*cancelled)(void *), void *);
+int bfpilot_io_dav_text_get(bfpilot_io_t *, const char *, size_t,
+                            char **, size_t *, bfpilot_dav_text_version_t *);
+int bfpilot_io_dav_text_put(bfpilot_io_t *, const char *, const char *, size_t,
+                            const bfpilot_dav_text_version_t *,
+                            bfpilot_dav_text_version_t *);
 #endif
 int bfpilot_io_lstat(bfpilot_io_t *, const char *, struct stat *);
 int bfpilot_io_open(bfpilot_io_t *, const char *, int flags, mode_t,

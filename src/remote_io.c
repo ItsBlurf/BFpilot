@@ -264,6 +264,26 @@ int bfpilot_io_store_new(bfpilot_io_t *endpoint, const char *path, off_t length,
   return relative ? bfpilot_net_store(endpoint->network, relative, length, 1,
                                       source, cancelled, context) : -EXDEV;
 }
+
+int bfpilot_io_dav_text_get(bfpilot_io_t *endpoint, const char *path, size_t limit,
+                            char **data, size_t *size, bfpilot_dav_text_version_t *version) {
+  if (!bfpilot_io_can_create_file(endpoint))
+    return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_dav_text_get(endpoint->network, relative, limit,
+                                             data, size, version) : -EXDEV;
+}
+
+int bfpilot_io_dav_text_put(bfpilot_io_t *endpoint, const char *path,
+                            const char *data, size_t size,
+                            const bfpilot_dav_text_version_t *before,
+                            bfpilot_dav_text_version_t *after) {
+  if (!bfpilot_io_can_create_file(endpoint))
+    return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_dav_text_put(endpoint->network, relative,
+                                             data, size, before, after) : -EXDEV;
+}
 #endif
 
 int bfpilot_io_mkdirs(bfpilot_io_t *endpoint,const char *path,mode_t mode) {

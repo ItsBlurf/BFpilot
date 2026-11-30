@@ -2834,7 +2834,7 @@
       const operable = hasSelection && entries.every(entry => !entry.virtual);
       const writable = operable && !state.readOnly;
       el('new-folder').disabled = state.readOnly && !state.networkActions.mkdir;
-      el('new-text').disabled = state.readOnly;
+      el('new-text').disabled = state.readOnly && !state.networkActions.createText;
       const uploadDisabled = state.readOnly && !state.networkActions.upload;
       for (const id of ['upload-files', 'upload-folder']) el(id).disabled = uploadDisabled;
       el('selection').textContent = hasSelection
@@ -2867,7 +2867,8 @@
         const isEditable = hasSelection && canEdit(entries[0]);
         const isViewable = hasSelection && canViewImage(entries[0]);
         setContextAction('edit-file', isEditable || isViewable);
-        el('edit-file').textContent = isViewable || state.readOnly ? formatText('View') : formatText('Edit');
+        el('edit-file').textContent = isViewable || (state.readOnly && !state.networkActions.createText)
+          ? formatText('View') : formatText('Edit');
       }
       el('context-actions').hidden = !Array.from(
         el('context-actions').querySelectorAll('button')
@@ -3340,7 +3341,8 @@
           mkdir: data.canMkdir === true,
           rename: data.canRename === true,
           deleteFile: data.canDeleteFile === true,
-          upload: data.canUpload === true
+          upload: data.canUpload === true,
+          createText: data.canCreateText === true
         };
         savePath(state.path);
         if (state.path !== previousPath) {
@@ -4423,6 +4425,7 @@
     let editorOriginalContent = '';
     let editorCurrentPath = '';
     let editorVersion = '';
+    let editorRequest = 0;
 
     function isTextName(name) {
       const lower = String(name || '').toLowerCase();
@@ -4719,27 +4722,35 @@
 
     function openEditor(path) {
       const readOnly = state.readOnly;
+      const request = ++editorRequest;
       editorCurrentPath = path;
       editorVersion = '';
+      editorOriginalContent = formatText('Loading...');
       el('editor-textarea').value = formatText('Loading...');
       el('editor-textarea').disabled = true;
       el('editor-textarea').readOnly = readOnly;
       el('editor-save').disabled = true;
+      el('editor-save').title = '';
       el('editor-title').textContent = formatText('Loading: ') + baseName(path);
       el('editor-overlay').style.display = 'flex';
 
       api('/api/fs/text?path=' + encodeURIComponent(path))
         .then(data => {
+          if (request !== editorRequest) return;
           const text = data.text || '';
+          const writable = data.writable === undefined ? !readOnly : data.writable;
           editorVersion = data.version || '';
           editorOriginalContent = text;
           el('editor-textarea').value = text;
           el('editor-textarea').disabled = false;
-          el('editor-save').disabled = readOnly;
-          el('editor-title').textContent = (readOnly ? 'Viewing ' : 'Editing ') + displayFsText(path);
+          el('editor-textarea').readOnly = !writable;
+          el('editor-save').disabled = !writable;
+          el('editor-save').title = writable ? '' : formatText('This file is read-only');
+          el('editor-title').textContent = (writable ? 'Editing ' : 'Viewing ') + displayFsText(path);
           el('editor-textarea').focus();
         })
         .catch(err => {
+          if (request !== editorRequest) return;
           toast(formatText('Failed to load file: ') + err.message, 'err');
           el('editor-overlay').style.display = 'none';
         });
@@ -4759,15 +4770,20 @@
     }
 
     async function saveEditor() {
+      if (el('editor-save').disabled || !editorCurrentPath || !editorVersion) return;
       const content = el('editor-textarea').value;
       const path = editorCurrentPath;
+      const request = editorRequest;
+      const remote = path.startsWith('/net/');
       if (!confirmShadowMountWrite(parentPath(path), 'save')) return;
       const url = '/api/fs/text/save?path=' + encodeURIComponent(path) +
         '&version=' + encodeURIComponent(editorVersion);
 
       el('editor-save').disabled = true;
       el('editor-save').textContent = formatText('Saving...');
+      el('editor-close').disabled = true;
 
+      let received = false;
       try {
         const response = await fetch(url, {
           method: 'POST',
@@ -4776,7 +4792,14 @@
           body: content
         });
         const data = await response.json();
+        received = true;
+        if (request !== editorRequest) return;
         if (!response.ok || !data.ok) {
+          if (remote && (response.status === 502 ||
+              (response.status === 409 && /reload before saving|strong text version/.test(data.error || '')))) {
+            editorVersion = '';
+            el('editor-save').title = formatText('Reopen this file before saving again');
+          }
           throw new Error(data.error || ('HTTP ' + response.status));
         }
         editorVersion = data.version || editorVersion;
@@ -4785,14 +4808,25 @@
         el('editor-overlay').style.display = 'none';
         await refreshCurrentView();
       } catch (err) {
-        toast('save: ' + err.message, 'err');
+        if (request !== editorRequest) return;
+        if (remote && !received) {
+          editorVersion = '';
+          el('editor-save').title = formatText('Reopen this file before saving again');
+          toast(formatText('Save outcome unknown. Reopen the file before saving again.'), 'err');
+        } else {
+          toast('save: ' + err.message, 'err');
+        }
       } finally {
-        el('editor-save').disabled = false;
-        el('editor-save').textContent = formatText('Save');
+        if (request === editorRequest) {
+          el('editor-save').disabled = !editorVersion;
+          el('editor-save').textContent = formatText('Save');
+          el('editor-close').disabled = false;
+        }
       }
     }
 
     function closeEditor() {
+      if (el('editor-close').disabled) return;
       const content = el('editor-textarea').value;
       if (content !== editorOriginalContent) {
         if (!confirm(formatText('Discard unsaved changes?'))) {
@@ -4800,6 +4834,7 @@
         }
       }
       el('editor-overlay').style.display = 'none';
+      editorRequest++;
     }
 
 

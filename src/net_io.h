@@ -20,6 +20,7 @@ typedef struct {
 } bfpilot_net_config_t;
 
 typedef struct bfpilot_net bfpilot_net_t;
+#define BFPILOT_NET_ETAG_MAX 256
 typedef int (*bfpilot_net_entry_t)(const char *, const struct stat *, void *);
 typedef ssize_t (*bfpilot_net_source_t)(void *, size_t, void *);
 
@@ -39,5 +40,18 @@ int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace)
 /* The source returns bytes read or -errno. Create-only is available on WebDAV. */
 int bfpilot_net_store(bfpilot_net_t *, const char *, off_t, int create_only,
                       bfpilot_net_source_t, int (*cancelled)(void *), void *);
+
+typedef struct {
+  char etag[BFPILOT_NET_ETAG_MAX];
+  uint64_t scope;
+} bfpilot_dav_text_version_t;
+
+/* Return bytes and the strong validator of that GET representation, if present. */
+int bfpilot_net_dav_text_get(bfpilot_net_t *, const char *, size_t limit,
+                             char **, size_t *, bfpilot_dav_text_version_t *);
+/* A missing prior version is create-only. A missing new tag means reload. */
+int bfpilot_net_dav_text_put(bfpilot_net_t *, const char *, const char *, size_t,
+                             const bfpilot_dav_text_version_t *,
+                             bfpilot_dav_text_version_t *);
 
 #endif

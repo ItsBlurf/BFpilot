@@ -19,7 +19,7 @@
 #define NET_LIST_MAX (8u * 1024u * 1024u)
 #define NET_READ_MAX (2u * 1024u * 1024u)
 #define NET_URL_MAX (288 + NET_PATH_MAX * 3 + 2)
-#define NET_ETAG_MAX 256
+#define NET_ETAG_MAX BFPILOT_NET_ETAG_MAX
 
 struct bfpilot_net {
   bfpilot_net_protocol_t protocol;
@@ -270,6 +270,16 @@ static uint64_t identity_hash(const char *text, uint64_t value) {
   for (const unsigned char *p = (const unsigned char *)text; *p; ++p)
     value = (value ^ *p) * UINT64_C(1099511628211);
   return value;
+}
+
+static uint64_t network_scope(const bfpilot_net_t *net, const char *path) {
+  uint64_t hash = identity_hash(net->origin, UINT64_C(14695981039346656037));
+  hash = identity_hash("\n", hash);
+  hash = identity_hash(net->base, hash);
+  hash = identity_hash("\n", hash);
+  hash = identity_hash(net->user, hash);
+  hash = identity_hash("\n", hash);
+  return identity_hash(path, hash);
 }
 
 static void stat_entry(const bfpilot_net_t *net, const char *path, int dir,
@@ -1165,5 +1175,134 @@ int bfpilot_net_store(bfpilot_net_t *net, const char *path, off_t length,
   }
   curl_slist_free_all(headers);
   return rc;
+}
+static void dav_text_version(bfpilot_net_t *net, const char *path,
+                             bfpilot_dav_text_version_t *version) {
+  memset(version, 0, sizeof(*version));
+  struct curl_header *header = NULL;
+  if (curl_easy_header(net->session, "ETag", 0, CURLH_HEADER, -1, &header) == CURLHE_OK &&
+      header->amount == 1 && strong_etag(header->value)) {
+    strcpy(version->etag, header->value);
+    version->scope = network_scope(net, path);
+  }
+}
+
+static int dav_text_get_body(bfpilot_net_t *net, const char *path, struct body *body) {
+  int rc = prepare(net, path, 0);
+  if (rc)
+    return rc;
+  CURL *easy = net->session;
+  SETOPT(CURLOPT_WRITEFUNCTION, collect);
+  SETOPT(CURLOPT_WRITEDATA, body);
+  long status;
+  rc = perform(net, &status);
+  if (rc)
+    return body->error && status == 200 ? body->error : rc;
+  return status == 200 ? 0 : -EPROTO;
+}
+
+int bfpilot_net_dav_text_get(bfpilot_net_t *net, const char *path, size_t limit,
+                             char **out, size_t *size, bfpilot_dav_text_version_t *version) {
+  if (!net || !out || !size || !version || !child_path(path) || limit == SIZE_MAX)
+    return -EINVAL;
+  if (net->protocol != BFPILOT_NET_WEBDAV)
+    return -ENOTSUP;
+  *out = NULL;
+  *size = 0;
+  memset(version, 0, sizeof(*version));
+  struct stat st;
+  int rc = bfpilot_net_stat(net, path, &st);
+  if (rc)
+    return rc;
+  if (!S_ISREG(st.st_mode))
+    return -EINVAL;
+  if (st.st_size < 0 || (uintmax_t)st.st_size > limit)
+    return -EFBIG;
+  size_t capacity = (size_t)st.st_size;
+  struct body body = {.bytes = malloc(capacity + 1), .limit = capacity};
+  if (!body.bytes)
+    return -ENOMEM;
+  rc = dav_text_get_body(net, path, &body);
+  if (rc) {
+    free(body.bytes);
+    return rc == -EFBIG && capacity < limit ? -EAGAIN : rc;
+  }
+  body.bytes[body.size] = 0;
+  *out = body.bytes;
+  *size = body.size;
+  dav_text_version(net, path, version);
+  return 0;
+}
+
+static int dav_text_put_body(bfpilot_net_t *net, const char *path, const char *bytes,
+                             size_t size, struct curl_slist *headers) {
+  int rc = prepare(net, path, 0);
+  if (rc)
+    return rc;
+  CURL *easy = net->session;
+  SETOPT(CURLOPT_CUSTOMREQUEST, "PUT");
+  SETOPT(CURLOPT_FRESH_CONNECT, 1L);
+  SETOPT(CURLOPT_HTTPHEADER, headers);
+  SETOPT(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)size);
+  SETOPT(CURLOPT_POSTFIELDS, bytes);
+  SETOPT(CURLOPT_WRITEFUNCTION, discard_response);
+  long status;
+  rc = perform(net, &status);
+  if (status == 412)
+    return -EEXIST;
+  if (status == 423)
+    return -EBUSY;
+  if (status == 507)
+    return -ENOSPC;
+  if (rc)
+    return rc == -ETIMEDOUT || rc == -EIO ? -EINPROGRESS : rc;
+  if (status >= 500)
+    return -EINPROGRESS;
+  if (status == 409)
+    return -ENOENT;
+  return status == 200 || status == 201 || status == 204 ? 0 : -EIO;
+}
+
+int bfpilot_net_dav_text_put(bfpilot_net_t *net, const char *path, const char *bytes,
+                             size_t size, const bfpilot_dav_text_version_t *before,
+                             bfpilot_dav_text_version_t *after) {
+  if (!net || !bytes || !child_path(path) || size > INT64_MAX)
+    return -EINVAL;
+  if (net->protocol != BFPILOT_NET_WEBDAV)
+    return -ENOTSUP;
+  if (before && (!before->etag[0] || !strong_etag(before->etag)))
+    return -ENOTSUP;
+  if (before && before->scope != network_scope(net, path))
+    return -EAGAIN;
+  if (after)
+    memset(after, 0, sizeof(*after));
+
+  char match[sizeof("If-Match: ") + NET_ETAG_MAX];
+  if (before)
+    snprintf(match, sizeof(match), "If-Match: %s", before->etag);
+  struct curl_slist *headers = NULL;
+  int rc = append_header(&headers, before ? match : "If-None-Match: *");
+  if (!rc)
+    rc = append_header(&headers, "Content-Type: text/plain; charset=utf-8");
+  if (!rc)
+    rc = dav_text_put_body(net, path, bytes, size, headers);
+  curl_slist_free_all(headers);
+  if (rc)
+    return rc == -EEXIST && before ? -EAGAIN : rc;
+  if (after) {
+    dav_text_version(net, path, after);
+    if (!after->etag[0]) {
+      /* Servers can omit the validator from PUT. Check the saved bytes before
+       * issuing a new version, since another client could have edited them. */
+      bfpilot_dav_text_version_t readback;
+      char *observed = NULL;
+      size_t length = 0;
+      if (bfpilot_net_dav_text_get(net, path, size, &observed, &length, &readback) == 0 &&
+          length == size && !memcmp(observed, bytes, size))
+        *after = readback;
+      free(observed);
+    }
+  }
+  return 0;
 }
 #undef SETOPT

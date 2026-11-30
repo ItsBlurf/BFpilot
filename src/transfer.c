@@ -1843,7 +1843,8 @@ static int net_list_request(const http_request_t *req, const char *path) {
     rc = bfpilot_net_record_get(id, &record);
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
-               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canRename\":%s,\"canUpload\":%s",
+               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canRename\":%s,\"canUpload\":%s,\"canCreateText\":%s",
+                 !strcmp(record.protocol, "webdav") ? "true" : "false",
                  !strcmp(record.protocol, "webdav") ? "true" : "false",
                  !strcmp(record.protocol, "webdav") ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);
@@ -4412,6 +4413,72 @@ write_edit_text_atomic(const char *path, const char *data, size_t size,
   return rc;
 }
 
+typedef struct {
+  char *data;
+  size_t size;
+  mode_t mode;
+  struct stat identity;
+  int writable;
+  char version[24];
+#ifdef BFPILOT_ENABLE_NET_READ
+  bfpilot_io_t *dav;
+  bfpilot_dav_text_version_t dav_version;
+#endif
+} text_snapshot_t;
+
+static void format_text_version(char version[24], const char *data, size_t size) {
+  snprintf(version, 24, "%016llx",
+           (unsigned long long)text_version_hash((const unsigned char *)data, size));
+}
+
+#ifdef BFPILOT_ENABLE_NET_READ
+static void format_dav_text_version(char version[24], const char *data, size_t size,
+                                    const bfpilot_dav_text_version_t *tag) {
+  version[0] = 0;
+  if (!tag->etag[0]) return;
+  uint64_t hash = text_version_hash((const unsigned char *)data, size) ^ tag->scope;
+  for (const unsigned char *p = (const unsigned char *)tag->etag; *p; ++p)
+    hash = (hash ^ *p) * UINT64_C(1099511628211);
+  snprintf(version, 24, "%016llx", (unsigned long long)hash);
+}
+#endif
+
+static int open_text_snapshot(const char *path, text_snapshot_t *snapshot) {
+  snapshot->writable = 1;
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (bfpilot_io_network_path(path)) {
+    bfpilot_io_t *endpoint = NULL;
+    int rc = bfpilot_io_endpoint(path, &endpoint);
+    if (!rc && bfpilot_io_can_create_file(endpoint)) {
+      rc = bfpilot_io_dav_text_get(endpoint, path, BFPILOT_TEXT_MAX_SIZE,
+                                   &snapshot->data, &snapshot->size, &snapshot->dav_version);
+      if (!rc) {
+        snapshot->dav = endpoint;
+        snapshot->writable = snapshot->dav_version.etag[0] != 0;
+        format_dav_text_version(snapshot->version, snapshot->data, snapshot->size,
+                                &snapshot->dav_version);
+        return 0;
+      }
+    }
+    bfpilot_io_end(endpoint);
+    if (rc) { errno = -rc; return -1; }
+    snapshot->writable = 0;
+  }
+#endif
+  if (read_edit_text(path, &snapshot->data, &snapshot->size,
+                     &snapshot->mode, &snapshot->identity) != 0)
+    return -1;
+  if (snapshot->writable)
+    format_text_version(snapshot->version, snapshot->data, snapshot->size);
+  return 0;
+}
+
+static void close_text_snapshot(text_snapshot_t *snapshot) {
+#ifdef BFPILOT_ENABLE_NET_READ
+  bfpilot_io_end(snapshot->dav);
+#endif
+  free(snapshot->data);
+}
 
 static int
 text_read_request(const http_request_t *req) {
@@ -4424,9 +4491,8 @@ text_read_request(const http_request_t *req) {
     return serve_error(req, 409, "another file-manager job is running");
   }
 
-  char *data = NULL;
-  size_t size = 0;
-  if(read_edit_text(path, &data, &size, NULL, NULL) != 0) {
+  text_snapshot_t snapshot = {0};
+  if(open_text_snapshot(path, &snapshot) != 0) {
     int saved_errno = errno;
     if(saved_errno == EFBIG) return serve_error(req, 413, "text file is too large");
     if(saved_errno == ENOENT) return serve_error(req, 404, "file not found");
@@ -4434,26 +4500,23 @@ text_read_request(const http_request_t *req) {
     if(saved_errno == EINVAL) return serve_error(req, 400, "file type is not editable");
     return serve_error(req, 500, strerror(saved_errno));
   }
-  if(!valid_utf8_text((const unsigned char *)data, size)) {
-    free(data);
+  if(!valid_utf8_text((const unsigned char *)snapshot.data, snapshot.size)) {
+    close_text_snapshot(&snapshot);
     return serve_error(req, 415, "file is not valid UTF-8");
   }
 
-  char version[24];
-  snprintf(version, sizeof(version), "%016llx",
-           (unsigned long long)text_version_hash((const unsigned char *)data,
-                                                 size));
   json_buf_t b = {0};
   if(json_append(&b, "{\"ok\":true,\"version\":") != 0 ||
-     json_string(&b, version) != 0 ||
-     json_appendf(&b, ",\"size\":%llu,\"text\":",
-                  (unsigned long long)size) != 0 ||
-     json_string(&b, data) != 0 || json_append(&b, "}") != 0) {
-    free(data);
+     json_string(&b, snapshot.version) != 0 ||
+     json_appendf(&b, ",\"writable\":%s,\"size\":%llu,\"text\":",
+                  snapshot.writable ? "true" : "false",
+                  (unsigned long long)snapshot.size) != 0 ||
+     json_string(&b, snapshot.data) != 0 || json_append(&b, "}") != 0) {
+    close_text_snapshot(&snapshot);
     free(b.data);
     return -1;
   }
-  free(data);
+  close_text_snapshot(&snapshot);
   return serve_owned(req, 200, b.data, b.len);
 }
 
@@ -4490,6 +4553,26 @@ transfer_text_create_request(const http_request_t *req,
   snprintf(g_job.destination, sizeof(g_job.destination), "%s", path);
   pthread_mutex_unlock(&g_job.lock);
 
+  char version[24];
+  format_text_version(version, NULL, 0);
+#ifdef BFPILOT_ENABLE_NET_READ
+  if(bfpilot_io_network_path(path)) {
+    bfpilot_dav_text_version_t tag;
+    int rc = dav_text_create(path, &tag);
+    if(rc) {
+      errno = -rc;
+      const char *message = rc == -EEXIST ? "file already exists" :
+        rc == -EINPROGRESS ? "creation outcome unknown; reload the folder before retrying" :
+        rc == -ENOTSUP ? "this connection does not support text creation" : strerror(-rc);
+      job_end(-1, message);
+      return serve_error(req, rc == -EEXIST || rc == -EBUSY || rc == -ENOTSUP ? 409 :
+                         rc == -ENOENT ? 404 : rc == -EACCES ? 403 :
+                         rc == -ENOSPC ? 507 : rc == -EINPROGRESS ? 502 : 500, message);
+    }
+    format_dav_text_version(version, "", 0, &tag);
+    goto text_created;
+  }
+#endif
   if(bfpilot_smb_path(path)) {
     int remote_rc = remote_text_write(path, "", 0, NULL);
     if(remote_rc) {
@@ -4555,9 +4638,6 @@ transfer_text_create_request(const http_request_t *req,
   }
 
 text_created:;
-  char version[24];
-  snprintf(version, sizeof(version), "%016llx",
-           (unsigned long long)text_version_hash(NULL, 0));
   bfpilot_search_mark_stale("text create");
   job_end(0, NULL);
   json_buf_t b = {0};
@@ -4624,35 +4704,51 @@ transfer_text_save_request(const http_request_t *req,
   }
 
   pthread_mutex_lock(&g_text_lock);
-  char *current = NULL;
+  text_snapshot_t snapshot = {0};
   char *formatted = NULL;
-  size_t current_size = 0;
   size_t formatted_size = 0;
-  mode_t current_mode = 0;
-  struct stat current_identity;
-  int rc = read_edit_text(path, &current, &current_size, &current_mode, &current_identity);
+  char version[24] = "";
+  int rc = open_text_snapshot(path, &snapshot);
   int saved_errno = errno;
   if(rc == 0) {
-    char actual[24];
-    snprintf(actual, sizeof(actual), "%016llx",
-             (unsigned long long)text_version_hash(
-                 (const unsigned char *)current, current_size));
-    if(strcmp(expected, actual)) {
+    if(!snapshot.writable) {
+      saved_errno = ENOTSUP;
+      rc = -1;
+    } else if(strcmp(expected, snapshot.version)) {
       rc = -2;
     } else if(bfpilot_text_prepare_save(
                   (const unsigned char *)body, content_size,
-                  (const unsigned char *)current, current_size,
+                  (const unsigned char *)snapshot.data, snapshot.size,
                   BFPILOT_TEXT_MAX_SIZE, &formatted, &formatted_size) != 0) {
       saved_errno = errno;
       rc = -1;
+    } else if(job_cancelled()) {
+      saved_errno = ECANCELED;
+      rc = -1;
     } else {
-      rc = bfpilot_smb_path(path)
-          ? remote_text_write(path, formatted, formatted_size, &current_identity)
-          : write_edit_text_atomic(path, formatted, formatted_size, current_mode);
-      saved_errno = errno;
+#ifdef BFPILOT_ENABLE_NET_READ
+      if(snapshot.dav) {
+        bfpilot_dav_text_version_t tag;
+        int remote_rc = bfpilot_io_dav_text_put(snapshot.dav, path, formatted,
+                                                 formatted_size, &snapshot.dav_version, &tag);
+        if(remote_rc) {
+          saved_errno = -remote_rc;
+          rc = -1;
+        } else {
+          format_dav_text_version(version, formatted, formatted_size, &tag);
+        }
+      } else
+#endif
+      {
+        rc = bfpilot_smb_path(path)
+            ? remote_text_write(path, formatted, formatted_size, &snapshot.identity)
+            : write_edit_text_atomic(path, formatted, formatted_size, snapshot.mode);
+        saved_errno = errno;
+        if(!rc) format_text_version(version, formatted, formatted_size);
+      }
     }
   }
-  free(current);
+  close_text_snapshot(&snapshot);
   pthread_mutex_unlock(&g_text_lock);
 
   if(rc == -2) {
@@ -4673,13 +4769,15 @@ transfer_text_save_request(const http_request_t *req,
     }
     if(saved_errno == ENOENT) return serve_error(req, 404, "file not found");
     if(saved_errno == EAGAIN) return serve_error(req, 409, "file changed during save; reload before saving");
+    if(saved_errno == ENOTSUP) return serve_error(req, 409, "this connection has no strong text version for editing");
+    if(saved_errno == EINPROGRESS) return serve_error(req, 502, "save outcome unknown; reload before saving again");
+    if(saved_errno == EBUSY) return serve_error(req, 409, "file is locked by the server");
+    if(saved_errno == EACCES || saved_errno == EPERM || saved_errno == EROFS)
+      return serve_error(req, 403, strerror(saved_errno));
+    if(saved_errno == ENOSPC) return serve_error(req, 507, strerror(saved_errno));
     return serve_error(req, 500, strerror(saved_errno));
   }
 
-  char version[24];
-  snprintf(version, sizeof(version), "%016llx",
-           (unsigned long long)text_version_hash(
-               (const unsigned char *)formatted, formatted_size));
   free(body);
   free(formatted);
   bfpilot_search_mark_stale("text save");
