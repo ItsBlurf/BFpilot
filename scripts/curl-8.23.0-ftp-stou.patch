@@ -1,0 +1,21 @@
+--- a/include/curl/easy.h
++++ b/include/curl/easy.h
+@@ -42,0 +43,2 @@
++#define CURL_BFPILOT_FTP_STOU 1
++CURL_EXTERN CURLcode curl_bfpilot_ftp_stou(CURL *easy);
+--- a/lib/ftp.c
++++ b/lib/ftp.c
+@@ -1765,2 +1765,5 @@
+-  result = Curl_pp_sendf(data, &ftpc->pp, append ? "APPE %s" : "STOR %s",
+-                         ftpc->file);
++  if(curl_strequal(CURL_EASY_STR(data, STRING_CUSTOMREQUEST), "STOU"))
++    result = Curl_pp_sendf(data, &ftpc->pp, "STOU");
++  else
++    result = Curl_pp_sendf(data, &ftpc->pp, append ? "APPE %s" : "STOR %s",
++                           ftpc->file);
+@@ -1770,0 +1774,5 @@
++}
++
++CURLcode curl_bfpilot_ftp_stou(CURL *easy)
++{
++  return curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, "STOU");

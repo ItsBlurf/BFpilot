@@ -74,13 +74,13 @@ int main(int argc, char **argv) {
   assert(upload_receipt_begin(id, length) == 0);
   drop_response = 1;
   assert(remote_upload_request(&request, id, root, destination,
-                               (const char *)payload, length, length) == -1);
+                               (const char *)payload, length, length, 0) == -1);
   assert(response_status == 200);
   drop_response = 0;
   check_receipt(id, "complete");
 
   assert(upload_receipt_begin(duplicate, 7) == 0);
-  assert(remote_upload_request(&request, duplicate, root, destination, "replace", 7, 7) == 0);
+  assert(remote_upload_request(&request, duplicate, root, destination, "replace", 7, 7, 0) == 0);
   assert(response_status == 409);
   check_receipt(duplicate, "failed");
 
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
   assert(!shutdown(sockets[1], SHUT_WR));
   request.fd = sockets[0];
   assert(upload_receipt_begin(interrupted, length) == 0);
-  assert(remote_upload_request(&request, interrupted, root, cancelled, "partial", 7, length) == 0);
+  assert(remote_upload_request(&request, interrupted, root, cancelled, "partial", 7, length, 0) == 0);
   check_receipt(interrupted, "failed");
   close(sockets[0]);
   close(sockets[1]);

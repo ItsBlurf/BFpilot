@@ -266,6 +266,19 @@ int bfpilot_io_store_new(bfpilot_io_t *endpoint, const char *path, off_t length,
                                       source, cancelled, context) : -EXDEV;
 }
 
+int bfpilot_io_store_unique_ftp(bfpilot_io_t *endpoint, const char *path,
+                               off_t length, ssize_t (*read)(void *, size_t, void *),
+                               int (*cancelled)(void *), void *context,
+                               char *stored, size_t capacity) {
+  if (!endpoint || !endpoint->network)
+    return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  if (!relative) return -EXDEV;
+  if (!*relative) relative = "/";
+  return bfpilot_net_store_unique_ftp(endpoint->network, relative, length, read,
+                                     cancelled, context, stored, capacity);
+}
+
 int bfpilot_io_dav_text_get(bfpilot_io_t *endpoint, const char *path, size_t limit,
                             char **data, size_t *size, bfpilot_dav_text_version_t *version) {
   if (!bfpilot_io_can_create_file(endpoint))

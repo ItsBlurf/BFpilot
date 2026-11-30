@@ -39,7 +39,7 @@ static ssize_t stream_upload_source(void *out, size_t capacity, void *context) {
 /* Stage the incoming stream and publish it within the same remote endpoint. */
 static int remote_upload_request(const http_request_t *req, const char *upload_id,
                                   const char *dir, const char *final, const char *initial,
-                                  size_t initial_size, size_t content_size) {
+                                  size_t initial_size, size_t content_size, int unique_ftp) {
   websrv_conn_set_keep_alive(0);
   if (!job_begin("upload")) {
     upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
@@ -57,6 +57,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   struct stat old, current;
   int exists = 0, owned = 0, aligned = 0, publication_unconfirmed = 0;
   char stage[1024] = {0};
+  char published[1024] = {0};
   unsigned char *buffer = NULL;
   size_t remaining = content_size, bytes = 0;
   long started = monotonic_ms(), recv_ms = 0, write_ms = 0, sync_ms = 0;
@@ -65,20 +66,22 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   int rc = bfpilot_io_endpoint(final, &endpoint);
   int streamed = bfpilot_io_network_path(final);
 #ifdef BFPILOT_ENABLE_NET_READ
-  if (!rc && streamed && !bfpilot_io_can_create_file(endpoint)) rc = -ENOTSUP;
+  if (!rc && streamed && !unique_ftp && !bfpilot_io_can_create_file(endpoint)) rc = -ENOTSUP;
+#else
+  if (unique_ftp) rc = -ENOTSUP;
 #endif
-  if (!rc) rc = bfpilot_io_mkdirs(endpoint, dir, 0777);
-  if (!rc) {
+  if (!rc && !unique_ftp) rc = bfpilot_io_mkdirs(endpoint, dir, 0777);
+  if (!rc && !unique_ftp) {
     bfpilot_io_space_t space;
     if(!bfpilot_io_space(endpoint,dir,&space) && content_size>space.available)
       rc=-ENOSPC;
   }
-  if (!rc) {
+  if (!rc && !unique_ftp) {
     int got = bfpilot_io_lstat(endpoint, final, &old);
     if (!got) { exists = 1; if (streamed || !S_ISREG(old.st_mode)) rc = -EEXIST; }
     else if (got != -ENOENT) rc = got;
   }
-  if (!rc) {
+  if (!rc && !unique_ftp) {
     struct remote_copy staging = {0};
     staging.destination = endpoint;
     staging.source_path = final;
@@ -93,19 +96,37 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
       .request = req, .initial = (const unsigned char *)initial, .initial_size = initial_size,
     };
     long stream_start = monotonic_ms();
-    rc = bfpilot_io_store_new(endpoint, stage, (off_t)content_size,
-                              stream_upload_source, stream_upload_cancelled, &input);
+    if (unique_ftp) {
+      char stored[BFPILOT_FTP_STORED_MAX];
+      rc = strlen(dir) + sizeof(stored) >= sizeof(published) ? -ENAMETOOLONG :
+           bfpilot_io_store_unique_ftp(endpoint, dir, (off_t)content_size,
+                                      stream_upload_source, stream_upload_cancelled,
+                                      &input, stored, sizeof(stored));
+      if ((!rc || rc == -EINPROGRESS) && stored[0]) {
+        if (join_path_checked(published, sizeof(published), dir, stored)) rc = -EINPROGRESS;
+        pthread_mutex_lock(&g_job.lock);
+        snprintf(g_job.destination, sizeof(g_job.destination), "%s", published);
+        pthread_mutex_unlock(&g_job.lock);
+        job_set_current(published);
+      }
+      publication_unconfirmed = rc == -EINPROGRESS;
+    } else {
+      rc = bfpilot_io_store_new(endpoint, stage, (off_t)content_size,
+                                stream_upload_source, stream_upload_cancelled, &input);
+    }
     recv_ms = input.recv_ms;
     bytes = input.consumed;
     write_ms = monotonic_ms() - stream_start - recv_ms;
-    if (!rc) {
+    if (!rc && unique_ftp) {
+      atomic_store(&g_job.written_bytes, (long)bytes);
+    } else if (!rc) {
       owned = 1;
       atomic_store(&g_job.written_bytes, (long)bytes);
       struct stat staged;
       rc = bfpilot_io_lstat(endpoint, stage, &staged);
       if (!rc && (!S_ISREG(staged.st_mode) || staged.st_size != (off_t)content_size))
         rc = -EIO;
-    } else if (input.consumed) {
+    } else if (!unique_ftp && input.consumed) {
       bfpilot_log("remote upload failed rc=%d possible stage=%s", rc, stage);
     }
     remaining = 0;
@@ -163,7 +184,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
       if (!rc) { sync_count++; since_sync = 0; }
     }
   }
-  if (!rc && job_cancelled()) rc = -ECANCELED;
+  if (!rc && !unique_ftp && job_cancelled()) rc = -ECANCELED;
   if (!rc && !streamed) {
     long start = monotonic_ms();
     rc = bfpilot_io_sync(file);
@@ -171,7 +192,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
     if (!rc) sync_count++;
   }
   if (file) { int closed = bfpilot_io_close(file); if (!rc) rc = closed; }
-  if (!rc) {
+  if (!rc && !unique_ftp) {
     int got = bfpilot_io_lstat(endpoint, final, &current);
     if (!exists && !got) rc = -EEXIST;
     else if (exists && (got == -ENOENT || (!got && !remote_identity(&old, &current, 1))))
@@ -204,7 +225,8 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   g_upload.sync_ms = sync_ms;
   g_upload.sync_count = sync_count;
   g_upload.buffer_aligned = aligned;
-  snprintf(g_upload.path, sizeof(g_upload.path), "%s", final);
+  const char *destination = published[0] ? published : final;
+  snprintf(g_upload.path, sizeof(g_upload.path), "%s", destination);
   pthread_mutex_unlock(&g_upload.lock);
   atomic_store(&g_job.writeback_syncs, sync_count);
   if (rc) {
@@ -212,10 +234,22 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
     const char *message = publication_unconfirmed ? "Remote upload publication could not be confirmed" :
                           rc == -ECANCELED ? "upload cancelled" :
                           rc == -ECONNRESET ? "short upload" :
+                          unique_ftp && rc == -ENOTSUP ? "Server-generated FTP upload is unavailable on this connection" :
                           streamed && rc == -ENOTSUP ? "This connection cannot upload without risking replacement" :
                           rc == -EAGAIN ? "upload destination changed during transfer" : strerror(-rc);
     job_end(-1, message);
-    upload_receipt_finish(upload_id, publication_unconfirmed ? UPLOAD_UNCONFIRMED : UPLOAD_FAILED, message);
+    upload_receipt_finish_path(upload_id, publication_unconfirmed ? UPLOAD_UNCONFIRMED : UPLOAD_FAILED,
+                               message, published[0] ? published : NULL);
+    if (publication_unconfirmed && published[0]) {
+      json_buf_t result = {0};
+      if (json_append(&result, "{\"ok\":false,\"error\":") ||
+          json_string(&result, message) || json_append(&result, ",\"path\":") ||
+          json_string(&result, published) || json_append(&result, "}")) {
+        free(result.data);
+        return serve_error(req, 502, message);
+      }
+      return serve_owned(req, 502, result.data, result.len);
+    }
     return serve_error(req, publication_unconfirmed ? 502 :
                        rc == -ENOSPC ? 507 :
                        streamed && rc == -ENOTSUP ? 409 :
@@ -224,17 +258,17 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("network upload");
   job_end(0, NULL);
-  upload_receipt_finish(upload_id, UPLOAD_COMPLETE, NULL);
+  upload_receipt_finish_path(upload_id, UPLOAD_COMPLETE, NULL, published[0] ? published : NULL);
   json_buf_t response = {0};
   if (json_append(&response, "{\"ok\":true,\"remote\":true,\"path\":") ||
-      json_string(&response, final) ||
+      json_string(&response, destination) ||
       json_appendf(&response, ",\"uploadId\":\"%s\",\"size\":%lu,\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
                    "\"recvMs\":%ld,\"writeMs\":%ld,\"syncMs\":%ld,\"syncCount\":%u,"
                    "\"destinationDev\":0,\"completion\":\"%s\"}",
                    upload_id, (unsigned long)bytes, elapsed,
                    elapsed > 0 ? (double)bytes * 1000 / elapsed / (1024 * 1024) : 0,
                    recv_ms, write_ms, sync_ms, sync_count,
-                   streamed ? "server-put-move" : "server-flush-close-rename")) {
+                   unique_ftp ? "server-stou" : streamed ? "server-put-move" : "server-flush-close-rename")) {
     free(response.data);
     return -1;
   }

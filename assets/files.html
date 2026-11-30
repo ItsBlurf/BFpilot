@@ -1202,6 +1202,7 @@
           <button id="new-folder">New Folder</button>
           <button id="new-text">New Text File</button>
           <button id="upload-files" class="warn">Upload Files</button>
+          <button id="upload-ftp-unique" class="warn" hidden>Upload with a server-generated name</button>
         </span>
         <div id="folder-filter-tools" class="folder-filter" role="group" aria-label="Folder filter">
           <input id="folder-filter" class="path" name="folder-filter" type="text" aria-label="Filter this folder by name" placeholder="Filter this folder…" autocomplete="off" spellcheck="false">
@@ -1298,6 +1299,7 @@
   </section>
 
   <input id="file-picker" class="hidden" type="file" multiple>
+  <input id="ftp-unique-picker" type="file" hidden aria-label="File for server-generated FTP upload">
   <input id="folder-picker" class="hidden" type="file" multiple webkitdirectory directory>
   <iframe id="download-frame" class="hidden" title="File download"></iframe>
   <div id="smb-overlay" role="dialog" aria-modal="true" aria-labelledby="smb-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:20px;overflow:auto;">
@@ -2837,6 +2839,8 @@
       el('new-text').disabled = state.readOnly && !state.networkActions.createText;
       const uploadDisabled = state.readOnly && !state.networkActions.upload;
       for (const id of ['upload-files', 'upload-folder']) el(id).disabled = uploadDisabled;
+      el('upload-ftp-unique').hidden = !state.networkActions.uniqueUpload;
+      el('upload-ftp-unique').disabled = state.uploadBusy;
       el('selection').textContent = hasSelection
         ? entries.length + formatText(' selected') : formatText('No selection');
       setContextAction('open-folder', !!(one && one.dir));
@@ -3342,6 +3346,7 @@
           rename: data.canRename === true,
           deleteFile: data.canDeleteFile === true,
           upload: data.canUpload === true,
+          uniqueUpload: data.canUploadUnique === true,
           copyFolder: data.canCopyFolder === true,
           createText: data.canCreateText === true
         };
@@ -4147,18 +4152,20 @@
       return { state: 'unconfirmed' };
     }
 
-    function uploadOne(file, relPath, onProgress) {
+    function uploadOne(file, relPath, onProgress, uniqueDestination) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         const random = window.crypto && typeof window.crypto.getRandomValues === 'function';
         const uploadId = random ? Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
           byte => ('0' + byte.toString(16)).slice(-2)).join('') : '';
-        let url = '/api/fs/upload?path=' + encodeURIComponent(state.path) +
+        let url = '/api/fs/upload?path=' + encodeURIComponent(uniqueDestination || state.path) +
           '&filename=' + encodeURIComponent(file.name);
         if (relPath) url += '&relpath=' + encodeURIComponent(relPath);
+        if (uniqueDestination) url += '&unique=1';
         if (uploadId) url += '&uploadId=' + uploadId;
         let replyTimer;
         let recovering = false;
+        let uncertainPath = '';
 
         function clearXhr() {
           clearTimeout(replyTimer);
@@ -4179,6 +4186,7 @@
             formatText('Upload failed') : formatText('Upload could not be confirmed'));
           const error = new Error(message);
           error.unconfirmed = receipt.state !== 'failed';
+          error.path = receipt.path || uncertainPath;
           reject(error);
         }
 
@@ -4204,6 +4212,7 @@
           } else if (body && body.ok === false && xhr.status >= 400 && xhr.status !== 502) {
             reject(new Error(body.error || ('HTTP ' + xhr.status)));
           } else {
+            if (xhr.status === 502 && body && typeof body.path === 'string') uncertainPath = body.path;
             recover();
           }
         };
@@ -4213,13 +4222,13 @@
       });
     }
 
-    async function uploadFiles(files) {
+    async function uploadFiles(files, uniqueDestination) {
       if (!files || !files.length || state.uploadBusy) return;
-      if (state.readOnly && !state.networkActions.upload) {
+      if (!uniqueDestination && state.readOnly && !state.networkActions.upload) {
         toast('This connection does not support uploads', 'err');
         return;
       }
-      if (!confirmShadowMountWrite(state.path, 'upload')) return;
+      if (!confirmShadowMountWrite(uniqueDestination || state.path, 'upload')) return;
       const uploads = Array.from(files).map((item) => {
         if (item && item.file) return item;
         const relative = item && item.webkitRelativePath ?
@@ -4233,6 +4242,7 @@
       let ok = 0;
       let failed = 0;
       let unconfirmed = false;
+      let uniqueLocation = '';
       let attempted = 0;
       let uploadedBytes = 0;
       const totalBytes = uploads.reduce((sum, item) =>
@@ -4249,10 +4259,11 @@
         const relPath = uploads[index].relPath || '';
         attempted++;
         try {
-          await uploadOne(file, relPath, (loaded) => {
+          const receipt = await uploadOne(file, relPath, (loaded) => {
             updateUploadJob(uploadedBytes + loaded, totalBytes, startedAt,
               index, uploads.length, file.name, failed, state.uploadAbort);
-          });
+          }, uniqueDestination);
+          if (uniqueDestination) uniqueLocation = receipt.path || '';
           ok++;
           uploadedBytes += file.size || 0;
           updateUploadJob(uploadedBytes, totalBytes, startedAt,
@@ -4264,6 +4275,7 @@
         } catch (err) {
           if (err.unconfirmed) {
             unconfirmed = true;
+            uniqueLocation = err.path || '';
             break;
           }
           if (state.uploadAbort || err.message === 'upload cancelled') {
@@ -4286,9 +4298,12 @@
         const pending = uploads.length - attempted;
         toast(ok + formatText(' uploaded') + ', 1 ' + formatText('unconfirmed') +
           (failed ? ', ' + failed + formatText(' failed') : '') +
-          (pending ? ', ' + pending + formatText(' not attempted') : ''), 'err');
+          (pending ? ', ' + pending + formatText(' not attempted') : '') +
+          (uniqueLocation ? ' — ' + uniqueLocation : ''), 'err');
       } else if (state.uploadAbort) {
         toast(formatText('Upload cancelled after ') + ok + formatText(' file(s)'), 'err');
+      } else if (uniqueLocation) {
+        toast(formatText('Uploaded to ') + uniqueLocation, 'ok');
       } else {
         toast(ok + formatText(' uploaded') + (failed ? ', ' + failed + formatText(' failed') : ''), failed ? 'err' : 'ok');
       }
@@ -5430,6 +5445,19 @@
       el('upload-files').addEventListener('click', () => {
         el('file-picker').value = '';
         el('file-picker').click();
+      });
+      let uniqueUploadDestination = '';
+      const uniquePicker = el('ftp-unique-picker');
+      el('upload-ftp-unique').addEventListener('click', () => {
+        if (!state.networkActions.uniqueUpload || state.uploadBusy) return;
+        uniqueUploadDestination = state.path;
+        uniquePicker.value = '';
+        uniquePicker.click();
+      });
+      uniquePicker.addEventListener('change', () => {
+        const target = uniqueUploadDestination;
+        uniqueUploadDestination = '';
+        if (target) uploadFiles(Array.from(uniquePicker.files || []), target);
       });
       el('upload-folder').addEventListener('click', () => {
         if (!('webkitdirectory' in document.createElement('input'))) {

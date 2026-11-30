@@ -1845,11 +1845,13 @@ static int net_list_request(const http_request_t *req, const char *path) {
     rc = bfpilot_net_record_get(id, &record);
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
-               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s",
+               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s,\"canUploadUnique\":%s",
                  !strcmp(record.protocol, "webdav") ? "true" : "false",
                  !strcmp(record.protocol, "webdav") ? "true" : "false",
                  !strcmp(record.protocol, "webdav") ? "true" : "false",
-                 !strcmp(record.protocol, "webdav") ? "true" : "false") != 0)) rc = -ENOMEM;
+                 !strcmp(record.protocol, "webdav") ? "true" : "false",
+                 !strcmp(record.protocol, "ftp") && bfpilot_net_can_store_unique_ftp()
+                     ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);
   }
   if(!rc && json_append(&b, ",\"entries\":[") != 0) rc = -ENOMEM;
@@ -5490,7 +5492,6 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   char dest[1024], fname[256], relpath[768];
   char dir[1024], final_path[1024], staging_path[1152];
   char upload_id[UPLOAD_ID_LENGTH + 1] = {0};
-  int has_relpath = 0;
 
   errno = 0;
   int has_upload_id = websrv_get_query_arg(req, "uploadId", upload_id, sizeof(upload_id));
@@ -5506,7 +5507,18 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     return serve_error(req, 400, "bad upload target");
   }
 
-  has_relpath = websrv_get_query_arg(req, "relpath", relpath, sizeof(relpath));
+  errno = 0;
+  int has_relpath = websrv_get_query_arg(req, "relpath", relpath, sizeof(relpath));
+  int bad_relpath = !has_relpath && errno;
+  char unique[8] = "";
+  errno = 0;
+  int unique_ftp = websrv_get_query_arg(req, "unique", unique, sizeof(unique));
+  if (bad_relpath ||
+      (unique_ftp && (strcmp(unique, "1") || has_relpath || !bfpilot_io_network_path(dest))) ||
+      (!unique_ftp && errno)) {
+    websrv_conn_set_keep_alive(0);
+    return serve_error(req, 400, "invalid server-generated FTP upload target");
+  }
   snprintf(dir, sizeof(dir), "%s", dest);
   size_t dlen = strlen(dir);
   while(dlen > 1 && dir[dlen - 1] == '/') dir[--dlen] = 0;
@@ -5551,7 +5563,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   }
   if(bfpilot_io_virtual_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,
-                                  initial_size, content_size);
+                                  initial_size, content_size, unique_ftp);
   if(!job_begin("upload")) {
     upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
     drain_body(req->fd, initial_size, content_size);

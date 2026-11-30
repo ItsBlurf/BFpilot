@@ -5,6 +5,7 @@
 
 #include <curl/curl.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
@@ -13,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 #include <yxml.h>
 
 #define NET_PATH_MAX 1024
@@ -1153,16 +1155,65 @@ int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,
   return rc;
 }
 
+#ifdef CURL_BFPILOT_FTP_STOU
+struct ftp_unique_name {
+  char directory[NET_PATH_MAX];
+  char name[256];
+  int reply_seen;
+  int invalid;
+};
+
+static int ftp_stou_reply(CURL *easy, curl_infotype kind, char *bytes,
+                          size_t length, void *context) {
+  (void)easy;
+  struct ftp_unique_name *receipt = context;
+  if (kind != CURLINFO_HEADER_IN || length < 4 ||
+      (memcmp(bytes, "125 ", 4) && memcmp(bytes, "150 ", 4)))
+    return 0;
+  if (receipt->reply_seen++ || length < 13 || length >= NET_PATH_MAX + 12 ||
+      memcmp(bytes + 4, "FILE: ", 6) ||
+      memcmp(bytes + length - 2, "\r\n", 2) ||
+      memchr(bytes + 10, 0, length - 12)) {
+    receipt->invalid = 1;
+    return 0;
+  }
+  char path[NET_PATH_MAX];
+  memcpy(path, bytes + 10, length - 12);
+  path[length - 12] = 0;
+  const char *name = path;
+  if (path[0] == '/') {
+    size_t prefix = strlen(receipt->directory);
+    if (strncmp(path, receipt->directory, prefix) || path[prefix] != '/') {
+      receipt->invalid = 1;
+      return 0;
+    }
+    name = path + prefix + 1;
+  }
+  if (!valid_name(name)) receipt->invalid = 1;
+  else strcpy(receipt->name, name);
+  return 0;
+}
+#endif
+
 struct upload_source {
   bfpilot_net_source_t read;
   int (*cancelled)(void *);
   void *context;
   off_t remaining;
   int error;
+#ifdef CURL_BFPILOT_FTP_STOU
+  struct ftp_unique_name *unique;
+#endif
 };
 
 static size_t upload_read(char *buffer, size_t size, size_t count, void *context) {
   struct upload_source *source = context;
+#ifdef CURL_BFPILOT_FTP_STOU
+  if (source->unique && (source->unique->invalid || !source->unique->name[0])) {
+    source->error = -EPROTO;
+    return CURL_READFUNC_ABORT;
+  }
+#endif
   size_t length = size * count;
   if ((uintmax_t)length > (uintmax_t)source->remaining)
     length = (size_t)source->remaining;
@@ -1210,8 +1261,26 @@ static int store_request(bfpilot_net_t *net, const char *path, off_t length,
   SETOPT(CURLOPT_LOW_SPEED_TIME, 45L);
   if (net->protocol == BFPILOT_NET_WEBDAV)
     SETOPT(CURLOPT_HTTPHEADER, headers);
+#ifdef CURL_BFPILOT_FTP_STOU
+  if (source->unique) {
+    CURLcode configured = curl_bfpilot_ftp_stou(easy);
+    if (configured != CURLE_OK)
+      return configured == CURLE_OUT_OF_MEMORY ? -ENOMEM : -EIO;
+    SETOPT(CURLOPT_VERBOSE, 1L);
+    SETOPT(CURLOPT_DEBUGFUNCTION, ftp_stou_reply);
+    SETOPT(CURLOPT_DEBUGDATA, source->unique);
+  }
+#endif
   long status;
   rc = perform(net, &status);
+#ifdef CURL_BFPILOT_FTP_STOU
+  if (source->unique) {
+    if (status == 500 || status == 501 || status == 502 || status == 504)
+      return -ENOTSUP;
+    if (source->unique->invalid || (!rc && !source->unique->name[0]))
+      return -EPROTO;
+  }
+#endif
   if (source->error)
     return source->error;
   if (status == 412)
@@ -1244,12 +1313,166 @@ int bfpilot_net_store(bfpilot_net_t *net, const char *path, off_t length,
     rc = append_header(&headers, "If-None-Match: *");
   }
   if (!rc) {
-    struct upload_source source = {read, cancelled, context, length, 0};
+    struct upload_source source = {.read = read, .cancelled = cancelled,
+                                   .context = context, .remaining = length};
     rc = store_request(net, path, length, &source, headers);
   }
   curl_slist_free_all(headers);
   return rc;
 }
+
+int bfpilot_net_can_store_unique_ftp(void) {
+#ifdef CURL_BFPILOT_FTP_STOU
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+#ifdef CURL_BFPILOT_FTP_STOU
+static int ftp_upload_folder(char name[48]) {
+  const char prefix[] = "BFpilot-upload-";
+  unsigned char bytes[16];
+  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0)
+    return -errno;
+  size_t done = 0;
+  int rc = 0;
+  while (done < sizeof(bytes)) {
+    ssize_t got = read(fd, bytes + done, sizeof(bytes) - done);
+    if (got < 0 && errno == EINTR)
+      continue;
+    if (got <= 0) {
+      rc = got ? -errno : -EIO;
+      break;
+    }
+    done += (size_t)got;
+  }
+  if (close(fd) && !rc)
+    rc = -errno;
+  if (rc)
+    return rc;
+  memcpy(name, prefix, sizeof(prefix) - 1);
+  for (size_t i = 0; i < sizeof(bytes); i++)
+    snprintf(name + sizeof(prefix) - 1 + i * 2, 3, "%02x", bytes[i]);
+  return 0;
+}
+
+static int ftp_directory_command_request(bfpilot_net_t *net,
+                                          struct curl_slist *commands, long expected) {
+  int rc = prepare(net, "/", 1);
+  if (rc)
+    return rc;
+  CURL *easy = net->session;
+  SETOPT(CURLOPT_NOBODY, 1L);
+  SETOPT(CURLOPT_PREQUOTE, commands);
+  long status;
+  rc = perform(net, &status);
+  return rc ? rc : status == expected ? 0 : -EIO;
+}
+
+static int ftp_upload_command(bfpilot_net_t *net, const char *verb,
+                               const char *absolute_path, long status) {
+  char command[NET_PATH_MAX + 8];
+  snprintf(command, sizeof(command), "%s %s", verb, absolute_path);
+  struct curl_slist *commands = NULL;
+  int rc = append_header(&commands, command);
+  if (!rc)
+    rc = ftp_directory_command_request(net, commands, status);
+  curl_slist_free_all(commands);
+  return rc;
+}
+
+static int ftp_join_child(char *path, size_t capacity, const char *parent,
+                           const char *name) {
+  size_t length = strlen(parent);
+  int n = snprintf(path, capacity, "%s%s%s", parent,
+                   length && parent[length - 1] == '/' ? "" : "/", name);
+  return n >= 0 && (size_t)n < capacity ? 0 : -ENAMETOOLONG;
+}
+#endif
+
+int bfpilot_net_store_unique_ftp(bfpilot_net_t *net, const char *directory,
+                                 off_t length, bfpilot_net_source_t read,
+                                 int (*cancelled)(void *), void *context,
+                                 char *stored, size_t capacity) {
+  if (!stored || !capacity)
+    return -EINVAL;
+  stored[0] = 0;
+  if (!net || !valid_path(directory) || !*directory || length < 0 || !read ||
+      capacity < BFPILOT_FTP_STORED_MAX)
+    return -EINVAL;
+  if (net->protocol != BFPILOT_NET_FTP || !bfpilot_net_can_store_unique_ftp())
+    return -ENOTSUP;
+#ifndef CURL_BFPILOT_FTP_STOU
+  (void)cancelled;
+  (void)context;
+  return -ENOTSUP;
+#else
+  if (cancelled && cancelled(context))
+    return -ECANCELED;
+  char folder[48], stage[NET_PATH_MAX], target[NET_PATH_MAX], resource[NET_PATH_MAX];
+  const char placeholder[] = ".bfpilot-ftp-stou";
+  struct ftp_unique_name receipt = {0};
+  int rc = ftp_upload_folder(folder);
+  if (!rc) rc = ftp_join_child(stage, sizeof(stage), directory, folder);
+  if (!rc) rc = resource_path(net, stage, resource);
+  if (!rc) rc = ftp_join_child(target, sizeof(target), stage, placeholder);
+  if (rc)
+    return rc;
+  struct stat st;
+  rc = bfpilot_net_stat(net, stage, &st);
+  if (rc != -ENOENT)
+    return rc ? rc : -EEXIST;
+  /* A curl FTP URL is relative to the login directory. Pin the absolute
+   * spelling of the same directory for MKD and error cleanup commands. */
+  char *login = NULL;
+  if (curl_easy_getinfo(net->session, CURLINFO_FTP_ENTRY_PATH, &login) != CURLE_OK ||
+      !login || !*login || !valid_path(login))
+    return -ENOTSUP;
+  size_t login_size = strlen(login);
+  int absolute_length = snprintf(receipt.directory, sizeof(receipt.directory),
+      "%.*s%s", (int)(login_size - (login[login_size - 1] == '/')), login, resource);
+  if (absolute_length < 0 || (size_t)absolute_length >= sizeof(receipt.directory) ||
+      (size_t)absolute_length + 256 >= sizeof(receipt.directory))
+    return -ENAMETOOLONG;
+  if (cancelled && cancelled(context))
+    return -ECANCELED;
+  rc = ftp_upload_command(net, "MKD", receipt.directory, 257);
+  if (rc) {
+    if (rc == -EIO || rc == -ETIMEDOUT) {
+      snprintf(stored, capacity, "%s", folder);
+      return -EINPROGRESS;
+    }
+    return rc;
+  }
+  struct upload_source source = {.read = read, .cancelled = cancelled,
+                                 .context = context, .remaining = length, .unique = &receipt};
+  rc = store_request(net, target, length, &source, NULL);
+  int named = !receipt.invalid && receipt.name[0] &&
+              !ftp_join_child(target, sizeof(target), stage, receipt.name);
+  if (!rc || rc == -EINPROGRESS) {
+    int observed = named ? bfpilot_net_stat(net, target, &st) : -EPROTO;
+    if (!observed && S_ISREG(st.st_mode) && st.st_size == length) {
+      snprintf(stored, capacity, "%s/%s", folder, receipt.name);
+      return rc;
+    }
+    if (observed != -ENOENT && (observed || !S_ISREG(st.st_mode))) {
+      snprintf(stored, capacity, "%s", folder);
+      return -EINPROGRESS;
+    }
+    rc = -EIO;
+  }
+  if (named && !ftp_join_child(target, sizeof(target), receipt.directory, receipt.name))
+    (void)ftp_upload_command(net, "DELE", target, 250);
+  if (ftp_upload_command(net, "RMD", receipt.directory, 250)) {
+    snprintf(stored, capacity, "%s", folder);
+    return -EINPROGRESS;
+  }
+  return rc;
+#endif
+}
+
 static void dav_text_version(bfpilot_net_t *net, const char *path,
                              bfpilot_dav_text_version_t *version) {
   memset(version, 0, sizeof(*version));

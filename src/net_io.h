@@ -48,6 +48,13 @@ int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace)
 /* The source returns bytes read or -errno. Create-only is available on WebDAV. */
 int bfpilot_net_store(bfpilot_net_t *, const char *, off_t, int create_only,
                       bfpilot_net_source_t, int (*cancelled)(void *), void *);
+#define BFPILOT_FTP_STORED_MAX 320
+int bfpilot_net_can_store_unique_ftp(void);
+/* Return the path relative to the chosen directory, or the retained folder
+ * on uncertain failure. Transfer and cleanup stay inside the fresh folder. */
+int bfpilot_net_store_unique_ftp(bfpilot_net_t *, const char *directory, off_t,
+                                 bfpilot_net_source_t, int (*cancelled)(void *),
+                                 void *, char *stored, size_t capacity);
 
 typedef struct {
   char etag[BFPILOT_NET_ETAG_MAX];
