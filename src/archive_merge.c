@@ -19,6 +19,7 @@
 #define HEADER_SIZE 2244U
 #define ENTRY_PREFIX 64U
 #define ENTRY_MAX (ENTRY_PREFIX + SHA256_DIGEST_SIZE + MERGE_PATH - 1U + 4U)
+#define MERGE_COPY_BUFFER_SIZE (256U * 1024U)
 enum { MERGE_DIR = 1, MERGE_FILE = 2, MERGE_LINK = 3 };
 typedef struct {
   char stage[MERGE_PATH], destination[MERGE_PATH], id[MERGE_ID];
@@ -39,6 +40,7 @@ typedef struct {
   bfpilot_merge_result_t *result;
   int source, destination;
   FILE *manifest;
+  unsigned char *copy_buffer;
   uint32_t body_crc;
   int resuming, forgetting;
   char stage_parent[MERGE_PATH], control_parent[MERGE_PATH];
@@ -276,10 +278,19 @@ static int content_digest(merge_context_t *c, int parent, const char *name,
     if (in < 0) return -errno;
     int rc = fstat(in, &st) ? -errno : same_file_version(&st, known) ? 0 : -EAGAIN;
     uint64_t left = (uint64_t)known->st_size;
-    unsigned char bytes[32768];
+    unsigned char small_buffer[32768];
+    unsigned char *bytes = small_buffer;
+    size_t capacity = sizeof(small_buffer);
+    if (!rc && output >= 0 && left >= MERGE_COPY_BUFFER_SIZE) {
+      if (!c->copy_buffer) c->copy_buffer = malloc(MERGE_COPY_BUFFER_SIZE);
+      if (c->copy_buffer) {
+        bytes = c->copy_buffer;
+        capacity = MERGE_COPY_BUFFER_SIZE;
+      }
+    }
     while (!rc && left) {
       if (cancelled(c)) { rc = -ECANCELED; break; }
-      size_t size = left < sizeof(bytes) ? (size_t)left : sizeof(bytes);
+      size_t size = left < capacity ? (size_t)left : capacity;
       ssize_t got = read(in, bytes, size);
       if (got < 0 && errno == EINTR) continue;
       if (got <= 0) { rc = -(got < 0 ? errno : EIO); break; }
@@ -840,6 +851,7 @@ static int context_open(merge_context_t *c, const char *stage,
   return rc;
 }
 static int context_close(merge_context_t *c, int rc) {
+  free(c->copy_buffer);
   if (c->source >= 0)
     rc = closed(c->source, rc);
   if (c->destination >= 0)
