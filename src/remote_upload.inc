@@ -39,7 +39,8 @@ static ssize_t stream_upload_source(void *out, size_t capacity, void *context) {
 /* Stage the incoming stream and publish it within the same remote endpoint. */
 static int remote_upload_request(const http_request_t *req, const char *upload_id,
                                   const char *dir, const char *final, const char *initial,
-                                  size_t initial_size, size_t content_size, int unique_ftp) {
+                                  size_t initial_size, size_t content_size, int unique_ftp,
+                                  const char *revision) {
   websrv_conn_set_keep_alive(0);
   if (!job_begin("upload")) {
     upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
@@ -58,6 +59,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   int exists = 0, owned = 0, aligned = 0, publication_unconfirmed = 0;
   char stage[1024] = {0};
   char published[1024] = {0};
+  char previous[1024] = {0};
   unsigned char *buffer = NULL;
   size_t remaining = content_size, bytes = 0;
   long started = monotonic_ms(), recv_ms = 0, write_ms = 0, sync_ms = 0;
@@ -66,9 +68,10 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   int rc = bfpilot_io_endpoint(final, &endpoint);
   int streamed = bfpilot_io_network_path(final);
 #ifdef BFPILOT_ENABLE_NET_READ
+  char prior_etag[BFPILOT_NET_ETAG_MAX];
   if (!rc && streamed && !unique_ftp && !bfpilot_io_can_create_file(endpoint)) rc = -ENOTSUP;
 #else
-  if (unique_ftp) rc = -ENOTSUP;
+  if (unique_ftp || *revision) rc = -ENOTSUP;
 #endif
   if (!rc && !unique_ftp) rc = bfpilot_io_mkdirs(endpoint, dir, 0777);
   if (!rc && !unique_ftp) {
@@ -78,9 +81,13 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   }
   if (!rc && !unique_ftp) {
     int got = bfpilot_io_lstat(endpoint, final, &old);
-    if (!got) { exists = 1; if (streamed || !S_ISREG(old.st_mode)) rc = -EEXIST; }
+    if (!got) { exists = 1; if ((streamed && !*revision) || !S_ISREG(old.st_mode)) rc = -EEXIST; }
     else if (got != -ENOENT) rc = got;
   }
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && *revision)
+    rc = remote_dav_match_version(endpoint, final, revision, prior_etag);
+#endif
   if (!rc && !unique_ftp) {
     struct remote_copy staging = {0};
     staging.destination = endpoint;
@@ -192,7 +199,15 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
     if (!rc) sync_count++;
   }
   if (file) { int closed = bfpilot_io_close(file); if (!rc) rc = closed; }
-  if (!rc && !unique_ftp) {
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && *revision) {
+    rc = remote_dav_replace(endpoint, stage, final, prior_etag, previous, sizeof(previous));
+    publication_unconfirmed = rc == -EINPROGRESS;
+    if (publication_unconfirmed) snprintf(published, sizeof(published), "%s", previous);
+    if (!rc || publication_unconfirmed) owned = 0;
+  }
+#endif
+  if (!rc && !unique_ftp && !*revision) {
     int got = bfpilot_io_lstat(endpoint, final, &current);
     if (!exists && !got) rc = -EEXIST;
     else if (exists && (got == -ENOENT || (!got && !remote_identity(&old, &current, 1))))
@@ -231,12 +246,14 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   atomic_store(&g_job.writeback_syncs, sync_count);
   if (rc) {
     errno = -rc;
-    const char *message = publication_unconfirmed ? "Remote upload publication could not be confirmed" :
+    const char *message = publication_unconfirmed ?
+                          (*revision ? "WebDAV replacement could not be confirmed. Inspect the target and the previous file." :
+                                       "Remote upload publication could not be confirmed") :
                           rc == -ECANCELED ? "upload cancelled" :
                           rc == -ECONNRESET ? "short upload" :
                           unique_ftp && rc == -ENOTSUP ? "Server-generated FTP upload is unavailable on this connection" :
                           streamed && rc == -ENOTSUP ? "This connection cannot upload without risking replacement" :
-                          rc == -EAGAIN ? "upload destination changed during transfer" : strerror(-rc);
+                          rc == -EAGAIN || rc == -ESTALE ? "upload destination changed during transfer" : strerror(-rc);
     job_end(-1, message);
     upload_receipt_finish_path(upload_id, publication_unconfirmed ? UPLOAD_UNCONFIRMED : UPLOAD_FAILED,
                                message, published[0] ? published : NULL);
@@ -253,7 +270,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
     return serve_error(req, publication_unconfirmed ? 502 :
                        rc == -ENOSPC ? 507 :
                        streamed && rc == -ENOTSUP ? 409 :
-                       rc == -EAGAIN || rc == -EEXIST ? 409 : 500, message);
+                       rc == -EAGAIN || rc == -ESTALE || rc == -EEXIST ? 409 : 500, message);
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("network upload");
@@ -264,11 +281,14 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
       json_string(&response, destination) ||
       json_appendf(&response, ",\"uploadId\":\"%s\",\"size\":%lu,\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
                    "\"recvMs\":%ld,\"writeMs\":%ld,\"syncMs\":%ld,\"syncCount\":%u,"
-                   "\"destinationDev\":0,\"completion\":\"%s\"}",
+                   "\"destinationDev\":0,\"completion\":\"%s\"",
                    upload_id, (unsigned long)bytes, elapsed,
                    elapsed > 0 ? (double)bytes * 1000 / elapsed / (1024 * 1024) : 0,
                    recv_ms, write_ms, sync_ms, sync_count,
-                   unique_ftp ? "server-stou" : streamed ? "server-put-move" : "server-flush-close-rename")) {
+                   unique_ftp ? "server-stou" : streamed ? "server-put-move" : "server-flush-close-rename") ||
+      (previous[0] && (json_append(&response, ",\"previousPath\":") ||
+                       json_string(&response, previous))) ||
+      json_append(&response, "}")) {
     free(response.data);
     return -1;
   }

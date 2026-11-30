@@ -468,6 +468,89 @@ static int remote_dav_stage(const char *parent, char *path, size_t capacity) {
   return join_path_checked(path, capacity, parent, name) == 0 ? 0 : -errno;
 }
 
+static int remote_dav_match_version(bfpilot_io_t *endpoint, const char *path,
+                                    const char *expected, char etag[BFPILOT_NET_ETAG_MAX]) {
+  char current[17];
+  int rc = bfpilot_io_dav_file_version(endpoint, path, current, etag);
+  if (rc == -ENOENT || (!rc && strcmp(expected, current)))
+    return -ESTALE;
+  return rc;
+}
+
+/* Keep a recognizable sibling of the destination if the connection drops
+ * between the two moves. Both moves prohibit replacing another client's file. */
+static int remote_dav_replace(bfpilot_io_t *endpoint, const char *stage,
+                              const char *final, const char *etag,
+                              char *previous, size_t capacity) {
+  char parent[1024];
+  const char *basename = strrchr(final, '/');
+  if (!basename)
+    return -EINVAL;
+  size_t parent_length = (size_t)(basename - final);
+  if (parent_length >= sizeof(parent))
+    return -ENAMETOOLONG;
+  memcpy(parent, final, parent_length);
+  parent[parent_length] = 0;
+
+  unsigned char nonce[BFPILOT_DAV_STAGE_NONCE_BYTES];
+  int rc = bfpilot_random_bytes(nonce, sizeof(nonce));
+  if (rc) return rc;
+  char name[256] = ".bfpilot-previous-";
+  size_t offset = strlen(name);
+  for (size_t i = 0; i < sizeof(nonce); ++i)
+    snprintf(name + offset + i * 2, 3, "%02x", nonce[i]);
+  offset += sizeof(nonce) * 2;
+  name[offset++] = '-';
+  ++basename;
+  size_t length = strlen(basename);
+  size_t available = sizeof(name) - offset - 1;
+  size_t path_available = capacity > parent_length + offset + 2 ?
+                          capacity - parent_length - offset - 2 : 0;
+  if (available > path_available) available = path_available;
+  if (!available) return -ENAMETOOLONG;
+  if (length > available) {
+    length = available;
+    while (length && ((unsigned char)basename[length] & 0xc0) == 0x80) --length;
+  }
+  memcpy(name + offset, basename, length);
+  name[offset + length] = 0;
+  if (join_path_checked(previous, capacity, parent, name) != 0)
+    return -errno;
+  if (job_cancelled()) {
+    previous[0] = 0;
+    return -ECANCELED;
+  }
+  bfpilot_log("WebDAV replacement target=%s previous=%s stage=%s", final, previous, stage);
+  rc = bfpilot_io_dav_move_version(endpoint, final, previous, etag);
+  if (rc == -EIO || rc == -ETIMEDOUT)
+    return -EINPROGRESS;
+  if (rc) {
+    previous[0] = 0;
+    return rc == -EEXIST || rc == -ENOENT ? -ESTALE : rc;
+  }
+
+  char backup_version[17], backup_etag[BFPILOT_NET_ETAG_MAX];
+  rc = bfpilot_io_dav_file_version(endpoint, previous, backup_version, backup_etag);
+  if (rc)
+    return -EINPROGRESS;
+  rc = job_cancelled() ? -ECANCELED : bfpilot_io_rename(endpoint, stage, final, 0);
+  if (rc == -EIO || rc == -ETIMEDOUT)
+    return -EINPROGRESS;
+  if (rc) {
+    if (bfpilot_io_dav_move_version(endpoint, previous, final, backup_etag))
+      return -EINPROGRESS;
+    previous[0] = 0;
+    return rc;
+  }
+
+  int cleaned = bfpilot_io_dav_remove_version(endpoint, previous, backup_etag);
+  if (!cleaned || cleaned == -ENOENT)
+    previous[0] = 0;
+  else
+    bfpilot_log("WebDAV replacement published; previous file retained rc=%d path=%s", cleaned, previous);
+  return 0;
+}
+
 static int remote_dav_delete_collection(bfpilot_io_t *endpoint, const char *path) {
   char source[1024], parent[1024], stage[1024];
   snprintf(source, sizeof(source), "%s", path);
@@ -520,15 +603,17 @@ static int remote_copy_run(struct copy_arg *arg) {
   if (!rc)
     rc = bfpilot_io_endpoint(arg->dst, &copy.destination);
 #ifdef BFPILOT_ENABLE_NET_READ
+  const int dav_replace = arg->revision[0] != 0;
+  char prior_etag[BFPILOT_NET_ETAG_MAX];
   if (!rc && arg->is_move && bfpilot_io_network_path(arg->src)) {
-    if (!strcmp(bfpilot_io_root(copy.source), bfpilot_io_root(copy.destination))) {
+    if (!dav_replace && !strcmp(bfpilot_io_root(copy.source), bfpilot_io_root(copy.destination))) {
       rc = remote_dav_move(copy.source, arg);
       bfpilot_io_end(copy.source);
       bfpilot_io_end(copy.destination);
       return rc;
     }
     if (!bfpilot_io_can_create_file(copy.source) ||
-        !bfpilot_io_remote(copy.destination) || arg->overwrite) {
+        !bfpilot_io_remote(copy.destination) || (arg->overwrite && !dav_replace)) {
       job_set_error("Use WebDAV as the source and an unused name on WebDAV or SMB as the destination");
       rc = -ENOTSUP;
     } else {
@@ -546,11 +631,15 @@ static int remote_copy_run(struct copy_arg *arg) {
   int dav_collection = 0;
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && bfpilot_io_network_path(arg->dst) &&
-      (!bfpilot_io_can_create_file(copy.destination) || arg->overwrite)) {
+      (!bfpilot_io_can_create_file(copy.destination) || (arg->overwrite && !dav_replace))) {
     job_set_error("This connection requires a WebDAV destination with an unused name");
     rc = -ENOTSUP;
   }
   dav_collection = !rc && S_ISDIR(source.st_mode) && bfpilot_io_network_path(arg->dst);
+  if (!rc && dav_replace && !S_ISREG(source.st_mode)) {
+    job_set_error("WebDAV replacement is available for regular files");
+    rc = -ENOTSUP;
+  }
 #endif
   if (!rc && arg->is_move && !strcmp(arg->src, bfpilot_io_root(copy.source)))
     rc = -EPERM;
@@ -587,6 +676,13 @@ static int remote_copy_run(struct copy_arg *arg) {
     } else if (got != -ENOENT)
       rc = got;
   }
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && dav_replace) {
+    rc = remote_dav_match_version(copy.destination, final, arg->revision, prior_etag);
+    if (rc == -ESTALE)
+      job_set_error("The WebDAV destination changed. Review it before replacing the file.");
+  }
+#endif
   if (!rc && S_ISDIR(source.st_mode)) {
     char ancestor[1024];
     snprintf(ancestor, sizeof(ancestor), "%s", arg->dst);
@@ -626,7 +722,7 @@ static int remote_copy_run(struct copy_arg *arg) {
   }
   int renamed = 0;
   if (!rc && arg->is_move && !merge && bfpilot_io_remote(copy.source) &&
-      bfpilot_io_remote(copy.destination) &&
+      bfpilot_io_remote(copy.destination) && !copy.move_dav_file &&
       !strcmp(bfpilot_io_root(copy.source),
               bfpilot_io_root(copy.destination))) {
     if (job_cancelled())
@@ -668,7 +764,25 @@ static int remote_copy_run(struct copy_arg *arg) {
       if (!rc)
         rc = bfpilot_io_walk(copy.destination, stage, 0, remote_merge_entry,
                              remote_cancelled, &copy);
-    } else {
+    }
+#ifdef BFPILOT_ENABLE_NET_READ
+    else if (dav_replace) {
+      char previous[1024] = {0};
+      rc = remote_dav_replace(copy.destination, stage, final, prior_etag,
+                              previous, sizeof(previous));
+      if (rc == -ESTALE)
+        job_set_error("The WebDAV destination changed. Review it before replacing the file.");
+      if (rc == -EINPROGRESS) {
+        job_set_current(previous);
+        job_set_error("WebDAV replacement could not be confirmed. Inspect the destination and %s", previous);
+      }
+      if (!rc || rc == -EINPROGRESS)
+        copy.stage_owned = 0;
+      if (!rc && previous[0])
+        job_set_current(previous);
+    }
+#endif
+    else {
       struct stat now;
       int got = bfpilot_io_lstat(copy.destination, final, &now);
       if (!exists && got == 0)

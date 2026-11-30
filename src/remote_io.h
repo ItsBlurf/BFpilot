@@ -38,6 +38,9 @@ int bfpilot_io_remove_staged_collection(bfpilot_io_t *, const char *);
 int bfpilot_io_dav_copy_file(bfpilot_io_file_t *, bfpilot_io_t *, const char *);
 int bfpilot_io_dav_source_etag(bfpilot_io_file_t *, char [BFPILOT_NET_ETAG_MAX]);
 int bfpilot_io_dav_remove_version(bfpilot_io_t *, const char *, const char *);
+int bfpilot_io_dav_file_version(bfpilot_io_t *, const char *, char [17],
+                                char [BFPILOT_NET_ETAG_MAX]);
+int bfpilot_io_dav_move_version(bfpilot_io_t *, const char *, const char *, const char *);
 int bfpilot_io_dav_text_get(bfpilot_io_t *, const char *, size_t,
                             char **, size_t *, bfpilot_dav_text_version_t *);
 int bfpilot_io_dav_text_put(bfpilot_io_t *, const char *, const char *, size_t,

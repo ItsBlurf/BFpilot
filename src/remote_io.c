@@ -593,6 +593,34 @@ int bfpilot_io_dav_remove_version(bfpilot_io_t *endpoint, const char *path,
   return relative ? bfpilot_net_dav_unlink_version(endpoint->network, relative, etag)
                   : -EXDEV;
 }
+
+int bfpilot_io_dav_file_version(bfpilot_io_t *endpoint, const char *path,
+                                char version[17], char etag[BFPILOT_NET_ETAG_MAX]) {
+  if (!bfpilot_io_can_create_file(endpoint))
+    return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  if (!relative || !*relative)
+    return -EINVAL;
+  struct stat st;
+  uint64_t identity;
+  int rc = bfpilot_net_source_stat(endpoint->network, relative, &st, &identity, etag);
+  if (rc)
+    return rc == -ESTALE ? -ENOTSUP : rc;
+  if (!etag[0])
+    return -ENOTSUP;
+  snprintf(version, 17, "%016llx", (unsigned long long)identity);
+  return 0;
+}
+
+int bfpilot_io_dav_move_version(bfpilot_io_t *endpoint, const char *source,
+                                const char *destination, const char *etag) {
+  if (!bfpilot_io_can_create_file(endpoint))
+    return -ENOTSUP;
+  const char *from = network_relative(endpoint, source);
+  const char *to = network_relative(endpoint, destination);
+  return from && to ? bfpilot_net_dav_move_version(endpoint->network, from, to, etag)
+                    : -EXDEV;
+}
 #endif
 
 int bfpilot_io_remove(bfpilot_io_t *endpoint, const char *path, int directory) {

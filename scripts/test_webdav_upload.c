@@ -58,6 +58,50 @@ static void write_fixture(const char *path, const char *filename, const void *da
   assert(fd >= 0 && write(fd, data, size) == (ssize_t)size && !close(fd));
 }
 
+static void check_file(bfpilot_io_t *endpoint, const char *path, const char *expected) {
+  bfpilot_io_file_t *input = NULL;
+  char bytes[32];
+  size_t length = strlen(expected);
+  assert(length < sizeof(bytes));
+  assert(!bfpilot_io_open(endpoint, path, O_RDONLY, 0, &input));
+  assert(bfpilot_io_read(input, bytes, sizeof(bytes)) == (ssize_t)length);
+  assert(!memcmp(bytes, expected, length));
+  assert(!bfpilot_io_close(input));
+}
+
+static int count_previous(const char *name, const struct stat *st, void *value) {
+  (void)st;
+  if (!strncmp(name, ".bfpilot-previous-", sizeof(".bfpilot-previous-") - 1))
+    ++*(int *)value;
+  return 0;
+}
+
+static void check_replace(const http_request_t *request, const char *root,
+                          bfpilot_io_t *endpoint, const char *name, unsigned id_num,
+                          int status, const char *after) {
+  char final[1024], path[1024], revision[17], etag[BFPILOT_NET_ETAG_MAX];
+  assert(!join_path_checked(final, sizeof(final), root, name));
+  assert(!bfpilot_io_dav_file_version(endpoint, final, revision, etag));
+  char id[33];
+  snprintf(id, sizeof(id), "%032x", id_num);
+  assert(!upload_receipt_begin(id, 8));
+  assert(!remote_upload_request(request, id, root, final, "incoming", 8, 8, 0, revision));
+  assert(response_status == status);
+  check_receipt(id, status == 200 ? "complete" : status == 502 ? "unconfirmed" : "failed");
+  if (status == 502) {
+    const char *start = strstr(response, "\"path\":\"");
+    assert(start);
+    start += sizeof("\"path\":\"") - 1;
+    const char *end = strchr(start, '"');
+    assert(end && (size_t)(end - start) < sizeof(path));
+    memcpy(path, start, (size_t)(end - start));
+    path[end - start] = 0;
+    assert(strstr(path, "/.bfpilot-previous-"));
+    check_file(endpoint, path, "old123");
+  }
+  check_file(endpoint, final, after);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && strlen(argv[1]) < sizeof(((bfpilot_net_record_t *)0)->server));
   bfpilot_net_record_t record = {.protocol = "webdav", .base = "/media", .label = "Owned fixture"};
@@ -77,13 +121,13 @@ int main(int argc, char **argv) {
   assert(upload_receipt_begin(id, length) == 0);
   drop_response = 1;
   assert(remote_upload_request(&request, id, root, destination,
-                               (const char *)payload, length, length, 0) == -1);
+                               (const char *)payload, length, length, 0, "") == -1);
   assert(response_status == 200);
   drop_response = 0;
   check_receipt(id, "complete");
 
   assert(upload_receipt_begin(duplicate, 7) == 0);
-  assert(remote_upload_request(&request, duplicate, root, destination, "replace", 7, 7, 0) == 0);
+  assert(remote_upload_request(&request, duplicate, root, destination, "replace", 7, 7, 0, "") == 0);
   assert(response_status == 409);
   check_receipt(duplicate, "failed");
 
@@ -92,7 +136,7 @@ int main(int argc, char **argv) {
   assert(!shutdown(sockets[1], SHUT_WR));
   request.fd = sockets[0];
   assert(upload_receipt_begin(interrupted, length) == 0);
-  assert(remote_upload_request(&request, interrupted, root, cancelled, "partial", 7, length, 0) == 0);
+  assert(remote_upload_request(&request, interrupted, root, cancelled, "partial", 7, length, 0, "") == 0);
   check_receipt(interrupted, "failed");
   close(sockets[0]);
   close(sockets[1]);
@@ -336,6 +380,32 @@ int main(int argc, char **argv) {
   assert(bfpilot_net_read(net, "/second-profile/move-unconfirmed.bin", &st, 0, readback, 7) == 7);
   assert(!memcmp(readback, "unknown", 7));
   assert(!bfpilot_net_record_remove(other.id));
+
+  assert(!bfpilot_io_endpoint(root, &endpoint));
+  check_replace(&request, root, endpoint, "replace-ok.bin", 256, 200, "incoming");
+  check_replace(&request, root, endpoint, "replace-stale.bin", 257, 409, "new456");
+  check_replace(&request, root, endpoint, "replace-restore.bin", 258, 507, "old123");
+  stages = 0;
+  assert(!bfpilot_net_list(net, "/", count_previous, &stages) && !stages);
+  check_replace(&request, root, endpoint, "replace-race.bin", 259, 502, "concurrent");
+  check_replace(&request, root, endpoint, "replace-lost.bin", 260, 502, "incoming");
+  assert(!bfpilot_net_list(net, "/", count_previous, &stages) && stages == 2);
+
+  char copy_root[] = "/tmp/bfpilot-copy-replace-XXXXXX";
+  assert(mkdtemp(copy_root));
+  write_fixture(copy_root, "replace-copy.bin", "new copy", 8);
+  assert(!join_path_checked(copy.src, sizeof(copy.src), copy_root, "replace-copy.bin"));
+  snprintf(copy.dst, sizeof(copy.dst), "%s", root);
+  assert(!join_path_checked(selected, sizeof(selected), root, "replace-copy.bin"));
+  assert(!bfpilot_io_dav_file_version(endpoint, selected, copy.revision, tag.etag));
+  copy.is_move = 1;
+  copy.overwrite = 1;
+  assert(job_begin("move") && !remote_copy_run(&copy));
+  job_end(0, NULL);
+  check_file(endpoint, selected, "new copy");
+  assert(lstat(copy.src, &st) < 0 && errno == ENOENT);
+  assert(!rmdir(copy_root));
+  bfpilot_io_end(endpoint);
   bfpilot_net_close(net);
   assert(!bfpilot_net_record_remove(record.id));
   assert(!atomic_load(&g_job.busy));

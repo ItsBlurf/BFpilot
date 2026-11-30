@@ -1180,8 +1180,8 @@ int bfpilot_net_remove_staged_collection(bfpilot_net_t *net, const char *path) {
   return net_mutation_request(net, path, "DELETE", NULL);
 }
 
-int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,
-                       int replace) {
+static int net_rename(bfpilot_net_t *net, const char *from, const char *to,
+                      int replace, const char *etag) {
   if (!net || !child_path(from) || !child_path(to) || !strcmp(from, to))
     return -EINVAL;
   struct curl_slist *headers = NULL;
@@ -1200,11 +1200,28 @@ int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,
       rc = append_header(&headers, destination);
     if (!rc)
       rc = append_header(&headers, replace ? "Overwrite: T" : "Overwrite: F");
+    if (!rc && etag) {
+      char match[sizeof("If-Match: ") + NET_ETAG_MAX];
+      snprintf(match, sizeof(match), "If-Match: %s", etag);
+      rc = append_header(&headers, match);
+    }
   }
   if (!rc)
     rc = net_mutation_request(net, from, "MOVE", headers);
   curl_slist_free_all(headers);
   return rc;
+}
+
+int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,
+                       int replace) {
+  return net_rename(net, from, to, replace, NULL);
+}
+
+int bfpilot_net_dav_move_version(bfpilot_net_t *net, const char *from, const char *to,
+                                 const char *etag) {
+  if (!bfpilot_net_can_create_file(net) || !etag || !strong_etag(etag))
+    return -ENOTSUP;
+  return net_rename(net, from, to, 0, etag);
 }
 
 int bfpilot_net_dav_copy_file(bfpilot_net_t *source, const char *from, const char *etag,

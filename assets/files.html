@@ -3444,6 +3444,10 @@
       openPath(parentPath(previousPath), { revealPath: previousPath });
     }
 
+    function webdavRevision(path) {
+      return api('/api/fs/stat?davRevision=1&path=' + encodeURIComponent(path));
+    }
+
     async function executeTransfer(verb, entries, target) {
       let completed = true;
       for (const entry of entries) {
@@ -3463,34 +3467,31 @@
           }
         } catch (err) {
           if (err.errno === 17 || err.message === 'destination already exists') {
-            if (state.networkProtocols.length > 1 && /^\/net(\/|$)/.test(target)) {
-              toast('Choose an unused destination filename', 'err');
-              completed = false;
-              break;
-            }
             const filename = entry.name;
             const isDir = entry.dir;
             const typeStr = isDir ? formatText('Folder') : formatText('File');
             const actionStr = isDir ? formatText('Merge') : formatText('Overwrite');
-            if (confirm(formatText('{kind} conflict: "{name}" already exists in the target directory. {action}?', {kind:typeStr, name:filename, action:actionStr}))) {
-              try {
-                await postForm('/api/fs/' + verb, {
-                  src: source,
-                  dst: target,
-                  overwrite: '1'
-                });
-                pollJob();
-                const done = await waitJobIdle();
-                if (done.error) throw new Error(done.error);
-              } catch (retryErr) {
-                if ((retryErr.message || '').toLowerCase().includes('job')) pollJob();
-                toast(verb + ': ' + retryErr.message, 'err');
-                completed = false;
-                break;
+            try {
+              const fields = {src: source, dst: target, overwrite: '1'};
+              if (/^\/net\//.test(target)) {
+                if (isDir) throw new Error('Choose an unused destination folder name');
+                const reviewed = await webdavRevision(joinPath(target, baseName(source)));
+                if (!reviewed.exists) throw new Error('The destination changed. Check the folder before retrying.');
+                fields.revision = reviewed.revision;
               }
-            } else {
+              if (!confirm(formatText('{kind} conflict: "{name}" already exists in the target directory. {action}?', {kind:typeStr, name:filename, action:actionStr}))) {
+                completed = false;
+                continue;
+              }
+              await postForm('/api/fs/' + verb, fields);
+              pollJob();
+              const done = await waitJobIdle();
+              if (done.error) throw new Error(done.error);
+            } catch (retryErr) {
+              if ((retryErr.message || '').toLowerCase().includes('job')) pollJob();
+              toast(verb + ': ' + retryErr.message, 'err');
               completed = false;
-              continue;
+              break;
             }
           } else {
             if ((err.message || '').toLowerCase().includes('job')) pollJob();
@@ -4224,16 +4225,17 @@
       return { state: 'unconfirmed' };
     }
 
-    function uploadOne(file, relPath, onProgress, uniqueDestination) {
+    function uploadOne(file, relPath, onProgress, destination, unique, revision) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         const random = window.crypto && typeof window.crypto.getRandomValues === 'function';
         const uploadId = random ? Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
           byte => ('0' + byte.toString(16)).slice(-2)).join('') : '';
-        let url = '/api/fs/upload?path=' + encodeURIComponent(uniqueDestination || state.path) +
+        let url = '/api/fs/upload?path=' + encodeURIComponent(destination) +
           '&filename=' + encodeURIComponent(file.name);
         if (relPath) url += '&relpath=' + encodeURIComponent(relPath);
-        if (uniqueDestination) url += '&unique=1';
+        if (unique) url += '&unique=1';
+        if (revision) url += '&revision=' + encodeURIComponent(revision);
         if (uploadId) url += '&uploadId=' + uploadId;
         let replyTimer;
         let recovering = false;
@@ -4308,6 +4310,8 @@
         return { file: item, relPath: relative };
       }).filter((item) => item.file);
       if (!uploads.length) return;
+      const destination = uniqueDestination || state.path;
+      const reviewWebDAV = !uniqueDestination && state.networkProtocol === 'webdav';
       state.uploadBusy = true;
       state.uploadAbort = false;
       state.uploadXhr = null;
@@ -4315,6 +4319,8 @@
       let failed = 0;
       let unconfirmed = false;
       let uniqueLocation = '';
+      let previousLocation = '';
+      let skipped = 0;
       let attempted = 0;
       let uploadedBytes = 0;
       const totalBytes = uploads.reduce((sum, item) =>
@@ -4331,11 +4337,25 @@
         const relPath = uploads[index].relPath || '';
         attempted++;
         try {
+          let revision = '';
+          if (reviewWebDAV) {
+            const path = joinPath(relPath ? joinPath(destination, relPath) : destination, file.name);
+            const reviewed = await webdavRevision(path);
+            if (state.uploadAbort) break;
+            if (reviewed.exists) {
+              if (!confirm(formatText('Replace "{name}" on this WebDAV connection?', {name: file.name}))) {
+                skipped++;
+                continue;
+              }
+              revision = reviewed.revision;
+            }
+          }
           const receipt = await uploadOne(file, relPath, (loaded) => {
             updateUploadJob(uploadedBytes + loaded, totalBytes, startedAt,
               index, uploads.length, file.name, failed, state.uploadAbort);
-          }, uniqueDestination);
+          }, destination, Boolean(uniqueDestination), revision);
           if (uniqueDestination) uniqueLocation = receipt.path || '';
+          if (receipt.previousPath) previousLocation = receipt.previousPath;
           ok++;
           uploadedBytes += file.size || 0;
           updateUploadJob(uploadedBytes, totalBytes, startedAt,
@@ -4376,8 +4396,11 @@
         toast(formatText('Upload cancelled after ') + ok + formatText(' file(s)'), 'err');
       } else if (uniqueLocation) {
         toast(formatText('Uploaded to ') + uniqueLocation, 'ok');
+      } else if (previousLocation) {
+        toast(formatText('Previous file retained at ') + previousLocation, 'ok');
       } else {
-        toast(ok + formatText(' uploaded') + (failed ? ', ' + failed + formatText(' failed') : ''), failed ? 'err' : 'ok');
+        toast(ok + formatText(' uploaded') + (failed ? ', ' + failed + formatText(' failed') : '') +
+          (skipped ? ', ' + skipped + formatText(' skipped') : ''), failed ? 'err' : 'ok');
       }
       setTimeout(() => {
         if (!state.uploadBusy && !state.jobTimer && !state.jobHideTimer) {

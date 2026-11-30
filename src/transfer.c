@@ -1307,9 +1307,14 @@ merge_staged_tree(const char *staged, const char *destination,
 struct copy_arg {
   char src[1024];
   char dst[1024];
+  char revision[17];
   int  is_move;
   int  overwrite;
 };
+
+static int dav_revision_valid(const char *revision) {
+  return strlen(revision) == 16 && strspn(revision, "0123456789abcdef") == 16;
+}
 
 #include "remote_jobs.inc"
 
@@ -2012,6 +2017,28 @@ stat_request(const http_request_t *req) {
      !path_is_safe(path)) {
     return serve_error(req, 400, "missing or unsafe path");
   }
+#ifdef BFPILOT_ENABLE_NET_READ
+  char query[4];
+  if(websrv_get_query_arg(req, "davRevision", query, sizeof(query))) {
+    if(strcmp(query, "1") || !bfpilot_io_network_path(path))
+      return serve_error(req, 400, "a WebDAV file path is required");
+    bfpilot_io_t *endpoint = NULL;
+    char revision[17], etag[BFPILOT_NET_ETAG_MAX];
+    int rc = bfpilot_io_endpoint(path, &endpoint);
+    if(!rc) rc = bfpilot_io_dav_file_version(endpoint, path, revision, etag);
+    bfpilot_io_end(endpoint);
+    if(rc == -ENOENT) {
+      static const char missing[] = "{\"ok\":true,\"exists\":false}";
+      return websrv_send(req->fd, 200, "application/json", missing, sizeof(missing) - 1);
+    }
+    if(rc == -ENOTSUP)
+      return serve_error(req, 409, "Replacing this destination requires a regular WebDAV file with a strong revision");
+    if(rc) return serve_error(req, 502, strerror(-rc));
+    char reply[96];
+    snprintf(reply, sizeof(reply), "{\"ok\":true,\"exists\":true,\"revision\":\"%s\"}", revision);
+    return websrv_send(req->fd, 200, "application/json", reply, strlen(reply));
+  }
+#endif
   struct stat st;
   fs_total_info_t fs = {0};
   int remote = bfpilot_io_virtual_path(path);
@@ -2577,15 +2604,18 @@ update_shortcut_request(const http_request_t *req, enum shortcut_action action) 
 
 static int
 spawn_copy_or_move_values(const http_request_t *req, int is_move,
-                          const char *src, const char *dst, int overwrite) {
+                          const char *src, const char *dst, int overwrite,
+                          const char *revision) {
   if(!path_is_safe(src) || !path_is_safe(dst)) {
     return serve_error(req, 400, "bad src/dst");
   }
   if(!strcmp(src, dst)) return serve_error(req, 400, "src == dst");
   if(is_move && bfpilot_io_network_path(src) && !bfpilot_io_virtual_path(dst))
     return serve_error(req, 409, "Choose a WebDAV or SMB destination for this move. Use Copy for local storage.");
-  if(overwrite && bfpilot_io_network_path(dst))
-    return serve_error(req, 409, "This connection requires an unused destination filename");
+  if(*revision && (!overwrite || !bfpilot_io_network_path(dst) || !dav_revision_valid(revision)))
+    return serve_error(req, 400, "invalid WebDAV replacement revision");
+  if(overwrite && bfpilot_io_network_path(dst) && !*revision)
+    return serve_error(req, 409, "Review the destination revision before replacing a WebDAV file");
 
   const char *base = path_basename(src);
   char final_dst[1024];
@@ -2613,6 +2643,7 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   snprintf(a->dst, sizeof(a->dst), "%s", dst);
   a->is_move = is_move;
   a->overwrite = overwrite;
+  snprintf(a->revision, sizeof(a->revision), "%s", revision);
 
   pthread_t t;
   pthread_attr_t at;
@@ -2650,7 +2681,7 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
 
 static int
 spawn_copy_or_move(const http_request_t *req, int is_move) {
-  char src[1024], dst[1024], overwrite_text[16];
+  char src[1024], dst[1024], overwrite_text[16], revision[17] = {0};
   if(!websrv_get_query_arg(req, "src", src, sizeof(src)) ||
      !websrv_get_query_arg(req, "dst", dst, sizeof(dst))) {
     return serve_error(req, 400, "bad src/dst");
@@ -2659,7 +2690,10 @@ spawn_copy_or_move(const http_request_t *req, int is_move) {
                                        sizeof(overwrite_text))
                       ? atoi(overwrite_text)
                       : 0;
-  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite);
+  errno = 0;
+  if(!websrv_get_query_arg(req, "revision", revision, sizeof(revision)) && errno)
+    return serve_error(req, 400, "invalid WebDAV replacement revision");
+  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision);
 }
 
 
@@ -4136,7 +4170,7 @@ transfer_action_post_request(const http_request_t *req, const char *url,
     if(json_append(&b,"{\"ok\":true,\"id\":")!=0||json_string(&b,record.id)!=0||json_append(&b,"}")!=0){free(b.data);return -1;}
     return serve_owned(req,200,b.data,b.len);
   } else if(!strcmp(url, "/api/fs/copy") || !strcmp(url, "/api/fs/move")) {
-    char src[1024], dst[1024], overwrite_text[16];
+    char src[1024], dst[1024], overwrite_text[16], revision[17] = {0};
     if(!form_get_arg(body, "src", src, sizeof(src)) ||
        !form_get_arg(body, "dst", dst, sizeof(dst))) {
       free(body);
@@ -4146,8 +4180,13 @@ transfer_action_post_request(const http_request_t *req, const char *url,
                                  sizeof(overwrite_text))
                         ? atoi(overwrite_text)
                         : 0;
+    errno = 0;
+    if(!form_get_arg(body, "revision", revision, sizeof(revision)) && errno) {
+      free(body);
+      return serve_error(req, 400, "invalid WebDAV replacement revision");
+    }
     rc = spawn_copy_or_move_values(req, !strcmp(url, "/api/fs/move"),
-                                   src, dst, overwrite);
+                                   src, dst, overwrite, revision);
   } else if(!strcmp(url, "/api/fs/delete")) {
     char path[1024], recursive_text[16];
     if(!form_get_arg(body, "path", path, sizeof(path))) {
@@ -5554,6 +5593,14 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     websrv_conn_set_keep_alive(0);
     return serve_error(req, 400, "invalid server-generated FTP upload target");
   }
+  char revision[17] = {0};
+  errno = 0;
+  int has_revision = websrv_get_query_arg(req, "revision", revision, sizeof(revision));
+  if((has_revision && (unique_ftp || !bfpilot_io_network_path(dest) || !dav_revision_valid(revision))) ||
+     (!has_revision && errno)) {
+    websrv_conn_set_keep_alive(0);
+    return serve_error(req, 400, "invalid WebDAV replacement revision");
+  }
   snprintf(dir, sizeof(dir), "%s", dest);
   size_t dlen = strlen(dir);
   while(dlen > 1 && dir[dlen - 1] == '/') dir[--dlen] = 0;
@@ -5598,7 +5645,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   }
   if(bfpilot_io_virtual_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,
-                                  initial_size, content_size, unique_ftp);
+                                  initial_size, content_size, unique_ftp, revision);
   if(!job_begin("upload")) {
     upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
     drain_body(req->fd, initial_size, content_size);
