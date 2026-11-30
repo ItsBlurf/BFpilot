@@ -1,9 +1,19 @@
 /* Execute exact production manifest code under a test-only data-root override. */
 #include "../src/paths.h"
+#include <sys/statvfs.h>
 #undef BFPILOT_ARCHIVE_INTEGRATED_DIR
 #define BFPILOT_ARCHIVE_INTEGRATED_DIR "/data/test/bfpilot-manifest-controls-r8"
+static int test_statvfs(const char *, struct statvfs *);
+#define statvfs(path, value) test_statvfs(path, value)
 #include "../src/archive_worker.cpp"
+#undef statvfs
 #include <ps5/payload.h>
+static bool simulate_capacity;
+static struct statvfs capacity;
+static int test_statvfs(const char *path, struct statvfs *value) {
+ if(!simulate_capacity)return statvfs(path,value);
+ *value=capacity;return 0;
+}
 static bool fail_sync=false;
 extern "C" int bfpilot_full_archive_ack(uint64_t){return 0;}
 extern "C" int __real_fsync(int);
@@ -21,6 +31,15 @@ int main(){
  g_status.destination=root+"/published";g_status.stage=stage;
  int rc=SaveActiveFullArchive(12345);
  ActiveFullArchive active;std::string error,original;
+ simulate_capacity=true;
+ capacity.f_frsize=65536;capacity.f_bavail=2416;
+ check("archive accepts small output below the old reserve",
+       CheckDestinationSpace(stage,697072,"zip",error));
+ check("archive accepts exact available space",
+       CheckDestinationSpace(stage,158334976,"7z",error));
+ check("archive rejects output above available space",
+       !CheckDestinationSpace(stage,158334977,"7z",error) && errno==ENOSPC);
+ simulate_capacity=false;error.clear();
  bool loaded=LoadActiveFullArchive(active,error);
  check("durable marker roundtrip exact ownership",rc==0 && loaded && active.id==12345 && active.stage==stage && active.source==g_status.source && active.destination==g_status.destination);
  if(!ReadSmallFile(BFPILOT_FULL_ACTIVE,original,16384))return 5;

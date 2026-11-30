@@ -75,7 +75,6 @@ extern "C" int posix_fallocate(int fd, off_t offset, off_t len);
 #define BFPILOT_ARCHIVE_IO_ALIGNMENT 0x4000U
 #define BFPILOT_ARCHIVE_WRITEBACK_SYNC_BYTES (256ULL * 1024ULL * 1024ULL)
 #define BFPILOT_ARCHIVE_PREALLOC_MIN_SIZE (64ULL * 1024ULL * 1024ULL)
-#define BFPILOT_ARCHIVE_SPACE_MARGIN_BYTES (256ULL * 1024ULL * 1024ULL)
 #define BFPILOT_ZIP_MAX_ENTRIES 250000ULL
 #define BFPILOT_ZIP_MAX_MEMBER_PATH 1024U
 #define BFPILOT_7Z_MAX_ENTRIES 250000U
@@ -578,30 +577,23 @@ CheckDestinationSpace(const std::string &path, unsigned long long required,
       block != 0 && vfs.f_bavail > ULLONG_MAX / block
           ? ULLONG_MAX
           : (unsigned long long)vfs.f_bavail * block;
-  unsigned long long needed =
-      required > ULLONG_MAX - BFPILOT_ARCHIVE_SPACE_MARGIN_BYTES
-          ? ULLONG_MAX
-          : required + BFPILOT_ARCHIVE_SPACE_MARGIN_BYTES;
-
-  if(available < needed) {
+  // The reported available blocks already exclude the filesystem reserve.
+  // Allocation, writes and sync still detect changes after this check.
+  if(available < required) {
     char buf[256];
     snprintf(buf, sizeof(buf),
              "not enough free space for %s extraction: need %llu bytes, "
              "available %llu bytes",
-             context ? context : "archive", needed, available);
+             context ? context : "archive", required, available);
     error = buf;
-    LogLine("archive space check failed context=%s path=%s required=%llu "
-            "needed=%llu available=%llu",
-            context ? context : "output", path.c_str(), required, needed,
-            available);
+    LogLine("archive space check failed context=%s path=%s required=%llu available=%llu",
+            context ? context : "output", path.c_str(), required, available);
     errno = ENOSPC;
     return false;
   }
 
-  LogLine("archive space check ok context=%s path=%s required=%llu needed=%llu "
-          "available=%llu",
-          context ? context : "output", path.c_str(), required, needed,
-          available);
+  LogLine("archive space check ok context=%s path=%s required=%llu available=%llu",
+          context ? context : "output", path.c_str(), required, available);
   return true;
 }
 
