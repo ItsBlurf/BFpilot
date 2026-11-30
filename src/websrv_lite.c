@@ -149,10 +149,11 @@ websrv_conn_get_keep_alive(void) {
 }
 
 
-int
-websrv_send_headers(int fd, int status, const char *mime, size_t size,
-                    const char *extra) {
-  char header[1024];
+static int
+send_response(int fd, int status, const char *mime, size_t size,
+              const char *extra, const void *body) {
+  char response[1400];
+  const size_t header_capacity = 1024;
   const char *conn = g_tls_keep_alive ? "keep-alive" : "close";
   char clean_extra[512] = {0};
   if(extra && *extra) {
@@ -165,7 +166,7 @@ websrv_send_headers(int fd, int status, const char *mime, size_t size,
     }
     clean_extra[elen] = '\0';
   }
-  int n = snprintf(header, sizeof(header),
+  int n = snprintf(response, header_capacity,
                    "HTTP/1.1 %d %s\r\n"
                    "Connection: %s\r\n"
                    "X-Content-Type-Options: nosniff\r\n"
@@ -181,8 +182,22 @@ websrv_send_headers(int fd, int status, const char *mime, size_t size,
                    mime ? mime : "application/octet-stream",
                    (unsigned long)size,
                    clean_extra);
-  if(n < 0 || (size_t)n >= sizeof(header)) return -1;
-  return websrv_write_all(fd, header, (size_t)n);
+  if(n < 0 || (size_t)n >= header_capacity) return -1;
+  size_t header_size = (size_t)n;
+  if(body && size && size <= sizeof(response) - header_size) {
+    /* Send small replies together so the body need not wait for a TCP ACK. */
+    memcpy(response + header_size, body, size);
+    return websrv_write_all(fd, response, header_size + size);
+  }
+  if(websrv_write_all(fd, response, header_size) != 0) return -1;
+  return body && size ? websrv_write_all(fd, body, size) : 0;
+}
+
+
+int
+websrv_send_headers(int fd, int status, const char *mime, size_t size,
+                    const char *extra) {
+  return send_response(fd, status, mime, size, extra, NULL);
 }
 
 
@@ -255,18 +270,17 @@ websrv_send(int fd, int status, const char *mime,
       size_t length;
       unsigned char *encoded = web_gzip_smaller(data, size, &length);
       if(encoded) {
-        int rc = websrv_send_headers(fd, status, mime, length,
-                                     "Vary: Accept-Encoding\r\nContent-Encoding: gzip\r\n");
-        if(!rc) rc = websrv_write_all(fd, encoded, length);
+        int rc = send_response(fd, status, mime, length,
+                               "Vary: Accept-Encoding\r\nContent-Encoding: gzip\r\n",
+                               encoded);
         free(encoded);
         return rc;
       }
     }
   }
 #endif
-  if(websrv_send_headers(fd, status, mime, size, extra) != 0) return -1;
-  if(size == 0) return 0;
-  return websrv_write_all(fd, data, size);
+  if(!data && size) return -1;
+  return send_response(fd, status, mime, size, extra, data);
 }
 
 
