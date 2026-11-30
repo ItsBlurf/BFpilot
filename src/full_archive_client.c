@@ -164,7 +164,9 @@ int bfpilot_full_archive_ack(uint64_t task_id) {
   if(!rc && (frame.type!=24 || frame.size!=0))rc=-EPROTO;
   close(c.fd);return rc;
 }
-static int ensure_service(void) {
+static int ensure_service(const bfpilot_full_archive_callbacks_t *callbacks) {
+  if(callbacks && callbacks->cancelled && callbacks->cancelled(callbacks->context))
+    return -ECANCELED;
   int rc=ping_service();
   if(!rc)return 0;
   if(rc!=-ENOENT && rc!=-ECONNREFUSED)return rc;
@@ -172,12 +174,25 @@ static int ensure_service(void) {
   rc=bfpilot_launch_payload_memory(bfpilot_full_archive_elf,
       (size_t)(bfpilot_full_archive_elf_end-bfpilot_full_archive_elf),"BFpilot archive service");
   if(rc)return rc;
-  for(unsigned attempt=0;attempt<100;attempt++) {
-    usleep(100000);rc=ping_service();
+  const long started_ms=now_ms();
+  if(!started_ms)return -EIO;
+  const long deadline=started_ms+10000;
+  const long fast_poll_until=started_ms+400;
+  for(;;) {
+    if(callbacks && callbacks->cancelled && callbacks->cancelled(callbacks->context))
+      return -ECANCELED;
+    rc=ping_service();
     if(!rc)return 0;
     if(rc!=-ENOENT && rc!=-ECONNREFUSED)return rc;
+    const long current_ms=now_ms();
+    if(!current_ms)return -EIO;
+    const long remaining_ms=deadline-current_ms;
+    if(remaining_ms<=0)return -ETIMEDOUT;
+    /* Check promptly during normal startup, then back off until the deadline. */
+    const long delay_ms=current_ms<fast_poll_until?20:100;
+    const long sleep_ms=delay_ms<remaining_ms?delay_ms:remaining_ms;
+    usleep((useconds_t)(sleep_ms*1000));
   }
-  return -ETIMEDOUT;
 #else
   return rc;
 #endif
@@ -308,8 +323,12 @@ int bfpilot_full_archive_extract(const char *source,const char *destination,
   if(!password)password="";
   size_t sl=strlen(source),dl=strlen(destination),pl=strlen(password);
   if(sl>1023 || dl>1023 || pl>511)return -ENAMETOOLONG;
-  int rc=ensure_service();
-  if(rc){if(error && error_size)snprintf(error,error_size,"archive service unavailable: %s",strerror(-rc));return rc;}
+  int rc=ensure_service(callbacks);
+  if(rc){
+    if(rc!=-ECANCELED && error && error_size)
+      snprintf(error,error_size,"archive service unavailable: %s",strerror(-rc));
+    return rc;
+  }
   connection_t c;rc=connect_service(&c);if(rc)return rc;
   c.callbacks=callbacks;
   bfpilot_log("full archive service request id=%llu source=%s stage=%s",
