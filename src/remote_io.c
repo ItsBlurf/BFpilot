@@ -256,6 +256,10 @@ int bfpilot_io_can_create_file(const bfpilot_io_t *endpoint) {
   return endpoint && bfpilot_net_can_create_file(endpoint->network);
 }
 
+int bfpilot_io_is_ftp(const bfpilot_io_t *endpoint) {
+  return endpoint && bfpilot_net_is_ftp(endpoint->network);
+}
+
 int bfpilot_io_ftp_rename_approved(bfpilot_io_t *endpoint, const char *source,
                                  const char *destination) {
   if (!endpoint || !endpoint->network)
@@ -280,7 +284,7 @@ int bfpilot_io_store_new(bfpilot_io_t *endpoint, const char *path, off_t length,
 int bfpilot_io_store_named_ftp(bfpilot_io_t *endpoint, const char *path, off_t length,
                                ssize_t (*read)(void *, size_t, void *),
                                int (*cancelled)(void *), int (*remember)(void *, const char *),
-                               void *context,
+                               int (*ready)(void *), int overwrite, void *context,
                                char *staged, size_t capacity) {
   if (!endpoint || !endpoint->network) return -ENOTSUP;
   const char *relative = network_relative(endpoint, path);
@@ -288,7 +292,8 @@ int bfpilot_io_store_named_ftp(bfpilot_io_t *endpoint, const char *path, off_t l
   size_t prefix = strlen(endpoint->prefix);
   if (capacity <= prefix) return -ENAMETOOLONG;
   int rc = bfpilot_net_store_named_ftp(endpoint->network, relative, length, read,
-                                       cancelled, remember, context, staged + prefix, capacity - prefix);
+                                       cancelled, remember, ready, overwrite, context,
+                                       staged + prefix, capacity - prefix);
   if (staged[prefix]) memcpy(staged, endpoint->prefix, prefix);
   return rc;
 }

@@ -19,6 +19,7 @@ struct remote_copy {
   unsigned long long space_available;
 #ifdef BFPILOT_ENABLE_NET_READ
   char moved_etag[BFPILOT_NET_ETAG_MAX];
+  int ftp_copy, ftp_overwrite;
 #endif
 };
 static int remote_cancelled(void *context) {
@@ -91,6 +92,41 @@ static ssize_t remote_copy_upload_read(void *buffer, size_t size, void *context)
   }
   return count;
 }
+
+struct remote_copy_input {
+  bfpilot_io_file_t *file;
+  const struct stat *expected;
+  uint64_t identity;
+  int guarded;
+};
+
+static int remote_copy_verify_input(struct remote_copy_input *input) {
+  struct stat observed;
+  int rc;
+  if (input->guarded) {
+    uint64_t identity;
+    rc = bfpilot_io_source_fstat(input->file, &observed, &identity);
+    if (!rc && identity != input->identity) rc = -ESTALE;
+  } else {
+    rc = bfpilot_io_fstat(input->file, &observed);
+  }
+  if (!rc && !remote_identity(input->expected, &observed, 1)) rc = -EAGAIN;
+  return rc;
+}
+
+static ssize_t remote_copy_ftp_read(void *buffer, size_t size, void *context) {
+  struct remote_copy_input *input = context;
+  return remote_copy_upload_read(buffer, size, input->file);
+}
+
+static int remote_copy_ftp_ready(void *context) {
+  struct remote_copy_input *input = context;
+  if (job_cancelled()) return -ECANCELED;
+  unsigned char extra;
+  ssize_t count = bfpilot_io_read(input->file, &extra, 1);
+  if (count) return count < 0 ? (int)count : -EAGAIN;
+  return remote_copy_verify_input(input);
+}
 #endif
 
 static int remote_copy_file(struct remote_copy *copy, const char *source,
@@ -160,7 +196,23 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       job_set_error("Moving between connections requires a strong WebDAV source revision. Copy the file instead.");
   }
   streamed = bfpilot_io_can_create_file(copy->destination);
-  if (!rc && streamed) {
+  struct remote_copy_input input = {in, expected, source_identity, guarded_source};
+  if (copy->ftp_copy) streamed = 1;
+  if (!rc && copy->ftp_copy) {
+    char retained[1024] = {0};
+    job_set_current("Copying to an FTP staging folder");
+    rc = bfpilot_io_store_named_ftp(copy->destination, destination, expected->st_size,
+                                   remote_copy_ftp_read, remote_cancelled, NULL,
+                                   remote_copy_ftp_ready, copy->ftp_overwrite,
+                                   &input, retained, sizeof(retained));
+    if (!rc) {
+      atomic_fetch_add(&g_job.written_bytes, (long)expected->st_size);
+      job_set_current("Published FTP file");
+    } else if (rc == -EINPROGRESS) {
+      job_set_current(retained);
+      job_set_error("FTP copy could not be confirmed. Check the destination and stage %s", retained);
+    }
+  } else if (!rc && streamed) {
     if (job_cancelled())
       rc = -ECANCELED;
     else {
@@ -235,24 +287,24 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       atomic_fetch_add(&g_job.copied_bytes, (long)n);
     }
   }
-  if (!rc && !server_copied) {
+  int verify_after_copy = 1;
+#ifdef BFPILOT_ENABLE_NET_READ
+  verify_after_copy = !copy->ftp_copy;
+#endif
+  if (!rc && verify_after_copy && !server_copied) {
     unsigned char extra;
     ssize_t n = bfpilot_io_read(in, &extra, 1);
     if (n != 0)
       rc = n < 0 ? (int)n : -EAGAIN;
   }
-  if (!rc) {
+  if (!rc && verify_after_copy) {
 #ifdef BFPILOT_ENABLE_NET_READ
-    if (guarded_source) {
-      uint64_t observed_identity;
-      rc = bfpilot_io_source_fstat(in, &opened, &observed_identity);
-      if (!rc && observed_identity != source_identity)
-        rc = -ESTALE;
-    } else
-#endif
-      rc = bfpilot_io_fstat(in, &opened);
+    rc = remote_copy_verify_input(&input);
+#else
+    rc = bfpilot_io_fstat(in, &opened);
     if (!rc && !remote_identity(expected, &opened, 1))
       rc = -EAGAIN;
+#endif
   }
   if (!rc && !streamed)
     rc = bfpilot_io_chmod_file(out, 0777);
@@ -711,10 +763,23 @@ static int remote_copy_run(struct copy_arg *arg) {
     job_set_error("Choose a file to move between connections. Use Copy for folders.");
     rc = -ENOTSUP;
   }
-  int dav_collection = 0;
+  int dav_collection = 0, ftp_copy = 0;
 #ifdef BFPILOT_ENABLE_NET_READ
-  if (!rc && bfpilot_io_network_path(arg->dst) &&
-      (!bfpilot_io_can_create_file(copy.destination) || (arg->overwrite && !dav_replace))) {
+  if (!rc && bfpilot_io_is_ftp(copy.destination)) {
+    if (arg->is_move || dav_replace || !S_ISREG(source.st_mode)) {
+      job_set_error("Choose regular files and use Copy to transfer them to FTP.");
+      rc = -ENOTSUP;
+    } else if (!arg->ftp_publish) {
+      job_set_error("Confirm publication by FTP server rename before copying.");
+      rc = -ENOTSUP;
+    } else {
+      ftp_copy = copy.ftp_copy = 1;
+      copy.ftp_overwrite = arg->overwrite;
+    }
+  } else if (!rc && arg->ftp_publish) {
+    rc = -EINVAL;
+  } else if (!rc && bfpilot_io_network_path(arg->dst) &&
+             (!bfpilot_io_can_create_file(copy.destination) || (arg->overwrite && !dav_replace))) {
     job_set_error("This connection requires a WebDAV destination with an unused name");
     rc = -ENOTSUP;
   }
@@ -728,7 +793,7 @@ static int remote_copy_run(struct copy_arg *arg) {
     rc = -EPERM;
   if (!rc && !S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode))
     rc = -ENOTSUP;
-  if (!rc)
+  if (!rc && !ftp_copy)
     rc = bfpilot_io_mkdirs(copy.destination, arg->dst, 0777);
   if (!rc)
     rc = bfpilot_io_lstat(copy.destination, arg->dst, &target);
@@ -802,6 +867,13 @@ static int remote_copy_run(struct copy_arg *arg) {
     g_job.destination_dev = bfpilot_io_remote(copy.destination)?0:target.st_dev;
     pthread_mutex_unlock(&g_job.lock);
     atomic_store(&g_job.total_known, 0);
+  }
+  if (!rc && ftp_copy) {
+    rc = remote_copy_file(&copy, arg->src, final, &source);
+    atomic_store(&g_job.total_known, 1);
+    bfpilot_io_end(copy.source);
+    bfpilot_io_end(copy.destination);
+    return rc;
   }
   int renamed = 0;
   if (!rc && arg->is_move && !merge && bfpilot_io_remote(copy.source) &&

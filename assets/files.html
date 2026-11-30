@@ -2189,7 +2189,7 @@
         ? 'SMB uses signing or encryption unless unsigned access is enabled.'
         : el('network-protocol').value === 'webdav'
           ? 'HTTP WebDAV uses an unencrypted connection. Uploads require unused filenames.'
-          : 'FTP uses an unencrypted connection. Uploads and renaming are currently unavailable.';
+          : 'FTP uses an unencrypted connection. Copies and uploads publish by server rename.';
     }
 
     function entryPermissions(entry, compact = false) {
@@ -2812,8 +2812,12 @@
         return clipboard.entries.every(entry => currentShareRoot(entryPath(entry)) === root ||
           (entry.protocol === 'webdav' && !entry.dir && !entry.link));
       }
-      return !state.readOnly || (state.networkProtocol !== 'ftp' && clipboard.entries.every(entry =>
-        entry.dir ? state.networkActions.copyFolder : state.networkActions.upload));
+      if (state.networkProtocol === 'ftp') {
+        return clipboard.verb === 'copy' && state.networkActions.upload &&
+          clipboard.entries.every(entry => !entry.dir && !entry.link);
+      }
+      return !state.readOnly || clipboard.entries.every(entry =>
+        entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
     }
 
     function stageClipboard(verb) {
@@ -3454,6 +3458,31 @@
     }
 
     async function executeTransfer(verb, entries, target) {
+      const targetRoot = currentShareRoot(target);
+      let ftp = false;
+      if (targetRoot.startsWith('/net/')) {
+        if (targetRoot === currentShareRoot()) {
+          ftp = state.networkProtocol === 'ftp';
+        } else {
+          try {
+            const data = await api('/api/fs/net/connections');
+            ftp = (data.connections || []).some(record =>
+              record.path === targetRoot && record.protocol === 'ftp');
+          } catch (err) {
+            toast(verb + ': ' + err.message, 'err');
+            return false;
+          }
+        }
+      }
+      if (ftp) {
+        if (verb !== 'copy' || entries.some(entry => entry.dir || entry.link)) {
+          toast('Choose regular files and use Copy to transfer them to FTP.', 'err');
+          return false;
+        }
+        if (!confirm('Copy by FTP server rename? The server may replace a file created by another client while the copy is running.')) {
+          return false;
+        }
+      }
       let completed = true;
       for (const entry of entries) {
         const source = entryPath(entry);
@@ -3461,7 +3490,8 @@
           await postForm('/api/fs/' + verb, {
             src: source,
             dst: target,
-            overwrite: '0'
+            overwrite: '0',
+            ...(ftp ? {ftpPublish: '1'} : {})
           });
           pollJob();
           const done = await waitJobIdle();
@@ -3478,7 +3508,9 @@
             const actionStr = isDir ? formatText('Merge') : formatText('Overwrite');
             try {
               const fields = {src: source, dst: target, overwrite: '1'};
-              if (/^\/net\//.test(target)) {
+              if (ftp) {
+                fields.ftpPublish = '1';
+              } else if (targetRoot.startsWith('/net/')) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
                 const reviewed = await webdavRevision(joinPath(target, baseName(source)));
                 if (!reviewed.exists) throw new Error('The destination changed. Check the folder before retrying.');

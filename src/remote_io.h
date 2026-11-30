@@ -28,6 +28,7 @@ int bfpilot_io_space(bfpilot_io_t *, const char *, bfpilot_io_space_t *);
 int bfpilot_io_mkdirs(bfpilot_io_t *, const char *, mode_t);
 #ifdef BFPILOT_ENABLE_NET_READ
 int bfpilot_io_can_create_file(const bfpilot_io_t *);
+int bfpilot_io_is_ftp(const bfpilot_io_t *);
 int bfpilot_io_ftp_rename_approved(bfpilot_io_t *, const char *, const char *);
 int bfpilot_io_ftp_text_get(bfpilot_io_t *, const char *, size_t, char **, size_t *, uint64_t *);
 int bfpilot_io_ftp_text_put(bfpilot_io_t *, const char *, const char *, size_t,
@@ -36,7 +37,7 @@ int bfpilot_io_ftp_begin_tree_delete(bfpilot_io_t *, const char *, int (*cancell
 int bfpilot_io_store_named_ftp(bfpilot_io_t *, const char *, off_t,
                                ssize_t (*read)(void *, size_t, void *),
                                int (*cancelled)(void *), int (*remember)(void *, const char *),
-                               void *, char *, size_t);
+                               int (*ready)(void *), int overwrite, void *, char *, size_t);
 int bfpilot_io_store_new(bfpilot_io_t *, const char *, off_t,
                         ssize_t (*read)(void *, size_t, void *),
                         int (*cancelled)(void *), void *);

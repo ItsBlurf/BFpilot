@@ -30,6 +30,7 @@ typedef ssize_t (*bfpilot_net_source_t)(void *, size_t, void *);
 int bfpilot_net_open(const bfpilot_net_config_t *, bfpilot_net_t **);
 void bfpilot_net_close(bfpilot_net_t *);
 int bfpilot_net_can_create_file(const bfpilot_net_t *);
+int bfpilot_net_is_ftp(const bfpilot_net_t *);
 int bfpilot_net_list(bfpilot_net_t *, const char *, bfpilot_net_entry_t, void *);
 int bfpilot_net_stat(bfpilot_net_t *, const char *, struct stat *);
 int bfpilot_net_source_stat(bfpilot_net_t *, const char *, struct stat *,
@@ -61,10 +62,12 @@ int bfpilot_net_dav_copy_file(bfpilot_net_t *source, const char *from, const cha
 int bfpilot_net_store(bfpilot_net_t *, const char *, off_t, int create_only,
                       bfpilot_net_source_t, int (*cancelled)(void *), void *);
 /* Publish from an owned FTP staging directory after explicit overwrite approval.
+ * The optional ready callback checks the source before publication.
  * An unconfirmed result can retain the staging directory named in staged. */
 int bfpilot_net_store_named_ftp(bfpilot_net_t *, const char *path, off_t,
                                 bfpilot_net_source_t, int (*cancelled)(void *),
-                                int (*remember)(void *, const char *), void *,
+                                int (*remember)(void *, const char *),
+                                int (*ready)(void *), int overwrite, void *,
                                 char *staged, size_t capacity);
 #define BFPILOT_FTP_STORED_MAX 320
 int bfpilot_net_can_store_unique_ftp(void);

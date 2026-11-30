@@ -147,6 +147,10 @@ int bfpilot_net_can_create_file(const bfpilot_net_t *net) {
   return net && net->protocol == BFPILOT_NET_WEBDAV;
 }
 
+int bfpilot_net_is_ftp(const bfpilot_net_t *net) {
+  return net && net->protocol == BFPILOT_NET_FTP;
+}
+
 static int resource_path(const bfpilot_net_t *net, const char *path,
                          char out[NET_PATH_MAX]) {
   if (!valid_path(path))
@@ -1577,10 +1581,21 @@ static int ftp_join_child(char *path, size_t capacity, const char *parent,
   return n >= 0 && (size_t)n < capacity ? 0 : -ENAMETOOLONG;
 }
 
+static int ftp_regular_target(bfpilot_net_t *net, const char *path,
+                              int overwrite, int *exists) {
+  struct stat st;
+  int rc = bfpilot_net_stat(net, path, &st);
+  *exists = rc == 0;
+  if (rc == -ENOENT) return 0;
+  if (rc) return rc;
+  return overwrite && S_ISREG(st.st_mode) ? 0 : -EEXIST;
+}
+
 static int ftp_store_named(bfpilot_net_t *net, const char *path, off_t length,
                             bfpilot_net_source_t read, int (*cancelled)(void *),
                             int (*remember)(void *, const char *),
                             int (*validate)(bfpilot_net_t *, const char *, void *, int *),
+                            int (*ready)(void *), int overwrite,
                             void *context, char *staged, size_t capacity) {
   if (!staged || !capacity) return -EINVAL;
   staged[0] = 0;
@@ -1589,9 +1604,9 @@ static int ftp_store_named(bfpilot_net_t *net, const char *path, off_t length,
   if (cancelled && cancelled(context)) return -ECANCELED;
 
   struct stat st;
-  int rc = bfpilot_net_stat(net, path, &st);
-  if (rc && rc != -ENOENT) return rc;
-  if (!rc && !S_ISREG(st.st_mode)) return -EEXIST;
+  int destination_exists;
+  int rc = ftp_regular_target(net, path, overwrite, &destination_exists);
+  if (rc) return rc;
 
   char name[48], absolute[NET_PATH_MAX], member[NET_PATH_MAX], absolute_member[NET_PATH_MAX];
   size_t parent = (size_t)(strrchr(path, '/') - path);
@@ -1612,11 +1627,12 @@ static int ftp_store_named(bfpilot_net_t *net, const char *path, off_t length,
   if (rc == -EINPROGRESS) return rc;
   if (!rc) rc = bfpilot_net_stat(net, member, &st);
   if (!rc && (!S_ISREG(st.st_mode) || st.st_size != length)) rc = -EIO;
-  int destination_exists = 0;
-  if (!rc && validate) rc = validate(net, path, context, &destination_exists);
+  if (!rc && ready) rc = ready(context);
+  if (!rc)
+    rc = validate ? validate(net, path, context, &destination_exists) :
+                    ftp_regular_target(net, path, overwrite, &destination_exists);
   if (!rc && cancelled && cancelled(context)) rc = -ECANCELED;
-  if (!rc) rc = validate ? ftp_rename_checked_paths(net, member, path, destination_exists) :
-                          bfpilot_net_ftp_rename_approved(net, member, path);
+  if (!rc) rc = ftp_rename_checked_paths(net, member, path, destination_exists);
   if (rc == -EINPROGRESS) return rc;
 
   if (rc) (void)ftp_upload_command(net, "DELE", absolute_member, 250);
@@ -1627,10 +1643,11 @@ static int ftp_store_named(bfpilot_net_t *net, const char *path, off_t length,
 
 int bfpilot_net_store_named_ftp(bfpilot_net_t *net, const char *path, off_t length,
                                 bfpilot_net_source_t read, int (*cancelled)(void *),
-                                int (*remember)(void *, const char *), void *context,
+                                int (*remember)(void *, const char *),
+                                int (*ready)(void *), int overwrite, void *context,
                                 char *staged, size_t capacity) {
   return ftp_store_named(net, path, length, read, cancelled, remember, NULL,
-                         context, staged, capacity);
+                         ready, overwrite, context, staged, capacity);
 }
 
 int bfpilot_net_store_unique_ftp(bfpilot_net_t *net, const char *directory,
@@ -1852,7 +1869,7 @@ int bfpilot_net_ftp_text_put(bfpilot_net_t *net, const char *path, const char *d
   int rc = expected ? 0 : ftp_text_before_publish(net, path, &text, &exists);
   if (!rc)
     rc = ftp_store_named(net, path, (off_t)size, ftp_text_source, ftp_text_cancelled, NULL,
-                         ftp_text_before_publish, &text, stage, capacity);
+                         ftp_text_before_publish, NULL, 1, &text, stage, capacity);
   if (rc) return rc;
   char *observed = NULL;
   size_t actual;

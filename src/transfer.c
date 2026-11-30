@@ -1309,6 +1309,7 @@ struct copy_arg {
   char src[1024];
   char dst[1024];
   char revision[17];
+  int  ftp_publish;
   int  is_move;
   int  overwrite;
 };
@@ -2621,7 +2622,7 @@ update_shortcut_request(const http_request_t *req, enum shortcut_action action) 
 static int
 spawn_copy_or_move_values(const http_request_t *req, int is_move,
                           const char *src, const char *dst, int overwrite,
-                          const char *revision) {
+                          const char *revision, int ftp_publish) {
   if(!path_is_safe(src) || !path_is_safe(dst)) {
     return serve_error(req, 400, "bad src/dst");
   }
@@ -2630,7 +2631,9 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
     return serve_error(req, 409, "Choose a WebDAV or SMB destination for this move. Use Copy for local storage.");
   if(*revision && (!overwrite || !bfpilot_io_network_path(dst) || !dav_revision_valid(revision)))
     return serve_error(req, 400, "invalid WebDAV replacement revision");
-  if(overwrite && bfpilot_io_network_path(dst) && !*revision)
+  if(ftp_publish && (is_move || *revision || !bfpilot_io_network_path(dst)))
+    return serve_error(req, 400, "FTP publication is available for copies into FTP");
+  if(overwrite && bfpilot_io_network_path(dst) && !*revision && !ftp_publish)
     return serve_error(req, 409, "Review the destination revision before replacing a WebDAV file");
 
   const char *base = path_basename(src);
@@ -2659,6 +2662,7 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   snprintf(a->dst, sizeof(a->dst), "%s", dst);
   a->is_move = is_move;
   a->overwrite = overwrite;
+  a->ftp_publish = ftp_publish;
   snprintf(a->revision, sizeof(a->revision), "%s", revision);
 
   pthread_t t;
@@ -2709,7 +2713,7 @@ spawn_copy_or_move(const http_request_t *req, int is_move) {
   errno = 0;
   if(!websrv_get_query_arg(req, "revision", revision, sizeof(revision)) && errno)
     return serve_error(req, 400, "invalid WebDAV replacement revision");
-  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision);
+  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision, 0);
 }
 
 
@@ -4243,8 +4247,14 @@ transfer_action_post_request(const http_request_t *req, const char *url,
       free(body);
       return serve_error(req, 400, "invalid WebDAV replacement revision");
     }
+    char ftp_publish[2];
+    if(!optional_form_arg(body, "ftpPublish", ftp_publish, sizeof(ftp_publish)) ||
+       (*ftp_publish && strcmp(ftp_publish, "1"))) {
+      free(body);
+      return serve_error(req, 400, "invalid FTP publication approval");
+    }
     rc = spawn_copy_or_move_values(req, !strcmp(url, "/api/fs/move"),
-                                   src, dst, overwrite, revision);
+                                   src, dst, overwrite, revision, *ftp_publish != 0);
   } else if(!strcmp(url, "/api/fs/delete")) {
     char path[1024], recursive_text[16];
     if(!form_get_arg(body, "path", path, sizeof(path))) {

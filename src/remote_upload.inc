@@ -133,7 +133,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
       input.upload_id = upload_id;
       rc = bfpilot_io_store_named_ftp(endpoint, final, (off_t)content_size,
                                      stream_upload_source, stream_upload_cancelled,
-                                     remember_ftp_stage, &input, published, sizeof(published));
+                                     remember_ftp_stage, NULL, 1, &input, published, sizeof(published));
       publication_unconfirmed = rc == -EINPROGRESS;
     } else {
       rc = bfpilot_io_store_new(endpoint, stage, (off_t)content_size,
