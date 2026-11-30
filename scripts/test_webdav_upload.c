@@ -1,5 +1,7 @@
 /* Run against an owned WebDAV fixture with BFPILOT_NET_DIR set to scratch.
- * mutating.bin changes revision on its first GET while keeping size and mtime. */
+ * mutating.bin changes revision on its first GET while keeping size and mtime.
+ * move-changed.bin changes before DELETE and move-unconfirmed.bin returns 207
+ * after publication. move-weak.bin has no strong validator. */
 #include <assert.h>
 #include "../src/transfer.c"
 
@@ -289,6 +291,51 @@ int main(int argc, char **argv) {
   assert(!bfpilot_io_rename(endpoint, g_job.destination, selected, 0));
   assert(!bfpilot_net_stat(net, "/cannot-purge/keep-on-error.bin", &st));
   bfpilot_io_end(endpoint);
+
+  assert(!bfpilot_net_mkdir(net, "/second-profile"));
+  bfpilot_net_record_t other = {.protocol = "webdav", .base = "/media/second-profile",
+                                .label = "Owned destination"};
+  strcpy(other.server, argv[1]);
+  assert(!bfpilot_net_record_save(&other, 0));
+  copy.is_move = 1;
+  snprintf(copy.dst, sizeof(copy.dst), "/net/%s", other.id);
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "copy-head.bin"));
+  assert(job_begin("move") && !remote_copy_run(&copy));
+  job_end(0, NULL);
+  assert(bfpilot_net_stat(net, "/copy-head.bin", &st) == -ENOENT);
+  assert(!bfpilot_net_stat(net, "/second-profile/copy-head.bin", &st));
+  assert(bfpilot_net_read(net, "/second-profile/copy-head.bin", &st, 0, readback, 9) == 9);
+  assert(!memcmp(readback, "head copy", 9));
+
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "move-changed.bin"));
+  assert(job_begin("move") && remote_copy_run(&copy) == -ESTALE);
+  job_end(-1, NULL);
+  assert(strstr(g_job.error, "source changed and was left alone"));
+  assert(!bfpilot_net_stat(net, "/move-changed.bin", &st));
+  assert(bfpilot_net_read(net, "/move-changed.bin", &st, 0, readback, 6) == 6);
+  assert(!memcmp(readback, "after!", 6));
+  assert(!bfpilot_net_stat(net, "/second-profile/move-changed.bin", &st));
+  assert(bfpilot_net_read(net, "/second-profile/move-changed.bin", &st, 0, readback, 6) == 6);
+  assert(!memcmp(readback, "before", 6));
+  assert(job_begin("move") && remote_copy_run(&copy) == -EEXIST);
+  job_end(-1, NULL);
+
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "move-weak.bin"));
+  assert(job_begin("move") && remote_copy_run(&copy) == -ENOTSUP);
+  job_end(-1, NULL);
+  assert(strstr(g_job.error, "strong WebDAV source revision"));
+  assert(!bfpilot_net_stat(net, "/move-weak.bin", &st));
+  assert(bfpilot_net_stat(net, "/second-profile/move-weak.bin", &st) == -ENOENT);
+
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "move-unconfirmed.bin"));
+  assert(job_begin("move") && remote_copy_run(&copy) == -EIO);
+  job_end(-1, NULL);
+  assert(strstr(g_job.error, "publication could not be confirmed"));
+  assert(!bfpilot_net_stat(net, "/move-unconfirmed.bin", &st));
+  assert(!bfpilot_net_stat(net, "/second-profile/move-unconfirmed.bin", &st));
+  assert(bfpilot_net_read(net, "/second-profile/move-unconfirmed.bin", &st, 0, readback, 7) == 7);
+  assert(!memcmp(readback, "unknown", 7));
+  assert(!bfpilot_net_record_remove(other.id));
   bfpilot_net_close(net);
   assert(!bfpilot_net_record_remove(record.id));
   assert(!atomic_load(&g_job.busy));

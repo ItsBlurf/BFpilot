@@ -2799,8 +2799,9 @@
       const networkSources = clipboard.entries.filter(entry => /^\/net\//.test(entryPath(entry)));
       if (clipboard.verb === 'move' && networkSources.length) {
         const root = currentShareRoot(target);
-        return state.networkProtocol === 'webdav' && !!root &&
-          clipboard.entries.every(entry => currentShareRoot(entryPath(entry)) === root);
+        if (!root || (state.networkProtocol !== 'webdav' && !root.startsWith('/smb/'))) return false;
+        return clipboard.entries.every(entry => currentShareRoot(entryPath(entry)) === root ||
+          (entry.protocol === 'webdav' && !entry.dir && !entry.link));
       }
       return !state.readOnly || clipboard.entries.every(entry =>
         entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
@@ -2818,6 +2819,8 @@
         entries: entries.map((entry) => ({
           name: entry.name,
           dir: !!entry.dir,
+          link: !!entry.link,
+          protocol: state.networkProtocol,
           path: entryPath(entry)
         }))
       };
@@ -3545,7 +3548,7 @@
 
       const target = state.path;
       if (!allowsClipboardTarget(clipboard, target)) {
-        toast('Choose a writable destination. Network moves stay within one WebDAV connection.', 'err');
+        toast('Choose a writable destination. Move WebDAV folders within their connection or copy them across connections.', 'err');
         return;
       }
       if (transferWouldRecurse(clipboard.entries, target)) {

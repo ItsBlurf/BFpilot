@@ -42,6 +42,7 @@ ssize_t bfpilot_net_read_guarded(bfpilot_net_t *, const char *, const struct sta
                                  const char *, off_t, void *, size_t);
 int bfpilot_net_mkdir(bfpilot_net_t *, const char *);
 int bfpilot_net_unlink(bfpilot_net_t *, const char *);
+int bfpilot_net_dav_unlink_version(bfpilot_net_t *, const char *, const char *etag);
 /* Internal cleanup for an exclusively created, job-owned collection. */
 int bfpilot_net_remove_staged_collection(bfpilot_net_t *, const char *);
 int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace);

@@ -8,11 +8,14 @@ struct remote_record {
 struct remote_copy {
   bfpilot_io_t *source, *destination;
   const char *source_path, *stage, *final;
-  int moving, stage_owned;
+  int moving, stage_owned, move_dav_file;
   struct remote_record *records;
   size_t count, capacity, names, verified_count;
   int space_checked, space_known;
   unsigned long long space_available;
+#ifdef BFPILOT_ENABLE_NET_READ
+  char moved_etag[BFPILOT_NET_ETAG_MAX];
+#endif
 };
 static int remote_cancelled(void *context) {
   (void)context;
@@ -144,6 +147,11 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       rc = -EAGAIN;
   }
 #ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && copy->move_dav_file) {
+    rc = bfpilot_io_dav_source_etag(in, copy->moved_etag);
+    if (rc)
+      job_set_error("Moving between connections requires a strong WebDAV source revision. Copy the file instead.");
+  }
   streamed = bfpilot_io_can_create_file(copy->destination);
   if (!rc && streamed) {
     if (job_cancelled())
@@ -401,15 +409,14 @@ static int remote_stage(struct remote_copy *copy, const char *parent,
 }
 
 #ifdef BFPILOT_ENABLE_NET_READ
-static int remote_dav_move(const struct copy_arg *arg) {
+static int remote_dav_move(bfpilot_io_t *endpoint, const struct copy_arg *arg) {
   if (arg->overwrite)
     return -ENOTSUP;
-  bfpilot_io_t *endpoint = NULL;
-  int rc = bfpilot_io_endpoint(arg->src, &endpoint);
-  if (!rc && !bfpilot_io_can_create_file(endpoint)) {
+  if (!bfpilot_io_can_create_file(endpoint)) {
     job_set_error("Moving within this connection requires WebDAV");
-    rc = -ENOTSUP;
+    return -ENOTSUP;
   }
+  int rc = 0;
   char target[1024];
   struct stat source, destination;
   if (!rc && !strcmp(arg->src, bfpilot_io_root(endpoint)))
@@ -447,7 +454,6 @@ static int remote_dav_move(const struct copy_arg *arg) {
       }
     }
   }
-  bfpilot_io_end(endpoint);
   return rc;
 }
 
@@ -505,10 +511,6 @@ static int remote_dav_delete_collection(bfpilot_io_t *endpoint, const char *path
 #endif
 
 static int remote_copy_run(struct copy_arg *arg) {
-#ifdef BFPILOT_ENABLE_NET_READ
-  if (arg->is_move && bfpilot_io_network_path(arg->src))
-    return remote_dav_move(arg);
-#endif
   struct remote_copy copy = {0};
   copy.source_path = arg->src;
   copy.moving = arg->is_move;
@@ -517,8 +519,30 @@ static int remote_copy_run(struct copy_arg *arg) {
   int rc = bfpilot_io_endpoint(arg->src, &copy.source);
   if (!rc)
     rc = bfpilot_io_endpoint(arg->dst, &copy.destination);
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && arg->is_move && bfpilot_io_network_path(arg->src)) {
+    if (!strcmp(bfpilot_io_root(copy.source), bfpilot_io_root(copy.destination))) {
+      rc = remote_dav_move(copy.source, arg);
+      bfpilot_io_end(copy.source);
+      bfpilot_io_end(copy.destination);
+      return rc;
+    }
+    if (!bfpilot_io_can_create_file(copy.source) ||
+        !bfpilot_io_remote(copy.destination) || arg->overwrite) {
+      job_set_error("Use WebDAV as the source and an unused name on WebDAV or SMB as the destination");
+      rc = -ENOTSUP;
+    } else {
+      copy.move_dav_file = 1;
+      copy.moving = 0;
+    }
+  }
+#endif
   if (!rc)
     rc = bfpilot_io_lstat(copy.source, arg->src, &source);
+  if (!rc && copy.move_dav_file && !S_ISREG(source.st_mode)) {
+    job_set_error("Choose a file to move between connections. Use Copy for folders.");
+    rc = -ENOTSUP;
+  }
   int dav_collection = 0;
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && bfpilot_io_network_path(arg->dst) &&
@@ -653,8 +677,15 @@ static int remote_copy_run(struct copy_arg *arg) {
         rc = got;
       else if (exists && (got || !remote_identity(&existing, &now, 1)))
         rc = -EAGAIN;
-      else
+      else {
         rc = bfpilot_io_rename(copy.destination, stage, final, arg->overwrite);
+        if (copy.move_dav_file && (rc == -EIO || rc == -ETIMEDOUT ||
+                                  rc == -ECONNRESET || rc == -EPIPE)) {
+          job_set_error("Destination publication could not be confirmed. Source left alone. Check %s and stage %s",
+                        final, stage);
+          copy.stage_owned = 0;
+        }
+      }
       if (dav_collection && (rc == -ETIMEDOUT || rc == -EIO))
         job_set_error("WebDAV folder publication could not be confirmed: %s", final);
       if (!rc)
@@ -677,7 +708,22 @@ static int remote_copy_run(struct copy_arg *arg) {
       bfpilot_log("network stage retained cleanup_rc=%d stage=%s", cleaned,
                   stage);
   }
-  if (!rc && !renamed && arg->is_move) {
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && copy.move_dav_file) {
+    job_set_current("Removing the copied WebDAV source revision");
+    if (job_cancelled()) {
+      job_set_error("Cancelled after publishing %s. The source was left alone.", final);
+      rc = -ECANCELED;
+    } else {
+      rc = bfpilot_io_dav_remove_version(copy.source, arg->src, copy.moved_etag);
+      if (rc == -ESTALE)
+        job_set_error("Copied to %s. The source changed and was left alone.", final);
+      else if (rc)
+        job_set_error("Copied to %s. Source removal could not be confirmed. Check both locations.", final);
+    }
+  }
+#endif
+  if (!rc && !renamed && copy.moving) {
     qsort(copy.records, copy.count, sizeof(*copy.records),
           remote_record_compare);
     job_set_current("Verifying moved source before cleanup");

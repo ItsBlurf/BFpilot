@@ -577,6 +577,22 @@ int bfpilot_io_dav_copy_file(bfpilot_io_file_t *file, bfpilot_io_t *destination,
                                                file->source_etag, destination->network, relative)
                   : -EXDEV;
 }
+
+int bfpilot_io_dav_source_etag(bfpilot_io_file_t *file, char etag[BFPILOT_NET_ETAG_MAX]) {
+  if (!file || !file->source_etag[0])
+    return -ENOTSUP;
+  strcpy(etag, file->source_etag);
+  return 0;
+}
+
+int bfpilot_io_dav_remove_version(bfpilot_io_t *endpoint, const char *path,
+                                  const char *etag) {
+  if (!bfpilot_io_can_create_file(endpoint))
+    return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_dav_unlink_version(endpoint->network, relative, etag)
+                  : -EXDEV;
+}
 #endif
 
 int bfpilot_io_remove(bfpilot_io_t *endpoint, const char *path, int directory) {

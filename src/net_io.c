@@ -269,10 +269,14 @@ static int decimal(const char *text, uint64_t maximum, uint64_t *value) {
   return 0;
 }
 
-static uint64_t identity_hash(const char *text, uint64_t value) {
-  for (const unsigned char *p = (const unsigned char *)text; *p; ++p)
-    value = (value ^ *p) * UINT64_C(1099511628211);
+static uint64_t identity_hash_bytes(const char *text, size_t length, uint64_t value) {
+  for (size_t i = 0; i < length; ++i)
+    value = (value ^ (unsigned char)text[i]) * UINT64_C(1099511628211);
   return value;
+}
+
+static uint64_t identity_hash(const char *text, uint64_t value) {
+  return identity_hash_bytes(text, strlen(text), value);
 }
 
 static uint64_t network_scope(const bfpilot_net_t *net, const char *path) {
@@ -289,8 +293,13 @@ static void stat_entry(const bfpilot_net_t *net, const char *path, int dir,
                        uint64_t size, time_t modified, struct stat *st) {
   memset(st, 0, sizeof(*st));
   uint64_t origin = identity_hash(net->origin, UINT64_C(14695981039346656037));
+  uint64_t base = identity_hash(net->base, origin);
+  size_t length = strlen(path);
+  if (length && path[length - 1] == '/')
+    --length;
   st->st_dev = (dev_t)(0x60000000u | ((unsigned)origin & 0x1fffffffu));
-  st->st_ino = (ino_t)(identity_hash(path, origin) | 1);
+  /* Two saved bases can address distinct files with the same relative path. */
+  st->st_ino = (ino_t)(identity_hash_bytes(path, length, base) | 1);
   st->st_mode = dir ? S_IFDIR | 0555 : S_IFREG | 0444;
   st->st_size = (off_t)size;
   st->st_mtime = modified;
@@ -1106,28 +1115,44 @@ int bfpilot_net_mkdir(bfpilot_net_t *net, const char *path) {
   return rc;
 }
 
+int bfpilot_net_dav_unlink_version(bfpilot_net_t *net, const char *path,
+                                   const char *etag) {
+  if (!bfpilot_net_can_create_file(net) || !child_path(path) || !etag ||
+      !strong_etag(etag))
+    return -EINVAL;
+  char match[sizeof("If-Match: ") + NET_ETAG_MAX];
+  snprintf(match, sizeof(match), "If-Match: %s", etag);
+  struct curl_slist *headers = NULL;
+  int rc = append_header(&headers, match);
+  if (!rc)
+    rc = net_mutation_request(net, path, "DELETE", headers);
+  curl_slist_free_all(headers);
+  return rc == -EEXIST ? -ESTALE : rc;
+}
+
 int bfpilot_net_unlink(bfpilot_net_t *net, const char *path) {
   if (!net || !child_path(path))
     return -EINVAL;
-  struct curl_slist *commands = NULL;
-  int rc;
   if (net->protocol == BFPILOT_NET_WEBDAV) {
     struct stat st;
     char etag[NET_ETAG_MAX] = "";
     const struct listing list = {.net = net, .path = path, .direct_etag = etag};
-    rc = listing_request(&list, &st);
+    int rc = listing_request(&list, &st);
     if (rc)
       return rc;
     if (!S_ISREG(st.st_mode))
       return -EISDIR;
+    if (!etag[0]) {
+      rc = dav_head_validator(net, path, st.st_size, etag);
+      if (rc)
+        return rc;
+    }
     if (!etag[0])
       return -ENOTSUP;
-    char match[sizeof("If-Match: ") + sizeof(etag)];
-    snprintf(match, sizeof(match), "If-Match: %s", etag);
-    rc = append_header(&commands, match);
-  } else {
-    rc = ftp_command(net, &commands, "DELE", path);
+    return bfpilot_net_dav_unlink_version(net, path, etag);
   }
+  struct curl_slist *commands = NULL;
+  int rc = ftp_command(net, &commands, "DELE", path);
   if (!rc)
     rc = net_mutation_request(net, path, "DELETE", commands);
   curl_slist_free_all(commands);
