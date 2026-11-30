@@ -1880,7 +1880,8 @@ static int net_list_request(const http_request_t *req, const char *path) {
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
                json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canDeleteFolder\":%s,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s,\"canUploadUnique\":%s",
-                 ftp ? "true" : dav, ftp ? "true" : dav, ftp ? "true" : dav, dav, ftp ? "true" : dav,
+                 ftp ? "true" : dav, ftp ? "true" : dav, ftp ? "true" : dav,
+                 ftp ? "true" : dav, ftp ? "true" : dav,
                  ftp && bfpilot_net_can_store_unique_ftp()
                      ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);

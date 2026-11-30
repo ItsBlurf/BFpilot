@@ -2812,7 +2812,8 @@
       if (state.networkProtocol === 'ftp') {
         return clipboard.verb === 'move'
           ? state.networkActions.rename && canMoveWithinFtp(clipboard.entries, currentShareRoot(target))
-          : state.networkActions.upload && clipboard.entries.every(entry => !entry.dir && !entry.link);
+          : clipboard.entries.every(entry => !entry.link &&
+            (entry.dir ? state.networkActions.copyFolder : state.networkActions.upload));
       }
       const networkSources = clipboard.entries.filter(entry => /^\/net\//.test(entryPath(entry)));
       if (clipboard.verb === 'move' && networkSources.length) {
@@ -3488,12 +3489,12 @@
         return false;
       }
       if (ftp) {
-        if (verb === 'copy' && entries.some(entry => entry.dir || entry.link)) {
-          toast('Choose regular files to copy to FTP.', 'err');
+        if (verb === 'copy' && entries.some(entry => entry.link)) {
+          toast('Choose files or folders without links to copy to FTP.', 'err');
           return false;
         }
         const action = verb === 'move' ? 'Move' : 'Copy';
-        if (!confirm(action + ' by FTP server rename? The server may replace a file created by another client during the transfer.')) {
+        if (!confirm(action + ' by FTP server rename? The server may replace a destination created by another client during the transfer.')) {
           return false;
         }
       }

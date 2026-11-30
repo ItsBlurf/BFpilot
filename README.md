@@ -75,7 +75,8 @@ use unencrypted connections.
 Use **Upload Files** or **Upload Folder** to keep your filenames on FTP.
 BFpilot uploads to a unique staging folder before publishing the requested
 name. The server decides whether it can replace an existing file.
-**Copy** to FTP supports regular files and uses the same staging process.
+**Copy** to FTP stages files and folders before publishing. Folder copies
+use a typed Unix-style FTP listing and require an unused destination name.
 **Move** and **Paste Here** can move files and folders within one FTP
 connection by server rename. **Rename**, **Copy**, and **Move** ask for
 confirmation before publication. When a reply is lost, open **Results**

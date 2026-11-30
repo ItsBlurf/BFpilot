@@ -21,8 +21,8 @@ typedef struct {
 
 typedef struct bfpilot_net bfpilot_net_t;
 #define BFPILOT_NET_ETAG_MAX 256
-#define BFPILOT_DAV_STAGE_PREFIX ".bfpilot-copy-"
-#define BFPILOT_DAV_STAGE_NONCE_BYTES 16
+#define BFPILOT_COLLECTION_STAGE_PREFIX ".bfpilot-copy-"
+#define BFPILOT_COLLECTION_STAGE_NONCE_BYTES 16
 typedef int (*bfpilot_net_entry_t)(const char *, const struct stat *, void *);
 typedef ssize_t (*bfpilot_net_source_t)(void *, size_t, void *);
 
@@ -43,7 +43,7 @@ ssize_t bfpilot_net_read_guarded(bfpilot_net_t *, const char *, const struct sta
                                  const char *, off_t, void *, size_t);
 int bfpilot_net_mkdir(bfpilot_net_t *, const char *);
 int bfpilot_net_unlink(bfpilot_net_t *, const char *);
-int bfpilot_net_ftp_begin_tree_delete(bfpilot_net_t *, const char *, int (*cancelled)(void));
+int bfpilot_net_ftp_check_tree_path(bfpilot_net_t *, const char *, int (*cancelled)(void));
 int bfpilot_net_ftp_delete_entry(bfpilot_net_t *, const char *, int directory);
 int bfpilot_net_dav_unlink_version(bfpilot_net_t *, const char *, const char *etag);
 /* Internal cleanup for an exclusively created, job-owned collection. */

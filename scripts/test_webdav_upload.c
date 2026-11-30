@@ -49,7 +49,7 @@ static int count_child(const char *name, const struct stat *st, void *value) {
 
 static int count_collection_stage(const char *name, const struct stat *st, void *value) {
   (void)st;
-  if (!strncmp(name, BFPILOT_DAV_STAGE_PREFIX, sizeof(BFPILOT_DAV_STAGE_PREFIX) - 1))
+  if (!strncmp(name, BFPILOT_COLLECTION_STAGE_PREFIX, sizeof(BFPILOT_COLLECTION_STAGE_PREFIX) - 1))
     ++*(int *)value;
   return 0;
 }

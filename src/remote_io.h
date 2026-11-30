@@ -34,11 +34,15 @@ int bfpilot_io_ftp_rename_approved(bfpilot_io_t *, const char *, const char *,
 int bfpilot_io_ftp_text_get(bfpilot_io_t *, const char *, size_t, char **, size_t *, uint64_t *);
 int bfpilot_io_ftp_text_put(bfpilot_io_t *, const char *, const char *, size_t,
                             const char *, size_t, int (*cancelled)(void), uint64_t *, char *, size_t);
-int bfpilot_io_ftp_begin_tree_delete(bfpilot_io_t *, const char *, int (*cancelled)(void));
+int bfpilot_io_ftp_check_tree_path(bfpilot_io_t *, const char *, int (*cancelled)(void));
 int bfpilot_io_store_named_ftp(bfpilot_io_t *, const char *, off_t,
                                ssize_t (*read)(void *, size_t, void *),
                                int (*cancelled)(void *), int (*remember)(void *, const char *),
                                int (*ready)(void *), int overwrite, void *, char *, size_t);
+/* FTP writes to an unused member of a caller-owned staging directory. */
+int bfpilot_io_store_ftp_member(bfpilot_io_t *, const char *stage, const char *path,
+                                 off_t, ssize_t (*read)(void *, size_t, void *),
+                                 int (*cancelled)(void *), void *);
 int bfpilot_io_store_new(bfpilot_io_t *, const char *, off_t,
                         ssize_t (*read)(void *, size_t, void *),
                         int (*cancelled)(void *), void *);

@@ -271,6 +271,21 @@ int bfpilot_io_ftp_rename_approved(bfpilot_io_t *endpoint, const char *source,
   return bfpilot_net_ftp_rename_approved(endpoint->network, from, to, overwrite, cancelled);
 }
 
+int bfpilot_io_store_ftp_member(bfpilot_io_t *endpoint, const char *stage,
+                                 const char *path, off_t length,
+                                 ssize_t (*read)(void *, size_t, void *),
+                                 int (*cancelled)(void *), void *context) {
+  if (!bfpilot_io_is_ftp(endpoint)) return -ENOTSUP;
+  size_t root_length = strlen(stage);
+  if (strncmp(path, stage, root_length) || path[root_length] != '/') return -EXDEV;
+  const char *relative = network_relative(endpoint, path);
+  if (!relative) return -EXDEV;
+  struct stat st;
+  int rc = bfpilot_net_stat(endpoint->network, relative, &st);
+  if (rc != -ENOENT) return rc ? rc : -EEXIST;
+  return bfpilot_net_store(endpoint->network, relative, length, 0, read, cancelled, context);
+}
+
 int bfpilot_io_store_new(bfpilot_io_t *endpoint, const char *path, off_t length,
                         ssize_t (*source)(void *, size_t, void *),
                         int (*cancelled)(void *), void *context) {
@@ -678,11 +693,11 @@ int bfpilot_io_dav_move_version(bfpilot_io_t *endpoint, const char *source,
 #endif
 
 #ifdef BFPILOT_ENABLE_NET_READ
-int bfpilot_io_ftp_begin_tree_delete(bfpilot_io_t *endpoint, const char *path,
+int bfpilot_io_ftp_check_tree_path(bfpilot_io_t *endpoint, const char *path,
                                      int (*cancelled)(void)) {
   if (!network_endpoint(endpoint)) return -ENOTSUP;
   const char *relative = network_relative(endpoint, path);
-  return relative ? bfpilot_net_ftp_begin_tree_delete(endpoint->network, relative, cancelled) : -EXDEV;
+  return relative ? bfpilot_net_ftp_check_tree_path(endpoint->network, relative, cancelled) : -EXDEV;
 }
 #endif
 

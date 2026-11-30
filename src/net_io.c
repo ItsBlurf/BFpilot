@@ -31,7 +31,7 @@ struct bfpilot_net {
   char *base;
   char *user;
   char *password;
-  int ftp_tree_delete;
+  int ftp_typed_walk;
 };
 
 struct body {
@@ -325,6 +325,7 @@ struct listing {
   char *direct_etag;
   struct dav_quota *direct_quota;
   int ftp_tree_entries;
+  const char *ftp_stat_name;
 };
 
 static int emit_entry(const struct listing *list, const char *name,
@@ -464,21 +465,32 @@ static int ftp_unix_list_entry(const struct listing *list, char *line) {
   const char *mode = ftp_list_field(&cursor);
   if (strlen(mode) < 10)
     return -EPROTO;
-  /* Ignore links and special entries. LIST does not identify their targets
-   * well enough to use them as files or follow them during a tree walk. */
-  if (mode[0] != 'd' && mode[0] != '-')
-    return list->ftp_tree_entries ? -ENOTSUP : 0;
+  int special = mode[0] != 'd' && mode[0] != '-';
+  if (special && list->ftp_tree_entries) return -ENOTSUP;
+  if (special && !list->ftp_stat_name) return 0;
   const char *links = ftp_list_field(&cursor);
   const char *owner = ftp_list_field(&cursor);
   const char *group = ftp_list_field(&cursor);
   const char *length = ftp_list_field(&cursor);
+  if ((mode[0] == 'b' || mode[0] == 'c') && strchr(length, ',') &&
+      length[strlen(length) - 1] == ',')
+    (void)ftp_list_field(&cursor);
   const char *month = ftp_list_field(&cursor);
   const char *day = ftp_list_field(&cursor);
   const char *clock_or_year = ftp_list_field(&cursor);
-  uint64_t size;
-  if (!*links || !*owner || !*group || !*clock_or_year ||
-      decimal(length, INT64_MAX, &size) || !*cursor)
+  if (!*links || !*owner || !*group || !*clock_or_year || !*cursor)
     return -EPROTO;
+  if (special) {
+    const char *wanted = list->ftp_stat_name;
+    size_t wanted_length = strlen(wanted);
+    if (!strcmp(cursor, wanted) ||
+        (mode[0] == 'l' && !strncmp(cursor, wanted, wanted_length) &&
+         !strncmp(cursor + wanted_length, " -> ", 4)))
+      return -EEXIST;
+    return 0;
+  }
+  uint64_t size;
+  if (decimal(length, INT64_MAX, &size)) return -EPROTO;
   if (!strcmp(cursor, ".") || !strcmp(cursor, ".."))
     return 0;
   return emit_entry(list, cursor, mode[0] == 'd', size,
@@ -521,7 +533,7 @@ static int ftp_legacy_listing(const struct listing *list, char *data) {
     int rc;
     if (strchr("-dlbcps", line[0]))
       rc = ftp_unix_list_entry(list, line);
-    else if (list->net->ftp_tree_delete)
+    else if (list->net->ftp_typed_walk)
       return -ENOTSUP;
     else if (line[0] >= '0' && line[0] <= '9')
       rc = ftp_dos_list_entry(list, line);
@@ -823,7 +835,7 @@ static int listing_request_with_command(const struct listing *list,
 }
 
 static int listing_request(const struct listing *list, struct stat *direct) {
-  if (list->net->ftp_tree_delete) {
+  if (list->net->ftp_typed_walk) {
     /* MLSD may follow links. Walk only a complete typed Unix-style listing. */
     int rc = listing_request_with_command(list, direct, "LIST -a");
     return rc == -ENOSYS ? -ENOTSUP : rc;
@@ -842,7 +854,7 @@ int bfpilot_net_list(bfpilot_net_t *net, const char *path,
     return -EINVAL;
   const struct listing list = {
     .net = net, .path = *path ? path : "/", .entry = entry, .context = context,
-    .ftp_tree_entries = net->ftp_tree_delete,
+    .ftp_tree_entries = net->ftp_typed_walk,
   };
   return listing_request(&list, NULL);
 }
@@ -886,6 +898,7 @@ int bfpilot_net_stat(bfpilot_net_t *net, const char *path, struct stat *st) {
   struct stat_search lookup = {name, st, 0};
   const struct listing list = {
     .net = net, .path = *parent ? parent : "/", .entry = stat_child, .context = &lookup,
+    .ftp_stat_name = net->ftp_typed_walk ? name : NULL,
   };
   int rc = listing_request(&list, NULL);
   return rc ? rc : lookup.found ? 0 : -ENOENT;
@@ -1199,7 +1212,7 @@ int bfpilot_net_unlink(bfpilot_net_t *net, const char *path) {
       return -ENOTSUP;
     return bfpilot_net_dav_unlink_version(net, path, etag);
   }
-  if (!net->ftp_tree_delete) {
+  if (!net->ftp_typed_walk) {
     struct stat st;
     int rc = bfpilot_net_stat(net, path, &st);
     if (rc) return rc;
@@ -1208,13 +1221,16 @@ int bfpilot_net_unlink(bfpilot_net_t *net, const char *path) {
   return bfpilot_net_ftp_delete_entry(net, path, 0);
 }
 
-int bfpilot_net_ftp_begin_tree_delete(bfpilot_net_t *net, const char *path,
+int bfpilot_net_ftp_check_tree_path(bfpilot_net_t *net, const char *path,
                                       int (*cancelled)(void)) {
   if (!net || net->protocol != BFPILOT_NET_FTP) return -ENOTSUP;
-  if (!child_path(path) || path[strlen(path) - 1] == '/') return -EINVAL;
-  net->ftp_tree_delete = 1;
+  if (!valid_path(path)) return -EINVAL;
+  net->ftp_typed_walk = 1;
+  if (!*path || !strcmp(path, "/")) return cancelled && cancelled() ? -ECANCELED : 0;
   char parent[NET_PATH_MAX];
   strcpy(parent, path);
+  size_t length = strlen(parent);
+  if (parent[length - 1] == '/') parent[length - 1] = 0;
   for (char *end = parent + 1; ; ++end) {
     if (*end && *end != '/') continue;
     if (cancelled && cancelled()) return -ECANCELED;
@@ -1222,7 +1238,7 @@ int bfpilot_net_ftp_begin_tree_delete(bfpilot_net_t *net, const char *path,
     *end = 0;
     struct stat st;
     int rc = bfpilot_net_stat(net, parent, &st);
-    if (rc) return rc;
+    if (rc) return rc == -EEXIST ? -ENOENT : rc;
     if (!S_ISDIR(st.st_mode)) return -ENOTDIR;
     if (!saved) return 0;
     *end = saved;
@@ -1230,7 +1246,7 @@ int bfpilot_net_ftp_begin_tree_delete(bfpilot_net_t *net, const char *path,
 }
 
 int bfpilot_net_ftp_delete_entry(bfpilot_net_t *net, const char *path, int directory) {
-  if (!net || net->protocol != BFPILOT_NET_FTP || (directory && !net->ftp_tree_delete))
+  if (!net || net->protocol != BFPILOT_NET_FTP || (directory && !net->ftp_typed_walk))
     return -ENOTSUP;
   if (!child_path(path) || path[strlen(path) - 1] == '/') return -EINVAL;
   char resource[NET_PATH_MAX];
@@ -1249,12 +1265,12 @@ int bfpilot_net_remove_staged_collection(bfpilot_net_t *net, const char *path) {
   if (!name)
     return -EINVAL;
   ++name;
-  size_t prefix_size = sizeof(BFPILOT_DAV_STAGE_PREFIX) - 1;
-  if (strncmp(name, BFPILOT_DAV_STAGE_PREFIX, prefix_size))
+  size_t prefix_size = sizeof(BFPILOT_COLLECTION_STAGE_PREFIX) - 1;
+  if (strncmp(name, BFPILOT_COLLECTION_STAGE_PREFIX, prefix_size))
     return -EPERM;
   const char *nonce = name + prefix_size;
-  if (strlen(nonce) != 2 * BFPILOT_DAV_STAGE_NONCE_BYTES ||
-      strspn(nonce, "0123456789abcdef") != 2 * BFPILOT_DAV_STAGE_NONCE_BYTES)
+  if (strlen(nonce) != 2 * BFPILOT_COLLECTION_STAGE_NONCE_BYTES ||
+      strspn(nonce, "0123456789abcdef") != 2 * BFPILOT_COLLECTION_STAGE_NONCE_BYTES)
     return -EPERM;
   struct stat st;
   int rc = bfpilot_net_stat(net, path, &st);
