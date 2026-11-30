@@ -2190,10 +2190,11 @@
           : 'FTP uses an unencrypted connection. Uploads and renaming are currently unavailable.';
     }
 
-    function entryPermissions(entry) {
+    function entryPermissions(entry, compact = false) {
       if (!entry.remote) return formatMode(entry.mode);
       const label = networkProtocolLabels[state.networkProtocol];
-      return label && label !== 'SMB' ? label + ' server permissions' : 'SMB server ACL';
+      if (label && label !== 'SMB') return compact ? label : label + ' server permissions';
+      return compact ? formatText('SMB ACL') : 'SMB server ACL';
     }
 
     function updateNetworkActions() {
@@ -3016,7 +3017,8 @@
       row.querySelector('.size').textContent = parent || entry.dir ? '' : shortSize(entry.size || 0);
       row.querySelector('.mtime').textContent = entry.mtime ? new Date(entry.mtime * 1000).toLocaleDateString('en') : '';
       const modeCol = row.querySelector('.mode');
-      modeCol.textContent = parent ? '' : entry.remote ? formatText('SMB ACL') : formatMode(entry.mode);
+      modeCol.textContent = parent ? '' : entryPermissions(entry, true);
+      if (!parent && entry.remote) modeCol.title = entryPermissions(entry);
       if (!parent && !entry.remote && entry.mode !== undefined && state.networkProtocol !== 'ntfs') {
         modeCol.classList.add('mode-clickable');
         modeCol.title = formatText('Click to edit permissions');
@@ -5157,6 +5159,17 @@
     }
 
     async function boot() {
+      el('job-results').addEventListener('click', showOperationResults);
+      el('results-close').addEventListener('click', closeOperationResults);
+      el('results-archive-details').addEventListener('click', () => { closeOperationResults(); showArchiveResults(); });
+      el('results-overlay').addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); closeOperationResults(); return; }
+        if (event.key !== 'Tab') return;
+        const buttons = Array.from(el('results-overlay').querySelectorAll('button')).filter(button => !button.disabled && !button.hidden);
+        const first = buttons[0], last = buttons[buttons.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      });
       document.addEventListener('visibilitychange', () => {
         lastPadButtons = {};
         if (!document.hidden) reconcileArchiveView();
@@ -5509,17 +5522,6 @@
         el('archive-stop').disabled = true;
         try { await api('/api/fs/job/cancel'); }
         catch (err) { el('archive-message').textContent = err.message; el('archive-stop').disabled = false; }
-      });
-      el('job-results').addEventListener('click', showOperationResults);
-      el('results-close').addEventListener('click', closeOperationResults);
-      el('results-archive-details').addEventListener('click', () => { closeOperationResults();showArchiveResults(); });
-      el('results-overlay').addEventListener('keydown', event => {
-        if (event.key === 'Escape') { event.preventDefault();closeOperationResults();return; }
-        if (event.key !== 'Tab') return;
-        const buttons = Array.from(el('results-overlay').querySelectorAll('button')).filter(button => !button.disabled && !button.hidden);
-        const first = buttons[0], last = buttons[buttons.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault();last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault();first.focus(); }
       });
       el('archive-overlay').addEventListener('keydown', event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeArchiveDialog(); return; }
