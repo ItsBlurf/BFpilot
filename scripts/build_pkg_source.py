@@ -1,5 +1,5 @@
-"""Build the embedded source service with the native SDK wrapper only."""
-import argparse, hashlib, json, os, shutil, subprocess
+"""Build the embedded source service with the selected PS5 SDK."""
+import argparse, hashlib, json, os, shutil, subprocess, sys
 from pathlib import Path
 from build_toolchain import windows_linker
 root = Path(__file__).resolve().parents[1]
@@ -12,6 +12,7 @@ a = p.parse_args()
 sdk = Path(os.environ['PS5_PAYLOAD_SDK'])
 cc = str(sdk/'win/prospero-clang.cmd') if os.name == 'nt' else str(sdk/'bin/prospero-clang')
 assert shutil.which(cc), 'load ps5dev-env.ps1 first'
+compile_command = [sys.executable, str(root/'compile_wrapper.py'), cc] if os.name == 'nt' else [cc]
 build = a.build if a.build.is_absolute() else root/a.build
 output = a.out if a.out.is_absolute() else root/a.out
 library = a.library if a.library.is_absolute() else root/a.library
@@ -34,7 +35,7 @@ if a.curl_prefix is not None:
 objects = []
 for source in sources:
     obj = build/(Path(source).stem+'.o'); relative = Path(os.path.relpath(obj, root)).as_posix(); objects.append(relative)
-    subprocess.run([cc, '-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+    subprocess.run([*compile_command, '-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                     '-ffunction-sections', '-fdata-sections', '-Isrc', '-Ithird_party/libsmb2/include',
                     *network_flags, '-c', source, '-o', relative], cwd=root, check=True)
 # Invoke the selected LLVM linker directly to preserve Windows argument boundaries.

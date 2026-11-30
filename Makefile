@@ -338,7 +338,7 @@ endif
 
 build/bfpilot/src/pkg_worker_client.o: $(PKG_WORKER_BIN)
 
-$(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(APP_BUILD_STAMP) $(SMB_LIBRARY) scripts/build_pkg_source.py Makefile
+$(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(APP_BUILD_STAMP) $(SMB_LIBRARY) scripts/build_pkg_source.py compile_wrapper.py Makefile
 	$(call run,$(PYTHON) scripts/build_pkg_source.py $(PKG_SOURCE_CURL_ARG))
 
 build/bfpilot/src/pkg_source_client.o: $(PKG_SOURCE_BIN)
