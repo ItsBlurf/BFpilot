@@ -398,8 +398,14 @@ public:
         times[1] = _mTime;
         if (SetFdTimes(_fd, times) != 0) return false;
       }
-      close(_fd);
+      const int closed = close(_fd);
       _fd = -1;
+      if (closed != 0)
+      {
+        _writeError = true;
+        _noSpace = errno == ENOSPC || errno == EDQUOT;
+        return false;
+      }
     }
     if (renameat(_parentFd, _tempName, _parentFd, _finalName) != 0)
       return false;

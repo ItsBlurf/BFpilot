@@ -9,6 +9,18 @@ static int writeMode;
 static unsigned writeCalls;
 static unsigned threadsStarted;
 static unsigned allocationCalls, failAllocation;
+static int failCloseFd = -1;
+static int closeError;
+extern "C" int __real_close(int);
+extern "C" int __wrap_close(int fd)
+{
+  const int result = __real_close(fd);
+  if (fd != failCloseFd) return result;
+  failCloseFd = -1;
+  assert(result == 0);
+  errno = closeError;
+  return -1;
+}
 extern "C" void *__real_malloc(size_t);
 extern "C" void *__wrap_malloc(size_t size)
 {
@@ -164,7 +176,24 @@ int main()
   writeMode = 0;
   assert(faccessat(parent, "part", F_OK, 0) != 0);
   assert(faccessat(parent, "final", F_OK, 0) != 0);
+  for (int error : { EIO, ENOSPC, EDQUOT })
+  {
+    const int fd = openat(parent, "part", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0);
+    {
+      WfmOutStream out(fd, dup(parent), "part", "final", NULL, true);
+      UInt32 done = 0;
+      assert(static_cast<ISequentialOutStream &>(out).Write(data.data(), 123, &done) == S_OK);
+      assert(done == 123);
+      closeError = error;
+      failCloseFd = fd;
+      assert(!out.Commit());
+      assert(failCloseFd == -1 && out.NoSpace() == (error != EIO));
+    }
+    assert(faccessat(parent, "part", F_OK, 0) != 0);
+    assert(faccessat(parent, "final", F_OK, 0) != 0);
+  }
   close(parent);
   assert(rmdir(directory) == 0);
-  puts("output stream: threshold/queue/tail/partial/EINTR/allocation/thread fallback/cancel/late-ENOSPC/zero-write passed");
+  puts("output stream: threshold/queue/tail/partial/EINTR/allocation/thread fallback/cancel/late-ENOSPC/zero-write/close failure passed");
 }

@@ -61,7 +61,7 @@ $(BUILD_DIR)/OutputStreamTest: tests/OutputStreamTest.cpp WfmEngine.cpp WfmEngin
 	@mkdir -p $(dir $@)
 	$(CXX) -std=c++11 -O1 -g -fno-rtti -fsanitize=address,undefined \
 	  -ffunction-sections -fdata-sections -pthread -Wl,--gc-sections \
-	  -Wl,--wrap=write -Wl,--wrap=pthread_create -Wl,--wrap=malloc $< WfmPerf.cpp $(filter %.o,$^) -o $@
+	  -Wl,--wrap=write -Wl,--wrap=close -Wl,--wrap=pthread_create -Wl,--wrap=malloc $< WfmPerf.cpp $(filter %.o,$^) -o $@
 
 $(PROG): $(OBJECTS)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
