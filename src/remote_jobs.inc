@@ -521,13 +521,15 @@ static int remote_stage(struct remote_copy *copy, const char *parent,
 }
 
 #ifdef BFPILOT_ENABLE_NET_READ
-static int remote_dav_move(bfpilot_io_t *endpoint, const struct copy_arg *arg) {
-  if (arg->overwrite)
-    return -ENOTSUP;
-  if (!bfpilot_io_can_create_file(endpoint)) {
-    job_set_error("Moving within this connection requires WebDAV");
+static int remote_connection_move(bfpilot_io_t *endpoint, const struct copy_arg *arg) {
+  const int ftp = bfpilot_io_is_ftp(endpoint);
+  if (ftp && !arg->ftp_publish) {
+    job_set_error("Confirm publication by FTP server rename before moving.");
     return -ENOTSUP;
   }
+  if (!ftp && (arg->ftp_publish || arg->overwrite ||
+               !bfpilot_io_can_create_file(endpoint)))
+    return -ENOTSUP;
   int rc = 0;
   char target[1024];
   struct stat source, destination;
@@ -553,10 +555,15 @@ static int remote_dav_move(bfpilot_io_t *endpoint, const struct copy_arg *arg) {
     snprintf(g_job.source, sizeof(g_job.source), "%s", arg->src);
     snprintf(g_job.destination, sizeof(g_job.destination), "%s", target);
     pthread_mutex_unlock(&g_job.lock);
-    job_set_current("Moving within the WebDAV connection");
-    rc = bfpilot_io_rename(endpoint, arg->src, target, 0);
-    if (rc == -ETIMEDOUT || rc == -EIO)
-      job_set_error("WebDAV move could not be confirmed. Check both locations before retrying.");
+    job_set_current(ftp ? "Moving within the FTP connection" :
+                          "Moving within the WebDAV connection");
+    if (ftp)
+      rc = bfpilot_io_ftp_rename_approved(endpoint, arg->src, target, arg->overwrite, job_cancelled);
+    else
+      rc = bfpilot_io_rename(endpoint, arg->src, target, 0);
+    if (rc == -EINPROGRESS || rc == -ETIMEDOUT || rc == -EIO)
+      job_set_error("%s move could not be confirmed. Check both locations before retrying.",
+                    ftp ? "FTP" : "WebDAV");
     if (!rc) {
       atomic_store(&g_job.total_files, 1);
       atomic_store(&g_job.done_files, 1);
@@ -742,13 +749,16 @@ static int remote_copy_run(struct copy_arg *arg) {
   char prior_etag[BFPILOT_NET_ETAG_MAX];
   if (!rc && arg->is_move && bfpilot_io_network_path(arg->src)) {
     if (!dav_replace && !strcmp(bfpilot_io_root(copy.source), bfpilot_io_root(copy.destination))) {
-      rc = remote_dav_move(copy.source, arg);
+      rc = remote_connection_move(copy.source, arg);
       bfpilot_io_end(copy.source);
       bfpilot_io_end(copy.destination);
       return rc;
     }
-    if (!bfpilot_io_can_create_file(copy.source) ||
-        !bfpilot_io_remote(copy.destination) || (arg->overwrite && !dav_replace)) {
+    if (bfpilot_io_is_ftp(copy.source) || bfpilot_io_is_ftp(copy.destination)) {
+      job_set_error("Move within the same FTP connection or use Copy.");
+      rc = -ENOTSUP;
+    } else if (!bfpilot_io_can_create_file(copy.source) ||
+               !bfpilot_io_remote(copy.destination) || (arg->overwrite && !dav_replace)) {
       job_set_error("Use WebDAV as the source and an unused name on WebDAV or SMB as the destination");
       rc = -ENOTSUP;
     } else {
@@ -767,7 +777,8 @@ static int remote_copy_run(struct copy_arg *arg) {
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && bfpilot_io_is_ftp(copy.destination)) {
     if (arg->is_move || dav_replace || !S_ISREG(source.st_mode)) {
-      job_set_error("Choose regular files and use Copy to transfer them to FTP.");
+      job_set_error(arg->is_move ? "Move within the same FTP connection or use Copy." :
+                                   "Choose regular files to copy to FTP.");
       rc = -ENOTSUP;
     } else if (!arg->ftp_publish) {
       job_set_error("Confirm publication by FTP server rename before copying.");

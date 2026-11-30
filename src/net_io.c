@@ -1317,7 +1317,8 @@ static int ftp_rename_checked_paths(bfpilot_net_t *net, const char *from, const 
   return rc == -EIO || rc == -ETIMEDOUT ? -EINPROGRESS : rc;
 }
 
-int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const char *to) {
+int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const char *to,
+                                     int overwrite, int (*cancelled)(void)) {
   if (!net || net->protocol != BFPILOT_NET_FTP)
     return -ENOTSUP;
   if (!child_path(from) || !child_path(to) || !strcmp(from, to))
@@ -1329,7 +1330,9 @@ int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const 
   struct stat destination;
   rc = bfpilot_net_stat(net, to, &destination);
   if (rc && rc != -ENOENT) return rc;
-  if (!rc && (!S_ISREG(source.st_mode) || !S_ISREG(destination.st_mode))) return -EEXIST;
+  if (!rc && (!overwrite || !S_ISREG(source.st_mode) || !S_ISREG(destination.st_mode)))
+    return -EEXIST;
+  if (cancelled && cancelled()) return -ECANCELED;
   return ftp_rename_checked_paths(net, from, to, rc == 0);
 }
 

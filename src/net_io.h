@@ -50,7 +50,8 @@ int bfpilot_net_dav_unlink_version(bfpilot_net_t *, const char *, const char *et
 int bfpilot_net_remove_staged_collection(bfpilot_net_t *, const char *);
 int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace);
 /* FTP RNTO may replace the target. Call only for an explicitly approved operation. */
-int bfpilot_net_ftp_rename_approved(bfpilot_net_t *, const char *, const char *);
+int bfpilot_net_ftp_rename_approved(bfpilot_net_t *, const char *, const char *,
+                                     int overwrite, int (*cancelled)(void));
 int bfpilot_net_ftp_text_get(bfpilot_net_t *, const char *, size_t, char **, size_t *, uint64_t *);
 int bfpilot_net_ftp_text_put(bfpilot_net_t *, const char *, const char *, size_t,
                              const char *expected, size_t expected_size, int (*cancelled)(void),

@@ -2631,8 +2631,9 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
     return serve_error(req, 409, "Choose a WebDAV or SMB destination for this move. Use Copy for local storage.");
   if(*revision && (!overwrite || !bfpilot_io_network_path(dst) || !dav_revision_valid(revision)))
     return serve_error(req, 400, "invalid WebDAV replacement revision");
-  if(ftp_publish && (is_move || *revision || !bfpilot_io_network_path(dst)))
-    return serve_error(req, 400, "FTP publication is available for copies into FTP");
+  if(ftp_publish && (*revision || !bfpilot_io_network_path(dst) ||
+                     (is_move && !bfpilot_io_network_path(src))))
+    return serve_error(req, 400, "Choose an FTP destination for Copy or move within one FTP connection");
   if(overwrite && bfpilot_io_network_path(dst) && !*revision && !ftp_publish)
     return serve_error(req, 409, "Review the destination revision before replacing a WebDAV file");
 
@@ -4163,7 +4164,7 @@ static int ftp_rename_request(const http_request_t *req, const char *body) {
 
   bfpilot_io_t *endpoint = NULL;
   int rc = bfpilot_io_endpoint(src, &endpoint);
-  if(!rc) rc = bfpilot_io_ftp_rename_approved(endpoint, src, dst);
+  if(!rc) rc = bfpilot_io_ftp_rename_approved(endpoint, src, dst, 1, NULL);
   bfpilot_io_end(endpoint);
   if(rc) {
     const char *message = rc == -EINPROGRESS ?

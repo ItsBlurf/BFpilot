@@ -74,9 +74,12 @@ use unencrypted connections.
 
 Use **Upload Files** or **Upload Folder** to keep your filenames on FTP.
 BFpilot uploads to a unique staging folder before publishing the requested
-name. The server decides whether it can replace an existing file. The same
-confirmation applies to **Rename**. When a reply is lost, open **Results**
-to see the destination and recorded staging path before retrying.
+name. The server decides whether it can replace an existing file.
+**Copy** to FTP supports regular files and uses the same staging process.
+**Move** and **Paste Here** can move files and folders within one FTP
+connection by server rename. **Rename**, **Copy**, and **Move** ask for
+confirmation before publication. When a reply is lost, open **Results**
+to check the reported source, destination, or staging path before retrying.
 FTP folder deletion requires a Unix-style `LIST -a` response. BFpilot checks
 the selected tree before removing entries and stops when it sees a link or
 special file. Cancellation or a server error can leave a partially deleted

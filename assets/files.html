@@ -2803,18 +2803,23 @@
       el('clear-clipboard').disabled = false;
     }
 
+    function canMoveWithinFtp(entries, root) {
+      return entries.every(entry => !entry.link && currentShareRoot(entryPath(entry)) === root);
+    }
+
     function allowsClipboardTarget(clipboard, target) {
       if (state.loadingPath) return false;
+      if (state.networkProtocol === 'ftp') {
+        return clipboard.verb === 'move'
+          ? state.networkActions.rename && canMoveWithinFtp(clipboard.entries, currentShareRoot(target))
+          : state.networkActions.upload && clipboard.entries.every(entry => !entry.dir && !entry.link);
+      }
       const networkSources = clipboard.entries.filter(entry => /^\/net\//.test(entryPath(entry)));
       if (clipboard.verb === 'move' && networkSources.length) {
         const root = currentShareRoot(target);
         if (!root || (state.networkProtocol !== 'webdav' && !root.startsWith('/smb/'))) return false;
         return clipboard.entries.every(entry => currentShareRoot(entryPath(entry)) === root ||
           (entry.protocol === 'webdav' && !entry.dir && !entry.link));
-      }
-      if (state.networkProtocol === 'ftp') {
-        return clipboard.verb === 'copy' && state.networkActions.upload &&
-          clipboard.entries.every(entry => !entry.dir && !entry.link);
       }
       return !state.readOnly || clipboard.entries.every(entry =>
         entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
@@ -2892,7 +2897,9 @@
       setContextAction('delete', writable || (operable && entries.every(entry =>
         entry.dir ? state.networkActions.deleteFolder : state.networkActions.deleteFile)));
       el('copy').disabled = !operable || ntfsImage;
-      el('move').disabled = !writable && !(operable && state.networkProtocol === 'webdav');
+      const ftpMove = state.networkProtocol === 'ftp' && state.networkActions.rename &&
+        entries.every(entry => !entry.link);
+      el('move').disabled = !writable && !(operable && (state.networkProtocol === 'webdav' || ftpMove));
       el('copy-target').disabled = !operable || ntfsImage;
       el('move-target').disabled = el('move').disabled;
       if (el('edit-file')) {
@@ -3474,12 +3481,19 @@
           }
         }
       }
+      const fromFtp = entries.some(entry => (entry.protocol ?? state.networkProtocol) === 'ftp');
+      if (verb === 'move' && (ftp || fromFtp) &&
+          (!ftp || !canMoveWithinFtp(entries, targetRoot))) {
+        toast('Move within the same FTP connection or use Copy.', 'err');
+        return false;
+      }
       if (ftp) {
-        if (verb !== 'copy' || entries.some(entry => entry.dir || entry.link)) {
-          toast('Choose regular files and use Copy to transfer them to FTP.', 'err');
+        if (verb === 'copy' && entries.some(entry => entry.dir || entry.link)) {
+          toast('Choose regular files to copy to FTP.', 'err');
           return false;
         }
-        if (!confirm('Copy by FTP server rename? The server may replace a file created by another client while the copy is running.')) {
+        const action = verb === 'move' ? 'Move' : 'Copy';
+        if (!confirm(action + ' by FTP server rename? The server may replace a file created by another client during the transfer.')) {
           return false;
         }
       }
@@ -3509,6 +3523,7 @@
             try {
               const fields = {src: source, dst: target, overwrite: '1'};
               if (ftp) {
+                if (isDir) throw new Error('Choose an unused destination folder name');
                 fields.ftpPublish = '1';
               } else if (targetRoot.startsWith('/net/')) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
@@ -3593,7 +3608,7 @@
 
       const target = state.path;
       if (!allowsClipboardTarget(clipboard, target)) {
-        toast('Choose a writable destination. Move WebDAV folders within their connection or copy them across connections.', 'err');
+        toast('Choose a writable destination. Move FTP files and folders within the same connection.', 'err');
         return;
       }
       if (transferWouldRecurse(clipboard.entries, target)) {
