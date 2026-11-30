@@ -42,6 +42,18 @@ NET_CURL_PREREQ := $(subst $(space),\$(space),$(NET_CURL_LIBRARY))
 NET_CURL_LINK := "$(NET_CURL_LIBRARY)"
 endif
 
+# Experimental regular-file NTFS image reader. Default builds need no Rust.
+BFPILOT_NTFS_IMAGE ?= 0
+ifeq ($(BFPILOT_NTFS_IMAGE),1)
+CARGO ?= cargo
+NTFS_RUST_TARGET := x86_64-unknown-freebsd
+NTFS_TARGET_DIR := build/internal/slate-target
+NTFS_MANIFEST := src/ntfs_slate/Cargo.toml
+NTFS_LIBRARY := $(NTFS_TARGET_DIR)/$(NTFS_RUST_TARGET)/release/libbfpilot_slate_ro.a
+NTFS_INPUTS := $(NTFS_MANIFEST) src/ntfs_slate/Cargo.lock src/ntfs_slate/src/lib.rs
+NTFS_INPUTS += third_party/slate-ntfs/Cargo.toml $(wildcard third_party/slate-ntfs/src/*.rs third_party/slate-ntfs/src/*/*.rs)
+endif
+
 ifneq ($(strip $(PS5_PAYLOAD_SDK)),)
 TOOLCHAIN_STAMP := build/toolchain.json
 TOOLCHAIN_ID := $(shell $(PYTHON) scripts/build_toolchain.py --stamp $(TOOLCHAIN_STAMP) --sdk "$(PS5_PAYLOAD_SDK)" --llvm-bindir "$(LLVM_BINDIR)")
@@ -52,7 +64,7 @@ endif
 # These values enter the main payload through CFLAGS. Keep incremental builds
 # from retaining the previous candidate's advertised version or listen port.
 APP_BUILD_STAMP := build/app-config
-APP_BUILD_CONFIG := $(VERSION_TAG) $(BUILD_VERSION) $(WEB_PORT) $(NET_CURL_ROOT)
+APP_BUILD_CONFIG := $(VERSION_TAG) $(BUILD_VERSION) $(WEB_PORT) $(NET_CURL_ROOT)$(if $(NTFS_LIBRARY), ntfs-image)
 ifneq ($(APP_BUILD_CONFIG),$(file <$(APP_BUILD_STAMP)))
 $(file >$(APP_BUILD_STAMP),$(APP_BUILD_CONFIG))
 endif
@@ -177,6 +189,9 @@ ASSETS := $(wildcard assets/*)
 GEN_SRCS := $(patsubst assets/%,gen/assets/%,$(ASSETS:=.c))
 APP_ASSETS := assets-app/param.json assets-app/icon0.png assets-app/pic1.png
 
+ifneq ($(NTFS_LIBRARY),)
+WEB_SRCS += src/ntfs_image.c src/ntfs_partitions.c
+endif
 BFPILOT_OBJS := $(patsubst %.c,build/bfpilot/%.o,$(WEB_SRCS) $(GEN_SRCS))
 BFPILOT_ARCHIVE_OBJS := $(patsubst %.cpp,build/bfpilot-archive/%.o,$(ARCHIVE_WORKER_SRCS) $(ARCHIVE_UNRAR_SRCS) $(ARCHIVE_SEVENZ_CPP_SRCS))
 BFPILOT_ARCHIVE_OBJS += $(patsubst %.c,build/bfpilot-archive/%.o,$(ARCHIVE_SEVENZ_C_SRCS))
@@ -205,6 +220,9 @@ BFPILOT_CFLAGS += -Ithird_party/libsmb2/include
 ifneq ($(NET_CURL_ROOT),)
 BFPILOT_CFLAGS += -DBFPILOT_ENABLE_NET_READ=1 -DCURL_STATICLIB
 BFPILOT_CFLAGS += -I"$(NET_CURL_ROOT)/include" -Ithird_party/yxml
+endif
+ifneq ($(NTFS_LIBRARY),)
+BFPILOT_CFLAGS += -DBFPILOT_ENABLE_NTFS_IMAGE=1
 endif
 # Tile registration and the embedded PKG worker are always in this one file.
 # Match established PS5 payloads by linking AppInst together with SceIpmi.
@@ -333,6 +351,11 @@ build/bfpilot/src/full_archive_client.o: $(FULL_ARCHIVE_BIN)
 $(SMB_LIBRARY): $(SMB_INPUTS) scripts/build_smb_library.py
 	$(call run,$(PYTHON) scripts/build_smb_library.py)
 
+ifneq ($(NTFS_LIBRARY),)
+$(NTFS_LIBRARY): $(NTFS_INPUTS)
+	$(call run,"$(CARGO)" build --offline --locked --release --target $(NTFS_RUST_TARGET) --manifest-path $(NTFS_MANIFEST) --target-dir $(NTFS_TARGET_DIR))
+endif
+
 build/bfpilot-archive/%.o: %.cpp Makefile compile_wrapper.py
 	$(call run,mkdir -p $(dir $@))
 	$(call run,$(CXX_CMD) $(ARCHIVE_WORKER_CXXFLAGS) $(ARCHIVE_WORKER_DEFINES) $(ARCHIVE_SEVENZ_DEFINES) $(ARCHIVE_WORKER_INCLUDES) -DUNRAR -DBFPILOT_ARCHIVE_INTEGRATED=1 -c $< -o $@)
@@ -342,13 +365,13 @@ build/bfpilot-archive/%.o: %.c Makefile compile_wrapper.py
 	$(call run,$(CC_CMD) $(ARCHIVE_WORKER_CFLAGS) $(ARCHIVE_WORKER_DEFINES) $(ARCHIVE_SEVENZ_DEFINES) $(ARCHIVE_WORKER_INCLUDES) -DBFPILOT_ARCHIVE_INTEGRATED=1 -c $< -o $@)
 
 ifeq ($(HOST_IS_WINDOWS),1)
-$(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ)
-	$(file >build/bfpilot-link.rsp,$(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK))
+$(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ) $(NTFS_LIBRARY)
+	$(file >build/bfpilot-link.rsp,$(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) $(NTFS_LIBRARY))
 	$(call run,$(WINDOWS_CXX_LD_CMD) -o $@ $(WINDOWS_CXX_LINK_PREFIX) @build/bfpilot-link.rsp $(WINDOWS_CXX_LINK_SUFFIX))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 else
-$(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ)
-	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) -lSceAppInstUtil $(ARCHIVE_WORKER_LDFLAGS))
+$(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ) $(NTFS_LIBRARY)
+	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) $(NTFS_LIBRARY) -lSceAppInstUtil $(ARCHIVE_WORKER_LDFLAGS))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 

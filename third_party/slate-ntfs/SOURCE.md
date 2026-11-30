@@ -5,3 +5,5 @@ Source is the [Slate NTFS upstream repository](https://github.com/NullMagic2/sla
 This copy takes the core `src/lib.rs`, `src/format.rs`, `src/crypto`, `src/engine`, `src/ondisk`, and `src/ops`. BFpilot carries a reduced Cargo manifest for an offline build of that core. The unused `src/ondisk/upcase-default.bin` and corresponding `RECOVERY_MAPPING` constant are omitted along with the offline recovery tools, formatting tools, Linux kernel adapter, and upstream tests. The reader gets its case mapping from the image.
 
 BFpilot's adapter exposes read-only operations. There is no write callback in its source interface.
+
+To compile the experimental image backend with the BFpilot build, install the Rust `x86_64-unknown-freebsd` target and pass `BFPILOT_NTFS_IMAGE=1` to Make. Cargo runs offline with the vendored core and lockfile. This option currently builds the library and C adapter for integration testing. The image and USB routes are pending.
