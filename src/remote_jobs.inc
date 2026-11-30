@@ -4,6 +4,7 @@
 struct remote_record {
   char *relative;
   struct stat st;
+  int staged;
 };
 struct remote_manifest {
   struct remote_record *records;
@@ -54,7 +55,7 @@ static int remote_record_add(struct remote_manifest *manifest, const char *relat
   char *name = strdup(relative);
   if (!name)
     return -ENOMEM;
-  manifest->records[manifest->count++] = (struct remote_record){name, *st};
+  manifest->records[manifest->count++] = (struct remote_record){.relative = name, .st = *st};
   manifest->names += bytes;
   return 0;
 }
@@ -62,14 +63,14 @@ static int remote_record_compare(const void *a, const void *b) {
   return strcmp(((const struct remote_record *)a)->relative,
                 ((const struct remote_record *)b)->relative);
 }
-static const struct stat *remote_record_find(const struct remote_manifest *manifest,
-                                             const char *relative) {
+static const struct remote_record *remote_record_lookup(const struct remote_manifest *manifest,
+                                                         const char *relative) {
   size_t lo = 0, hi = manifest->count;
   while (lo < hi) {
     size_t mid = lo + (hi - lo) / 2;
     int order = strcmp(relative, manifest->records[mid].relative);
     if (!order)
-      return &manifest->records[mid].st;
+      return &manifest->records[mid];
     if (order < 0)
       hi = mid;
     else
@@ -77,6 +78,12 @@ static const struct stat *remote_record_find(const struct remote_manifest *manif
   }
   return NULL;
 }
+static const struct stat *remote_record_find(const struct remote_manifest *manifest,
+                                             const char *relative) {
+  const struct remote_record *record = remote_record_lookup(manifest, relative);
+  return record ? &record->st : NULL;
+}
+
 static void remote_manifest_free(struct remote_manifest *manifest) {
   for (size_t i = 0; i < manifest->count; i++)
     free(manifest->records[i].relative);
@@ -202,8 +209,11 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     rc = bfpilot_io_store_ftp_member(copy->destination, copy->stage, destination,
                                      expected->st_size, remote_copy_upload_read,
                                      remote_cancelled, in);
-    if (!rc) rc = remote_copy_ftp_ready(&input);
-    if (!rc) atomic_fetch_add(&g_job.written_bytes, (long)expected->st_size);
+    if (!rc) {
+      copy->manifest.records[copy->manifest.count - 1].staged = 1;
+      atomic_fetch_add(&g_job.written_bytes, (long)expected->st_size);
+      rc = remote_copy_ftp_ready(&input);
+    }
   } else if (!rc && copy->ftp_copy) {
     char retained[1024] = {0};
     job_set_current("Copying to an FTP staging folder");
@@ -365,7 +375,11 @@ static int remote_copy_entry(const char *path, const char *relative,
   job_set_current(path);
   if (S_ISDIR(st->st_mode)) {
     rc = *relative ? bfpilot_io_mkdir(copy->destination, destination, 0777) : 0;
-    return copy->ftp_collection && (rc == -ETIMEDOUT || rc == -EIO) ? -EINPROGRESS : rc;
+    if (copy->ftp_collection) {
+      if (!rc) copy->manifest.records[copy->manifest.count - 1].staged = 1;
+      if (rc == -ETIMEDOUT || rc == -EIO) return -EINPROGRESS;
+    }
+    return rc;
   }
   return remote_copy_file(copy, path, destination, st);
 }
@@ -601,16 +615,43 @@ static int remote_collection_stage(const char *parent, char *path, size_t capaci
   return join_path_checked(path, capacity, parent, name) == 0 ? 0 : -errno;
 }
 
+static int remote_ftp_check_staged_entry(const struct remote_copy *copy,
+                                         const char *relative, const struct stat *st) {
+  if (!*relative)
+    return S_ISDIR(st->st_mode) ? 0 : -ESTALE;
+  const struct remote_record *item = remote_record_lookup(&copy->manifest, relative);
+  if (!item || !item->staged || (st->st_mode & S_IFMT) != (item->st.st_mode & S_IFMT) ||
+      (S_ISREG(item->st.st_mode) && st->st_size != item->st.st_size))
+    return -ESTALE;
+  return 0;
+}
+
 static int remote_ftp_verify_stage(const char *path, const char *relative,
                                    const struct stat *st, void *context) {
   (void)path;
   struct remote_copy *copy = context;
-  const struct stat *source = remote_record_find(&copy->manifest, relative);
-  if (!source || (st->st_mode & S_IFMT) != (source->st_mode & S_IFMT) ||
-      (S_ISREG(source->st_mode) && st->st_size != source->st_size))
-    return -ESTALE;
-  ++copy->verified_count;
-  return 0;
+  int rc = remote_ftp_check_staged_entry(copy, relative, st);
+  if (!rc) ++copy->verified_count;
+  return rc;
+}
+
+static int remote_ftp_remove_staged_entry(const char *path, const char *relative,
+                                         const struct stat *st, void *context) {
+  struct remote_copy *copy = context;
+  int rc = remote_ftp_check_staged_entry(copy, relative, st);
+  if (rc) return rc;
+  struct remote_remove remove = {.endpoint = copy->destination};
+  return remote_remove_entry(path, relative, st, &remove);
+}
+
+static int remote_ftp_cleanup_stage(struct remote_copy *copy) {
+  /* Inspect the whole stage before performing any mutation. A colliding
+   * filename can be in the source manifest without a confirmed STOR/MKD. */
+  int rc = bfpilot_io_walk(copy->destination, copy->stage, 0, remote_ftp_verify_stage,
+                           NULL, copy);
+  if (rc) return rc;
+  return bfpilot_io_walk(copy->destination, copy->stage, 1, remote_ftp_remove_staged_entry,
+                         NULL, copy);
 }
 
 static int remote_ftp_copy_collection(struct remote_copy *copy, const char *parent,
@@ -628,11 +669,22 @@ static int remote_ftp_copy_collection(struct remote_copy *copy, const char *pare
   if (!rc)
     rc = bfpilot_io_walk(copy->source, copy->source_path, 0, remote_copy_entry,
                          remote_cancelled, copy);
+  if (copy->manifest.count) {
+    qsort(copy->manifest.records, copy->manifest.count, sizeof(*copy->manifest.records),
+          remote_record_compare);
+    for (size_t i = 1; i < copy->manifest.count; ++i) {
+      if (!remote_record_compare(&copy->manifest.records[i - 1], &copy->manifest.records[i])) {
+        rc = -EPROTO;
+        copy->stage_owned = 0;
+        job_set_current(stage);
+        job_set_error("FTP source contains duplicate names. Inspect the retained stage %s", stage);
+        break;
+      }
+    }
+  }
   if (!rc) {
     atomic_store(&g_job.total_known, 1);
     job_set_current("Checking the FTP copy source and staged folder");
-    qsort(copy->manifest.records, copy->manifest.count, sizeof(*copy->manifest.records),
-          remote_record_compare);
     rc = bfpilot_io_walk(copy->source, copy->source_path, 0, remote_verify_source,
                          remote_cancelled, copy);
     if (!rc && copy->verified_count != copy->manifest.count) {
@@ -664,10 +716,10 @@ static int remote_ftp_copy_collection(struct remote_copy *copy, const char *pare
     job_set_error("FTP folder copy requires a typed Unix-style listing and a tree without links or special files.");
   }
   if (copy->stage_owned) {
-    int clean = remote_remove_tree(copy->destination, stage, 0, NULL);
+    int clean = remote_ftp_cleanup_stage(copy);
     if (clean) {
       job_set_current(stage);
-      job_set_error("FTP folder was not published. Cleanup could not be confirmed for %s", stage);
+      job_set_error("FTP folder was not published. Inspect the retained stage %s", stage);
     }
   }
   remote_manifest_free(&copy->manifest);
