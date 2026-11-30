@@ -461,6 +461,47 @@ static int remote_dav_stage(const char *parent, char *path, size_t capacity) {
     snprintf(name + sizeof(BFPILOT_DAV_STAGE_PREFIX) - 1 + i * 2, 3, "%02x", nonce[i]);
   return join_path_checked(path, capacity, parent, name) == 0 ? 0 : -errno;
 }
+
+static int remote_dav_delete_collection(bfpilot_io_t *endpoint, const char *path) {
+  char source[1024], parent[1024], stage[1024];
+  snprintf(source, sizeof(source), "%s", path);
+  size_t length = strlen(source);
+  if (length && source[length - 1] == '/') source[--length] = '\0';
+  const char *name = strrchr(source, '/');
+  const char *root = bfpilot_io_root(endpoint);
+  if (!name || !strcmp(source, root) || !strncmp(name + 1, BFPILOT_DAV_STAGE_PREFIX,
+                                                 sizeof(BFPILOT_DAV_STAGE_PREFIX) - 1))
+    return -EPERM;
+  size_t parent_size = (size_t)(name - source);
+  memcpy(parent, source, parent_size);
+  parent[parent_size] = '\0';
+  int rc = remote_dav_stage(parent, stage, sizeof(stage));
+  if (rc) return rc;
+  if (job_cancelled()) return -ECANCELED;
+
+  job_set_current("Moving the selected WebDAV folder before deleting it");
+  rc = bfpilot_io_rename(endpoint, source, stage, 0);
+  if (rc) {
+    if (rc == -EIO || rc == -ETIMEDOUT)
+      job_set_error("WebDAV folder move could not be confirmed. Check the original path and %s", stage);
+    return rc;
+  }
+  pthread_mutex_lock(&g_job.lock);
+  snprintf(g_job.destination, sizeof(g_job.destination), "%s", stage);
+  pthread_mutex_unlock(&g_job.lock);
+  if (job_cancelled()) {
+    rc = bfpilot_io_rename(endpoint, stage, source, 0);
+    if (rc)
+      job_set_error("Cancelled. Restoring the folder could not be confirmed. Check %s", stage);
+    return -ECANCELED;
+  }
+
+  job_set_current("Deleting the staged WebDAV folder");
+  rc = bfpilot_io_remove_staged_collection(endpoint, stage);
+  if (rc)
+    job_set_error("WebDAV folder cleanup could not be confirmed. Check %s", stage);
+  return rc;
+}
 #endif
 
 static int remote_copy_run(struct copy_arg *arg) {

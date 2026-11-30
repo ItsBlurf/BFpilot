@@ -2873,8 +2873,8 @@
       setContextAction('pkg-info', !!onePkg && !ntfsImage);
       el('chmod').disabled = ntfsImage || entries.length === 0 || entries.some(entry => entry.remote);
       setContextAction('extract', writable && entries.every(entry => !entry.dir && isArchiveName(entry.name)));
-      setContextAction('delete', writable || (operable && state.networkActions.deleteFile &&
-        entries.every(entry => !entry.dir)));
+      setContextAction('delete', writable || (operable && entries.every(entry =>
+        entry.dir ? state.networkActions.deleteFolder : state.networkActions.deleteFile)));
       el('copy').disabled = !operable || ntfsImage;
       el('move').disabled = !writable && !(operable && state.networkProtocol === 'webdav');
       el('copy-target').disabled = !operable || ntfsImage;
@@ -3358,6 +3358,7 @@
           mkdir: data.canMkdir === true,
           rename: data.canRename === true,
           deleteFile: data.canDeleteFile === true,
+          deleteFolder: data.canDeleteFolder === true,
           upload: data.canUpload === true,
           uniqueUpload: data.canUploadUnique === true,
           copyFolder: data.canCopyFolder === true,

@@ -1513,24 +1513,34 @@ copy_worker(void *arg) {
 
 struct delete_arg {
   char path[1024];
+#ifdef BFPILOT_ENABLE_NET_READ
+  bfpilot_io_t *network;
+  struct stat network_entry;
+#endif
 };
 
 
 static void *
 delete_worker(void *arg) {
   struct delete_arg *a = arg;
-  if(bfpilot_io_network_path(a->path)) {
-    bfpilot_io_t *endpoint = NULL;
-    int rc = bfpilot_io_endpoint(a->path, &endpoint);
-    if(!rc && job_cancelled()) rc = -ECANCELED;
-    if(!rc) rc = bfpilot_io_remove(endpoint, a->path, 0);
-    bfpilot_io_end(endpoint);
+#ifdef BFPILOT_ENABLE_NET_READ
+  if(a->network) {
+    struct stat current;
+    int rc = job_cancelled() ? -ECANCELED : bfpilot_io_lstat(a->network, a->path, &current);
+    if(!rc && !remote_identity(&a->network_entry, &current, 1)) rc = -ESTALE;
+    if(!rc) {
+      atomic_store(&g_job.total_files, 1);
+      rc = S_ISDIR(current.st_mode) ? remote_dav_delete_collection(a->network, a->path) :
+                                    bfpilot_io_remove(a->network, a->path, 0);
+    }
+    bfpilot_io_end(a->network);
     if(!rc) atomic_store(&g_job.done_files, 1);
     if(rc) errno = -rc;
     job_end(rc, rc ? strerror(-rc) : NULL);
     free(a);
     return NULL;
   }
+#endif
   if(bfpilot_smb_path(a->path)) {
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(a->path,&endpoint);
     if(!rc&&(!strcmp(a->path,bfpilot_io_root(endpoint))))rc=-EPERM;
@@ -1844,13 +1854,11 @@ static int net_list_request(const http_request_t *req, const char *path) {
     id[sizeof(id) - 1] = 0;
     bfpilot_net_record_t record;
     rc = bfpilot_net_record_get(id, &record);
+    const char *dav = !rc && !strcmp(record.protocol, "webdav") ? "true" : "false";
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
-               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s,\"canUploadUnique\":%s",
-                 !strcmp(record.protocol, "webdav") ? "true" : "false",
-                 !strcmp(record.protocol, "webdav") ? "true" : "false",
-                 !strcmp(record.protocol, "webdav") ? "true" : "false",
-                 !strcmp(record.protocol, "webdav") ? "true" : "false",
+               json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canDeleteFolder\":%s,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s,\"canUploadUnique\":%s",
+                 dav, dav, dav, dav, dav,
                  !strcmp(record.protocol, "ftp") && bfpilot_net_can_store_unique_ftp()
                      ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);
@@ -2671,27 +2679,42 @@ delete_handler_values(const http_request_t *req, const char *path,
   }
 
   struct stat st;
+  bfpilot_io_t *network = NULL;
   if(bfpilot_io_virtual_path(path)) {
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(path,&endpoint);
     if(!rc&&!strcmp(path,bfpilot_io_root(endpoint)))rc=-EPERM;
     if(!rc)rc=bfpilot_io_lstat(endpoint,path,&st);
-    bfpilot_io_end(endpoint);if(rc)return serve_error(req,rc==-EPERM?403:404,strerror(-rc));
+    if(!rc && bfpilot_io_network_path(path)) network = endpoint;
+    else bfpilot_io_end(endpoint);
+    if(rc)return serve_error(req,rc==-EPERM?403:404,strerror(-rc));
   } else if(lstat(path, &st) != 0) return serve_error(req, 404, strerror(errno));
-  if(bfpilot_io_network_path(path) && !S_ISREG(st.st_mode))
-    return serve_error(req, 409, "FTP and WebDAV currently support deleting regular files");
+#ifdef BFPILOT_ENABLE_NET_READ
+  if(network && !S_ISREG(st.st_mode) &&
+     !(S_ISDIR(st.st_mode) && bfpilot_io_can_create_file(network))) {
+    bfpilot_io_end(network);
+    return serve_error(req, 409, "This connection supports deleting regular files only");
+  }
+#endif
   if(S_ISDIR(st.st_mode) && !recursive) {
+    bfpilot_io_end(network);
     return serve_error(req, 400, "directory delete needs recursive=1");
   }
   if(!job_begin("delete")) {
+    bfpilot_io_end(network);
     return serve_error(req, 409, "another file-manager job is already running");
   }
 
   struct delete_arg *a = calloc(1, sizeof(*a));
   if(!a) {
+    bfpilot_io_end(network);
     job_end(-1, "alloc");
     return serve_error(req, 500, "alloc");
   }
   snprintf(a->path, sizeof(a->path), "%s", path);
+#ifdef BFPILOT_ENABLE_NET_READ
+  a->network = network;
+  a->network_entry = st;
+#endif
 
   pthread_t t;
   pthread_attr_t at;
@@ -2702,12 +2725,14 @@ delete_handler_values(const http_request_t *req, const char *path,
   int stack_rc = pthread_attr_setstacksize(&at, 512 * 1024);
   if(stack_rc != 0) {
     pthread_attr_destroy(&at);
+    bfpilot_io_end(network);
     free(a); errno = stack_rc; job_end(-1, "worker stack");
     return serve_error(req, 500, "worker stack");
   }
   int trc = pthread_create(&t, &at, delete_worker, a);
   pthread_attr_destroy(&at);
   if(trc != 0) {
+    bfpilot_io_end(network);
     free(a);
     job_end(-1, "pthread_create");
     return serve_error(req, 500, "could not start job");

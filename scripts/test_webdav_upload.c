@@ -234,6 +234,12 @@ int main(int argc, char **argv) {
   assert(bfpilot_net_read(net, fast, &st, 0, readback, 11) == 11);
   assert(!memcmp(readback, "server copy", 11));
 
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "copy-head.bin"));
+  assert(job_begin("copy") && !remote_copy_run(&copy));
+  job_end(0, NULL);
+  assert(atomic_load(&g_job.copied_bytes) == 9);
+  assert(!atomic_load(&g_job.read_bytes) && !atomic_load(&g_job.written_bytes));
+
   assert(!join_path_checked(copy.src, sizeof(copy.src), root, "copy-unavailable.bin"));
   assert(job_begin("copy") && !remote_copy_run(&copy));
   job_end(0, NULL);
@@ -249,6 +255,40 @@ int main(int argc, char **argv) {
   assert(strstr(g_job.error, "retained stage"));
   assert(bfpilot_net_stat(net, "/copy-destination/copy-uncertain.bin", &st) == -ENOENT);
   assert(!bfpilot_net_list(net, "/.bfpilot-staging", count_child, &stages) && stages == 1);
+
+  char selected[256];
+  assert(!bfpilot_net_mkdir(net, "/delete-owned"));
+  assert(!bfpilot_net_mkdir(net, "/delete-owned/child"));
+  assert(!join_path_checked(selected, sizeof(selected), root, "delete-owned/"));
+  assert(!bfpilot_io_endpoint(selected, &endpoint));
+  assert(job_begin("delete"));
+  atomic_store(&g_job.cancel, 1);
+  assert(remote_dav_delete_collection(endpoint, selected) == -ECANCELED);
+  job_end(-1, "cancelled");
+  assert(!bfpilot_net_stat(net, "/delete-owned/child", &st));
+  assert(job_begin("delete") && !remote_dav_delete_collection(endpoint, selected));
+  job_end(0, NULL);
+  assert(bfpilot_net_stat(net, "/delete-owned", &st) == -ENOENT);
+  assert(remote_dav_delete_collection(endpoint, root) == -EPERM);
+  bfpilot_io_end(endpoint);
+
+  assert(!bfpilot_net_mkdir(net, "/cannot-purge"));
+  assert(!join_path_checked(selected, sizeof(selected), root, "cannot-purge"));
+  assert(!bfpilot_io_endpoint(selected, &endpoint));
+  bfpilot_dav_text_version_t tag;
+  char kept_remote[512];
+  assert(!join_path_checked(kept_remote, sizeof(kept_remote), selected, "keep-on-error.bin"));
+  assert(!bfpilot_io_dav_text_put(endpoint, kept_remote, "retained", 8, NULL, &tag));
+  assert(job_begin("delete") && remote_dav_delete_collection(endpoint, selected) == -EBUSY);
+  job_end(-1, NULL);
+  assert(strstr(g_job.error, "cleanup could not be confirmed"));
+  assert(!join_path_checked(kept_remote, sizeof(kept_remote), g_job.destination, "keep-on-error.bin"));
+  assert(!bfpilot_io_open(endpoint, kept_remote, O_RDONLY, 0, &file));
+  assert(bfpilot_io_read(file, readback, 8) == 8 && !memcmp(readback, "retained", 8));
+  assert(!bfpilot_io_close(file));
+  assert(!bfpilot_io_rename(endpoint, g_job.destination, selected, 0));
+  assert(!bfpilot_net_stat(net, "/cannot-purge/keep-on-error.bin", &st));
+  bfpilot_io_end(endpoint);
   bfpilot_net_close(net);
   assert(!bfpilot_net_record_remove(record.id));
   assert(!atomic_load(&g_job.busy));

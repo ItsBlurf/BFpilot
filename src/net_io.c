@@ -865,6 +865,29 @@ int bfpilot_net_stat(bfpilot_net_t *net, const char *path, struct stat *st) {
   return rc ? rc : lookup.found ? 0 : -ENOENT;
 }
 
+static int dav_head_validator(bfpilot_net_t *net, const char *path, off_t expected,
+                              char etag[NET_ETAG_MAX]) {
+  int rc = prepare(net, path, 0);
+  if (rc) return rc;
+  CURL *easy = net->session;
+  SETOPT(CURLOPT_NOBODY, 1L);
+  SETOPT(CURLOPT_TIMEOUT_MS, 5000L);
+  long status;
+  rc = perform(net, &status);
+  if (rc == -ENOENT) return -ESTALE;
+  if (rc || status != 200) return 0;
+  struct curl_header *header = NULL;
+  if (curl_easy_header(easy, "ETag", 0, CURLH_HEADER, -1, &header) != CURLHE_OK ||
+      header->amount != 1 || !strong_etag(header->value))
+    return 0;
+  curl_off_t size;
+  if (curl_easy_getinfo(easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &size) != CURLE_OK || size < 0)
+    return 0;
+  if (size != expected) return -ESTALE;
+  strcpy(etag, header->value);
+  return 0;
+}
+
 int bfpilot_net_source_stat(bfpilot_net_t *net, const char *path, struct stat *st,
                              uint64_t *identity, char etag[BFPILOT_NET_ETAG_MAX]) {
   if (!net || !valid_path(path) || !*path || !st || !identity || !etag)
@@ -874,6 +897,9 @@ int bfpilot_net_source_stat(bfpilot_net_t *net, const char *path, struct stat *s
   if (net->protocol == BFPILOT_NET_WEBDAV) {
     const struct listing list = {.net = net, .path = path, .direct_etag = etag};
     rc = listing_request(&list, st);
+    /* Some servers expose a valid strong HTTP tag only on GET and HEAD. */
+    if (!rc && S_ISREG(st->st_mode) && !etag[0])
+      rc = dav_head_validator(net, path, st->st_size, etag);
   } else {
     rc = bfpilot_net_stat(net, path, st);
   }
