@@ -70,7 +70,13 @@ int main(void) {
   wire = malloc(BFAB_MANIFEST_MAX + 1); copy = malloc(BFAB_MANIFEST_MAX + 1);
   assert(items && restored && wire && copy);
   bfab_job_t j = job(3), out;
-  roundtrip(&j); controls++;
+  roundtrip(&j);
+  j.flags |= BFAB_MERGE_PRESERVE;
+  roundtrip(&j);
+  j.flags |= BFAB_MERGE;
+  assert(bfab_validate(&j) == -EINVAL);
+  j.flags &= ~(BFAB_MERGE | BFAB_MERGE_PRESERVE);
+  controls++;
   size_t n = 0; assert(!bfab_manifest_encode(&j, wire, BFAB_MANIFEST_MAX, &n));
   for (size_t i = 0; i < n; i++) {
     memset(&out, 0xa5, sizeof(out));

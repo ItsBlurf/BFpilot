@@ -140,7 +140,10 @@ static int BatchStatus(char **out, size_t *size, bool summary) {
             JsonEscape(it.destination) + "\",\"state\":\"" +
             (it.state == BFAB_DONE ? "done" : it.state == BFAB_FAILED ? "error" :
              it.state == BFAB_ACTIVE ? "running" : "pending") + "\",\"errno\":";
-    char result[32]; snprintf(result, sizeof(result), "%d}", it.result); body += result;
+    char result[32]; snprintf(result, sizeof(result), "%d", it.result); body += result;
+    if((g_batch.flags & BFAB_MERGE_PRESERVE) && it.state == BFAB_FAILED && it.result == EEXIST)
+      body += ",\"errorCode\":\"destination_exists\"";
+    body += "}";
   }
   body += "]}";
   char *copy = (char *)malloc(body.size() + 1);
@@ -153,9 +156,11 @@ extern "C" int bfpilot_archive_batch_summary(char **out, size_t *size) { return 
 static int BatchPublishJob() {
   const bfab_item_t &item = g_batch.items[g_batch.next];
   char options[160];
+  unsigned merge = (g_batch.flags & BFAB_MERGE_PRESERVE) ? BFAB_PRESERVE :
+      (g_batch.flags & BFAB_MERGE) ? BFAB_REPLACE : BFAB_NEW_DESTINATION;
   snprintf(options, sizeof(options), "\nthreads=%u\nnice=%d\ncleanupPartial=%u\nmerge=%u\n",
            g_batch.threads, g_batch.nice, (g_batch.flags & BFAB_CLEANUP) ? 1 : 0,
-           (g_batch.flags & BFAB_MERGE) ? 1 : 0);
+           merge);
   std::string text = std::string("source=") + item.source + "\ndestination=" +
       item.destination + "\npassword=" + g_batch.password + options +
       "requestId=" + BatchRequestId() + "\n";
@@ -213,6 +218,7 @@ static bool BatchTick() {
     if(!g_status.helper_quiescent || g_full_marker_pending ||
        !g_terminal_status_durable || g_status.request_id != request ||
        (g_status.state != "done" && g_status.state != "error")) BatchHalt(EIO);
+    else if(g_status.incomplete_output) BatchHalt(g_status.errno_code ? g_status.errno_code : EIO);
     else (void)BatchEvent(BFAB_FINISH, rc ?
         (g_status.errno_code ? g_status.errno_code : EIO) : 0);
   }

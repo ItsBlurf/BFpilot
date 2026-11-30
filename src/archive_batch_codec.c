@@ -62,7 +62,9 @@ static int job_header_valid(const bfab_job_t *j) {
       !text(j->password, BFAB_PASSWORD_SIZE, 1) || !j->count ||
       j->count > BFAB_MAX_ITEMS || j->next > j->count || j->threads > 8 ||
       j->nice < -20 || j->nice > 20 || !j->revision ||
-      (j->flags & ~(BFAB_MERGE | BFAB_CLEANUP | BFAB_CANCEL_REQUESTED)) ||
+      (j->flags & ~(BFAB_MERGE | BFAB_CLEANUP | BFAB_CANCEL_REQUESTED |
+                    BFAB_MERGE_PRESERVE)) ||
+      ((j->flags & BFAB_MERGE) && (j->flags & BFAB_MERGE_PRESERVE)) ||
       j->state < BFAB_PREPARED || j->state > BFAB_ERROR ||
       j->succeeded > j->next || j->failed != j->next - j->succeeded)
     return -EINVAL;

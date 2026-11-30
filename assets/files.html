@@ -1363,8 +1363,8 @@
         </select>
         <label for="archive-destination">Destination folder</label>
         <input id="archive-destination" type="text" required autocomplete="off" spellcheck="false">
-        <label style="display:flex;align-items:start;gap:8px;"><input id="archive-merge" type="checkbox">Merge existing folders and replace matching files</label>
-        <p style="margin:0;color:#b5c3d0;">Unrelated files stay. Type conflicts stop before publication. Cancellation during merging keeps completed replacements.</p>
+        <label style="display:flex;align-items:start;gap:8px;"><input id="archive-merge" type="checkbox">Replace matching files</label>
+        <p style="margin:0;color:#b5c3d0;">Extract into the current or a custom folder to keep existing files. A matching file stops that archive unless replacement is enabled.</p>
         <label for="archive-password">Archive password (leave blank if none)</label>
         <input id="archive-password" type="password" autocomplete="new-password" maxlength="511">
         <label style="display:flex;align-items:start;gap:8px;"><input id="archive-cleanup" type="checkbox" checked>Clean partial decoded output after failure</label>
@@ -3952,7 +3952,8 @@
           target.textContent = displayFsText(item.destination);
           const result = document.createElement('p');
           result.textContent = item.state === 'done' ? formatText('Completed') : item.state === 'error'
-            ? formatText('Failed') + ' (' + Number(item.errno || 0) + ')' : item.state === 'running'
+            ? item.errorCode === 'destination_exists' ? formatText('A matching destination already exists')
+              : formatText('Failed') + ' (' + Number(item.errno || 0) + ')' : item.state === 'running'
               ? formatText('In progress') : formatText('Not attempted');
           row.append(source, target, result);
           el('archive-results').append(row);
@@ -4051,7 +4052,7 @@
       const destinations = new Set();
       for (const entry of archiveSelection) {
         const destination = mode === 'separate' ? joinPath(target, archiveStem(entry.name)) : target;
-        if (!merge && destinations.has(destination)) {
+        if (!merge && mode === 'separate' && destinations.has(destination)) {
           el('archive-message').textContent = formatText('Matching destinations require merge and replace.'); return;
         }
         destinations.add(destination);
@@ -4059,7 +4060,7 @@
       }
       form.set('password', el('archive-password').value);
       form.set('threads', '0'); form.set('cleanupPartial', el('archive-cleanup').checked ? '1' : '0');
-      form.set('merge', merge ? '1' : '0');
+      form.set('merge', merge ? '1' : mode === 'separate' ? '0' : '2');
       el('archive-start').disabled = true;
       el('archive-message').textContent = formatText('Starting extraction...');
       try {

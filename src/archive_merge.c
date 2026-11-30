@@ -1,33 +1,36 @@
-/* Complete-file publication without a second copy. The immutable manifest
-   survives partial moves; all paths resolve through anchored nofollow fds. */
+/* Recoverable publication through anchored nofollow directory descriptors. */
 #include "archive_merge.h"
 #include "fs_at.h"
 #include "tree_chmod.h"
 #include "tree_walk.h"
+#include "../third_party/unrar-ps5/lzma2601/C/Sha256.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #define MERGE_PATH 1024U
 #define MERGE_ID 128U
 #define HEADER_SIZE 2244U
 #define ENTRY_PREFIX 64U
-#define ENTRY_MAX (ENTRY_PREFIX + MERGE_PATH - 1U + 4U)
+#define ENTRY_MAX (ENTRY_PREFIX + SHA256_DIGEST_SIZE + MERGE_PATH - 1U + 4U)
 enum { MERGE_DIR = 1, MERGE_FILE = 2, MERGE_LINK = 3 };
 typedef struct {
   char stage[MERGE_PATH], destination[MERGE_PATH], id[MERGE_ID];
   uint64_t source_dev, source_ino, dest_dev, dest_ino, files, bytes;
   uint32_t entries;
+  int preserve_existing;
 } merge_header_t;
 typedef struct {
   char relative[MERGE_PATH];
   uint64_t dev, ino, size;
   int64_t mtime;
   uint32_t nsec, kind;
+  unsigned char hash[SHA256_DIGEST_SIZE];
 } merge_entry_t;
 typedef struct {
   merge_header_t header;
@@ -36,6 +39,7 @@ typedef struct {
   int source, destination;
   FILE *manifest;
   uint32_t body_crc;
+  int resuming, forgetting;
   char stage_parent[MERGE_PATH], control_parent[MERGE_PATH];
 } merge_context_t;
 
@@ -220,14 +224,86 @@ static int entry_stat(int root, const char *relative, uint64_t dev,
                : 0;
   return closed(fd, rc);
 }
-static int record_encode(const merge_entry_t *e, unsigned char *out,
+static int same_file_version(const struct stat *a, const struct stat *b) {
+  return a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+         a->st_mode == b->st_mode && a->st_size == b->st_size &&
+         a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
+         a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+         a->st_ctim.tv_sec == b->st_ctim.tv_sec &&
+         a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+static int write_chunk(int fd, const unsigned char *data, size_t n) {
+  while (n) {
+    ssize_t wrote = write(fd, data, n);
+    if (wrote < 0 && errno == EINTR) continue;
+    if (wrote <= 0) return -(wrote < 0 ? errno : EIO);
+    data += wrote;
+    n -= (size_t)wrote;
+  }
+  return 0;
+}
+/* Hash the bound object without following links. Optional output is a newly
+   reserved descriptor whose contents may be written during the same read. */
+static int content_digest(merge_context_t *c, int parent, const char *name,
+                          const struct stat *known, int output,
+                          unsigned char digest[SHA256_DIGEST_SIZE]) {
+  CSha256 hash;
+  Sha256_Init(&hash);
+  struct stat st;
+  if (S_ISLNK(known->st_mode)) {
+    char target[MERGE_PATH];
+    ssize_t bytes = bfpilot_fs_readlinkat(parent, name, target, sizeof(target));
+    if (bytes < 0) return -errno;
+    if ((size_t)bytes >= sizeof(target)) return -ENAMETOOLONG;
+    if (bfpilot_fs_fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW)) return -errno;
+    if (!same_file_version(&st, known)) return -EAGAIN;
+    Sha256_Update(&hash, (const unsigned char *)target, (size_t)bytes);
+  } else {
+    int in = bfpilot_fs_openat(parent, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+    if (in < 0) return -errno;
+    int rc = fstat(in, &st) ? -errno : same_file_version(&st, known) ? 0 : -EAGAIN;
+    uint64_t left = (uint64_t)known->st_size;
+    unsigned char bytes[32768];
+    while (!rc && left) {
+      if (cancelled(c)) { rc = -ECANCELED; break; }
+      size_t size = left < sizeof(bytes) ? (size_t)left : sizeof(bytes);
+      ssize_t got = read(in, bytes, size);
+      if (got < 0 && errno == EINTR) continue;
+      if (got <= 0) { rc = -(got < 0 ? errno : EIO); break; }
+      left -= (uint64_t)got;
+      Sha256_Update(&hash, bytes, (size_t)got);
+      if (output >= 0) rc = write_chunk(output, bytes, (size_t)got);
+    }
+    if (!rc && fstat(in, &st)) rc = -errno;
+    if (!rc && !same_file_version(&st, known)) rc = -EAGAIN;
+    rc = closed(in, rc);
+    if (rc) return rc;
+  }
+  Sha256_Final(&hash, digest);
+  return 0;
+}
+static int matches_published(merge_context_t *c, const merge_entry_t *e,
+                             const struct stat *st) {
+  if (!c->resuming || kind(st) != e->kind || st->st_size < 0 ||
+      (uint64_t)st->st_size != e->size ||
+      (e->kind == MERGE_FILE && (st->st_mode & 0777) != 0777))
+    return -EEXIST;
+  int parent = parent_fd(c->destination, e->relative, c->header.dest_dev, 0);
+  if (parent < 0) return parent;
+  unsigned char digest[SHA256_DIGEST_SIZE];
+  int rc = content_digest(c, parent, leaf(e->relative), st, -1, digest);
+  if (!rc && memcmp(e->hash, digest, sizeof(digest))) rc = -EEXIST;
+  return closed(parent, rc);
+}
+static int record_encode(const merge_entry_t *e, int preserve, unsigned char *out,
                          size_t *size) {
   size_t n = strlen(e->relative);
   if (!n || n >= MERGE_PATH || !segments_safe(e->relative, 0) || !e->ino ||
       e->kind < MERGE_DIR || e->kind > MERGE_LINK || e->nsec >= 1000000000U ||
       e->size > INT64_MAX)
     return -EINVAL;
-  *size = ENTRY_PREFIX + n + 4;
+  size_t prefix = ENTRY_PREFIX + (preserve ? SHA256_DIGEST_SIZE : 0U);
+  *size = prefix + n + 4;
   memset(out, 0, ENTRY_PREFIX);
   memcpy(out, "BFME", 4);
   put32(out + 4, e->kind);
@@ -238,29 +314,35 @@ static int record_encode(const merge_entry_t *e, unsigned char *out,
   put64(out + 32, e->size);
   put64(out + 40, (uint64_t)e->mtime);
   put32(out + 48, e->nsec);
-  memcpy(out + ENTRY_PREFIX, e->relative, n);
-  put32(out + ENTRY_PREFIX + n, ~crc_update(UINT32_MAX, out, ENTRY_PREFIX + n));
+  if (preserve)
+    memcpy(out + ENTRY_PREFIX, e->hash, SHA256_DIGEST_SIZE);
+  memcpy(out + prefix, e->relative, n);
+  put32(out + prefix + n, ~crc_update(UINT32_MAX, out, prefix + n));
   return 0;
 }
-static int record_read(FILE *f, merge_entry_t *e, uint32_t *body_crc) {
+static int record_read(FILE *f, merge_entry_t *e, int preserve,
+                       uint32_t *body_crc) {
   unsigned char bytes[ENTRY_MAX];
-  if (fread(bytes, 1, ENTRY_PREFIX, f) != ENTRY_PREFIX)
+  size_t prefix = ENTRY_PREFIX + (preserve ? SHA256_DIGEST_SIZE : 0U);
+  if (fread(bytes, 1, prefix, f) != prefix)
     return -(ferror(f) && errno ? errno : EPROTO);
   size_t n = get32(bytes + 12), total = get32(bytes + 8);
   if (memcmp(bytes, "BFME", 4) || !n || n >= MERGE_PATH ||
-      total != ENTRY_PREFIX + n + 4)
+      total != prefix + n + 4)
     return -EPROTO;
   for (unsigned i = 52; i < ENTRY_PREFIX; i++)
     if (bytes[i])
       return -EPROTO;
-  if (fread(bytes + ENTRY_PREFIX, 1, n + 4, f) != n + 4)
+  if (fread(bytes + prefix, 1, n + 4, f) != n + 4)
     return -(ferror(f) && errno ? errno : EPROTO);
-  if (memchr(bytes + ENTRY_PREFIX, 0, n) ||
-      get32(bytes + ENTRY_PREFIX + n) !=
-          ~crc_update(UINT32_MAX, bytes, ENTRY_PREFIX + n))
+  if (memchr(bytes + prefix, 0, n) ||
+      get32(bytes + prefix + n) !=
+          ~crc_update(UINT32_MAX, bytes, prefix + n))
     return -EPROTO;
   memset(e, 0, sizeof(*e));
-  memcpy(e->relative, bytes + ENTRY_PREFIX, n);
+  if (preserve)
+    memcpy(e->hash, bytes + ENTRY_PREFIX, SHA256_DIGEST_SIZE);
+  memcpy(e->relative, bytes + prefix, n);
   e->kind = get32(bytes + 4);
   e->dev = get64(bytes + 16);
   e->ino = get64(bytes + 24);
@@ -278,7 +360,7 @@ static void header_encode(const merge_header_t *h,
                           unsigned char out[HEADER_SIZE]) {
   memset(out, 0, HEADER_SIZE);
   memcpy(out, "BFMERGE1", 8);
-  put32(out + 8, 1);
+  put32(out + 8, h->preserve_existing ? 2 : 1);
   put32(out + 12, h->entries);
   put64(out + 16, h->source_dev);
   put64(out + 24, h->source_ino);
@@ -307,10 +389,12 @@ static int header_read(FILE *f, merge_header_t *h) {
   unsigned char bytes[HEADER_SIZE];
   if (fread(bytes, 1, sizeof(bytes), f) != sizeof(bytes))
     return -(ferror(f) && errno ? errno : EPROTO);
-  if (memcmp(bytes, "BFMERGE1", 8) || get32(bytes + 8) != 1 ||
+  uint32_t version = get32(bytes + 8);
+  if (memcmp(bytes, "BFMERGE1", 8) || (version != 1 && version != 2) ||
       get32(bytes + 2240) != ~crc_update(UINT32_MAX, bytes, 2240))
     return -EPROTO;
   memset(h, 0, sizeof(*h));
+  h->preserve_existing = version == 2;
   h->entries = get32(bytes + 12);
   h->source_dev = get64(bytes + 16);
   h->source_ino = get64(bytes + 24);
@@ -370,6 +454,14 @@ static int validate_entry(merge_context_t *c, const merge_entry_t *e,
     *already = sr != 0;
     return 0;
   }
+  if (c->header.preserve_existing) {
+    if (!dr) {
+      int rc = matches_published(c, e, &dst);
+      if (!rc) *already = 1;
+      return rc;
+    }
+    return sr;
+  }
   if (!dr && S_ISDIR(dst.st_mode))
     return -EISDIR;
   if (sr) {
@@ -400,11 +492,14 @@ static int manifest_entry(const char *path, const char *relative,
   e.nsec = (uint32_t)st->st_mtim.tv_nsec;
   unsigned char bytes[ENTRY_MAX];
   size_t size = 0;
-  int rc = record_encode(&e, bytes, &size);
-  if (rc)
-    return rc;
   int already = 0;
-  rc = validate_entry(c, &e, &already);
+  int rc = validate_entry(c, &e, &already);
+  if (!rc && c->header.preserve_existing && e.kind != MERGE_DIR) {
+    int parent = parent_fd(c->source, e.relative, e.dev, 0);
+    if (parent < 0) return parent;
+    rc = closed(parent, content_digest(c, parent, leaf(e.relative), st, -1, e.hash));
+  }
+  if (!rc) rc = record_encode(&e, c->header.preserve_existing, bytes, &size);
   if (rc)
     return rc;
   if (fwrite(bytes, 1, size, c->manifest) != size)
@@ -483,17 +578,18 @@ static int read_manifest(FILE *f, merge_context_t *c, int validate_files) {
       strcmp(h.destination, c->header.destination) ||
       strcmp(h.id, c->header.id) || h.dest_dev != c->header.dest_dev ||
       h.dest_ino != c->header.dest_ino ||
+      (!c->forgetting && h.preserve_existing != c->header.preserve_existing) ||
       (c->source >= 0 && (h.source_dev != c->header.source_dev ||
                           h.source_ino != c->header.source_ino)))
     return -EAGAIN;
   c->header = h;
   uint32_t crc = UINT32_MAX;
-  uint64_t files = 0, bytes = 0;
+  uint64_t files = 0, bytes = 0, largest_remaining = 0;
   for (uint32_t i = 0; i < h.entries; i++) {
     if (cancelled(c))
       return -ECANCELED;
     merge_entry_t e;
-    rc = record_read(f, &e, &crc);
+    rc = record_read(f, &e, h.preserve_existing, &crc);
     if (rc)
       return rc;
     if (e.dev != h.source_dev)
@@ -509,6 +605,8 @@ static int read_manifest(FILE *f, merge_context_t *c, int validate_files) {
       rc = validate_entry(c, &e, &already);
       if (rc)
         return rc;
+      if (h.preserve_existing && !already && e.kind == MERGE_FILE &&
+          e.size > largest_remaining) largest_remaining = e.size;
     }
   }
   unsigned char footer[4];
@@ -519,11 +617,66 @@ static int read_manifest(FILE *f, merge_context_t *c, int validate_files) {
     return -EPROTO;
   if (ferror(f))
     return -(errno ? errno : EIO);
+  if (largest_remaining) {
+    struct statvfs space;
+    if (fstatvfs(c->destination, &space)) return -errno;
+    uint64_t unit = space.f_frsize ? space.f_frsize : space.f_bsize;
+    if (!unit) return -EIO;
+    if ((uint64_t)space.f_bavail <
+        largest_remaining / unit + (largest_remaining % unit != 0))
+      return -ENOSPC;
+  }
   return 0;
+}
+static int publish_exclusive(merge_context_t *c, const merge_entry_t *e,
+                             int source, int dest) {
+  const char *name = leaf(e->relative);
+  struct stat staged;
+  if (bfpilot_fs_fstatat(source, name, &staged, AT_SYMLINK_NOFOLLOW)) return -errno;
+  if (!entry_matches(&staged, e)) return -EAGAIN;
+  if (e->kind == MERGE_LINK) {
+    char target[MERGE_PATH];
+    ssize_t size = bfpilot_fs_readlinkat(source, name, target, sizeof(target));
+    if (size < 0) return -errno;
+    if ((size_t)size >= sizeof(target) || (uint64_t)size != e->size) return -EAGAIN;
+    target[size] = 0;
+    CSha256 hash;
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    Sha256_Init(&hash);
+    Sha256_Update(&hash, (const unsigned char *)target, (size_t)size);
+    Sha256_Final(&hash, digest);
+    if (memcmp(digest, e->hash, sizeof(digest))) return -EAGAIN;
+    return bfpilot_fs_symlinkat(target, dest, name) ? -errno : 0;
+  }
+
+  int out = bfpilot_fs_openat(dest, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0);
+  if (out < 0) return -errno;
+  unsigned char digest[SHA256_DIGEST_SIZE];
+  int rc = content_digest(c, source, name, &staged, out, digest);
+  if (!rc && memcmp(digest, e->hash, sizeof(digest))) rc = -EAGAIN;
+  if (!rc && fsync(out)) rc = -errno;
+  if (!rc && fchmod(out, 0777)) rc = -errno;
+  if (!rc && fsync(out)) rc = -errno;
+  struct stat held, named;
+  if (!rc && (fstat(out, &held) ||
+              bfpilot_fs_fstatat(dest, name, &named, AT_SYMLINK_NOFOLLOW))) rc = -errno;
+  if (!rc && !same_file_version(&held, &named)) rc = -EAGAIN;
+  rc = closed(out, rc);
+  /* A different writer may have changed the name. Never unlink it on error. */
+  if (rc) c->result->incomplete_output = 1;
+  return rc;
+}
+static int remove_staged_entry(merge_context_t *c, const merge_entry_t *e, int source) {
+  struct stat st;
+  const char *name = leaf(e->relative);
+  if (bfpilot_fs_fstatat(source, name, &st, AT_SYMLINK_NOFOLLOW))
+    return c->resuming && errno == ENOENT ? 0 : -errno;
+  if (!entry_matches(&st, e)) return -EAGAIN;
+  return bfpilot_fs_unlinkat(source, name, 0) ? -errno : 0;
 }
 static int publish_entry(merge_context_t *c, const merge_entry_t *e) {
   int already = 0, rc = validate_entry(c, e, &already);
-  if (rc || already)
+  if (rc || (already && (!c->header.preserve_existing || e->kind == MERGE_DIR)))
     return rc;
   int dest = parent_fd(c->destination, e->relative, c->header.dest_dev, 1);
   if (dest < 0)
@@ -551,7 +704,12 @@ static int publish_entry(merge_context_t *c, const merge_entry_t *e) {
   } else {
     int source = parent_fd(c->source, e->relative, e->dev, 0);
     if (source < 0)
-      rc = source;
+      rc = already && source == -ENOENT ? 0 : source;
+    else if (c->header.preserve_existing) {
+      if (!already) rc = publish_exclusive(c, e, source, dest);
+      if (!rc) rc = remove_staged_entry(c, e, source);
+      rc = closed(source, rc);
+    }
     else {
       if (bfpilot_fs_renameat(source, leaf(e->relative), dest,
                               leaf(e->relative)))
@@ -598,6 +756,7 @@ static int context_open(merge_context_t *c, const char *stage,
   c->source = c->destination = -1;
   c->result = result;
   c->options = options;
+  c->header.preserve_existing = options && options->preserve_existing;
   if (copy_text(c->header.stage, sizeof(c->header.stage), stage) ||
       copy_text(c->header.destination, sizeof(c->header.destination),
                 destination) ||
@@ -718,6 +877,8 @@ int bfpilot_archive_merge(const char *stage, const char *destination,
       f = manifest_open(manifest, &rc);
   } else if (!f)
     rc = opened;
+  else
+    c.resuming = 1;
   if (f) {
     rc = read_manifest(f, &c, 1);
     if (!rc && fseek(f, HEADER_SIZE, SEEK_SET))
@@ -731,7 +892,7 @@ int bfpilot_archive_merge(const char *stage, const char *destination,
         break;
       }
       merge_entry_t e;
-      rc = record_read(f, &e, NULL);
+      rc = record_read(f, &e, c.header.preserve_existing, NULL);
       if (!rc)
         rc = publish_entry(&c, &e);
       if (!rc) {
@@ -761,6 +922,7 @@ int bfpilot_archive_merge_forget(const char *stage, const char *destination,
     return context_close(&c, -EBUSY);
   FILE *f = manifest_open(manifest, &rc);
   if (f) {
+    c.resuming = c.forgetting = 1;
     rc = read_manifest(f, &c, 1);
     rc = stream_closed(f, rc);
   }

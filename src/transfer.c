@@ -4851,6 +4851,12 @@ archive_bool_text_true(const char *value) {
          !strcmp(value, "on");
 }
 
+static unsigned
+archive_merge_mode(const char *value) {
+  if(!strcmp(value, "2")) return BFAB_PRESERVE;
+  return archive_bool_text_true(value) ? BFAB_REPLACE : BFAB_NEW_DESTINATION;
+}
+
 
 static int
 archive_write_status_prepared(const char *src, const char *dst,
@@ -5088,7 +5094,7 @@ transfer_archive_prepare_request(const http_request_t *req,
     return rc;
   }
   int destination_exists = lstat(dst, &st) == 0;
-  int merge_enabled = archive_bool_text_true(merge);
+  unsigned merge_enabled = archive_merge_mode(merge);
   if(destination_exists && !(merge_enabled && S_ISDIR(st.st_mode))) {
     int rc = serve_error(req, 409, "archive destination already exists");
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
@@ -5135,7 +5141,7 @@ transfer_archive_prepare_request(const http_request_t *req,
      json_appendf(&job, "%d", normalized_nice) != 0 ||
      json_append(&job, "\ncleanupPartial=") != 0 ||
      json_append(&job, cleanup_partial_enabled ? "1" : "0") != 0 ||
-     json_appendf(&job, "\nmerge=%u",merge_enabled?1:0) != 0 ||
+     json_appendf(&job, "\nmerge=%u", merge_enabled) != 0 ||
      json_appendf(&job, "\nrequestId=%ld-%lld-%ld-%llu\n", (long)getpid(),
                   (long long)request_time.tv_sec, request_time.tv_nsec,
                   request_sequence) != 0) {
@@ -5275,7 +5281,11 @@ transfer_archive_batch_request(const http_request_t *req, const char *initial,
       } else if(bit == 2) batch.threads = archive_normalize_threads_text(value);
       else if(bit == 4) batch.nice = archive_normalize_nice_text(value);
       else if(bit == 8 && archive_bool_text_true(value)) batch.flags |= BFAB_CLEANUP;
-      else if(bit == 16 && archive_bool_text_true(value)) batch.flags |= BFAB_MERGE;
+      else if(bit == 16) {
+        unsigned mode = archive_merge_mode(value);
+        if(mode == BFAB_REPLACE) batch.flags |= BFAB_MERGE;
+        if(mode == BFAB_PRESERVE) batch.flags |= BFAB_MERGE_PRESERVE;
+      }
     }
     if(!amp) break;
     p = amp + 1;
@@ -5289,17 +5299,18 @@ transfer_archive_batch_request(const http_request_t *req, const char *initial,
            atomic_fetch_add(&batch_sequence, 1));
   batch.created = (uint64_t)stamp.tv_sec;
   if(bfab_validate(&batch)) goto fail;
+  const int merge_existing = batch.flags & (BFAB_MERGE | BFAB_MERGE_PRESERVE);
   for(unsigned i = 0; i < batch.count; i++) {
     struct stat st;
     if(lstat(items[i].source, &st) || !S_ISREG(st.st_mode)) {
       error = "archive source is not a regular local file"; http = 404; goto fail;
     }
     int exists=lstat(items[i].destination, &st)==0;
-    if(exists && !((batch.flags&BFAB_MERGE) && S_ISDIR(st.st_mode))) {
+    if(exists && !(merge_existing && S_ISDIR(st.st_mode))) {
       error = "archive destination already exists"; http = 409; goto fail;
     }
     if(!exists && errno != ENOENT) { error = strerror(errno); http = 500; goto fail; }
-    for(unsigned k = 0; k < i; k++) if(!(batch.flags&BFAB_MERGE) && !strcmp(items[k].destination, items[i].destination)) {
+    for(unsigned k = 0; k < i; k++) if(!merge_existing && !strcmp(items[k].destination, items[i].destination)) {
       error = "archive batch contains duplicate destinations"; http = 409; goto fail;
     }
   }

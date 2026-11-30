@@ -90,7 +90,7 @@ struct ArchiveConfig {
   unsigned threads = 0;
   int priority_nice = 0;
   bool cleanup_partial = false;
-  bool merge = false;
+  unsigned merge = BFAB_NEW_DESTINATION;
 };
 
 struct WorkerStatus {
@@ -102,6 +102,8 @@ struct WorkerStatus {
   std::string stage;
   std::string current;
   std::string error;
+  std::string conflict_path;
+  bool incomplete_output = false;
   unsigned long long total_bytes = 0;
   unsigned long long bytes_written = 0;
   unsigned long long files_done = 0;
@@ -699,7 +701,7 @@ WriteStatus(bool force) {
     JsonEscape(g_status.state), JsonEscape(g_status.archive_type),
     JsonEscape(g_status.source), JsonEscape(g_status.destination),
     JsonEscape(g_status.stage), JsonEscape(g_status.current), JsonEscape(g_status.error),
-    JsonEscape(g_status.request_id)
+    JsonEscape(g_status.request_id), JsonEscape(g_status.conflict_path)
   };
   size_t capacity = 4096;
   for(const auto &field : escaped) {
@@ -746,7 +748,8 @@ WriteStatus(bool force) {
       "\"rarMtLargeBlocks\":%llu,"
       "\"priorityNice\":%d,\"priorityRc\":%d,\"priorityErrno\":%d,"
       "\"archiveExitCode\":%d,"
-      "\"requiresInjection\":%s,\"requestId\":\"%s\"}",
+      "\"requiresInjection\":%s,\"requestId\":\"%s\","
+      "\"conflictPath\":\"%s\",\"incompleteOutput\":%s}",
       worker_name,
       escaped[0].c_str(),
       escaped[1].c_str(),
@@ -775,7 +778,8 @@ WriteStatus(bool force) {
       rar_mt_threaded_blocks, rar_mt_large_blocks,
       g_status.priority_nice, g_status.priority_rc,
       g_status.priority_errno,
-      g_status.archive_exit_code, requires_injection, escaped[7].c_str());
+      g_status.archive_exit_code, requires_injection, escaped[7].c_str(),
+      escaped[8].c_str(), g_status.incomplete_output ? "true" : "false");
   if(n < 0 || (size_t)n >= capacity) return;
   size_t len = (size_t)n;
 
@@ -895,7 +899,7 @@ LoadConfig(ArchiveConfig &cfg, std::string &error) {
   cfg.threads = 0;
   cfg.priority_nice = BFPILOT_ARCHIVE_NICE;
   cfg.cleanup_partial = false;
-  cfg.merge = false;
+  cfg.merge = BFAB_NEW_DESTINATION;
 
   std::string data;
   if(!ReadSmallFile(BFPILOT_ARCHIVE_JOB, data, 64 * 1024)) {
@@ -922,7 +926,11 @@ LoadConfig(ArchiveConfig &cfg, std::string &error) {
     else if(key == "destination") cfg.destination = value;
     else if(key == "password") cfg.password = value;
     else if(key == "requestId") cfg.request_id = value;
-    else if(key == "merge") cfg.merge = Trim(value) == "1";
+    else if(key == "merge") {
+      const std::string mode = Trim(value);
+      if(mode == "1") cfg.merge = BFAB_REPLACE;
+      else if(mode == "2") cfg.merge = BFAB_PRESERVE;
+    }
     else if(key == "threads") cfg.threads = ParseArchiveThreads(Trim(value));
     else if(key == "nice") cfg.priority_nice = ParseArchiveNice(Trim(value));
     else if(key == "cleanupPartial") {
@@ -2292,7 +2300,9 @@ RunArchive(const ArchiveConfig &cfg, ArchiveType type, std::string &error) {
 
 static int FinalizeArchiveMerge(const ArchiveConfig &cfg);
 static int FinalizeArchive(const ArchiveConfig &cfg, ArchiveType type, int rc, std::string &error) {
-  if(rc == 0 && cfg.merge && IsDirPath(cfg.destination)) return FinalizeArchiveMerge(cfg);
+  if(rc == 0 && (cfg.merge == BFAB_PRESERVE ||
+                 (cfg.merge == BFAB_REPLACE && IsDirPath(cfg.destination))))
+    return FinalizeArchiveMerge(cfg);
   if(rc == 0) {
     SetStatus("finalizing", "checking and syncing extracted files", true);
     bfpilot_tree_totals_t totals = {};
@@ -2407,6 +2417,7 @@ static int FinalizeArchiveMerge(const ArchiveConfig &cfg) {
   const std::string manifest = metadata_directory + "/" + cfg.request_id + ".merge";
   bfpilot_merge_options_t options = {};
   options.context=(void *)&cfg;
+  options.preserve_existing = cfg.merge == BFAB_PRESERVE;
   options.cancelled=[](void *) -> int { WriteStatus(false);return __atomic_load_n(&g_archive_cancel,__ATOMIC_RELAXED); };
   options.protect=MergeProtect;
   options.progress=[](void *,const char *relative,uint32_t done,uint32_t total) {
@@ -2415,6 +2426,18 @@ static int FinalizeArchiveMerge(const ArchiveConfig &cfg) {
   };
   bfpilot_merge_result_t result = {};
   SetStatus("finalizing","checking complete staged output before merge",true);
+  if(!rc && options.preserve_existing) {
+    struct stat destination;
+    if(lstat(cfg.destination.c_str(), &destination) != 0) {
+      if(errno != ENOENT) rc = -errno;
+      else if(mkdir(cfg.destination.c_str(), 0777) != 0 && errno != EEXIST) rc = -errno;
+      else if(lstat(cfg.destination.c_str(), &destination) != 0) rc = -errno;
+    }
+    if(!rc && !S_ISDIR(destination.st_mode)) {
+      rc = -EEXIST;
+      snprintf(result.error_path, sizeof(result.error_path), "%s", cfg.destination.c_str());
+    }
+  }
   if(!rc) rc=bfpilot_archive_merge(stage.c_str(),cfg.destination.c_str(),cfg.request_id.c_str(),
                                   manifest.c_str(),&options,&result);
   g_status.total_bytes=g_status.bytes_written=result.bytes;
@@ -2422,9 +2445,22 @@ static int FinalizeArchiveMerge(const ArchiveConfig &cfg) {
   if(rc) {
     g_status.state="error";g_status.errno_code=-rc;
     g_status.archive_exit_code=rc==-ECANCELED?RARX_USERBREAK:RARX_FATAL;
-    g_status.current="merge stopped; complete published entries retained, unattempted originals preserved";
+    const bool conflict = options.preserve_existing && rc == -EEXIST;
+    if(conflict) g_status.conflict_path = result.error_path;
+    g_status.incomplete_output = result.incomplete_output != 0;
+    const bool has_manifest = PathExists(manifest);
+    if(conflict && !has_manifest && cfg.cleanup_partial && g_stage_owned &&
+       DeleteRecursiveForce(stage)) {
+      g_status.stage.clear();
+      g_stage_owned = false;
+    }
+    g_status.current = g_status.incomplete_output ? "publication interrupted; inspect output and staging" :
+        conflict ? "matching destination already exists" :
+        "merge stopped; complete published entries retained, unattempted originals preserved";
     g_status.error=std::string(rc==-ECANCELED?"archive merge cancelled: ":"archive merge failed: ")+strerror(-rc)+
-      (result.error_path[0]?std::string(" at ")+result.error_path:"")+"; inspect retained staging and merge receipt";
+      (result.error_path[0]?std::string(" at ")+result.error_path:"");
+    if(!g_status.stage.empty()) g_status.error += "; inspect retained staging";
+    if(has_manifest) g_status.error += " and merge receipt";
     WriteStatus(true);
     if(g_terminal_status_durable) ClearActiveFullArchive();
     LogLine("archive merge stopped rc=%d published=%u entries=%u receipt=%s",rc,result.published,result.entries,manifest.c_str());
@@ -2471,6 +2507,8 @@ bfpilot_archive_run_prepared_job_impl(void) {
   g_status.stage.clear();
   g_status.current.clear();
   g_status.error.clear();
+  g_status.conflict_path.clear();
+  g_status.incomplete_output = false;
   g_status.archive_type.clear();
   g_last_status_ms = 0;
   g_last_progress = -1;
@@ -2644,7 +2682,8 @@ static bool RecoverActiveFullArchive() {
   g_status.threads=cfg.threads;g_stage_owned=!active.stage_missing;
   WriteStatus(true);
   int rc=RunFullArchive(active.source,active.stage,cfg.password,error,active.id);
-  if(cfg.merge && IsDirPath(cfg.destination) && rc == 0) {
+  if(rc == 0 && (cfg.merge == BFAB_PRESERVE ||
+                 (cfg.merge == BFAB_REPLACE && IsDirPath(cfg.destination)))) {
     rc = FinalizeArchiveMerge(cfg);
   } else if(active.stage_missing && rc==0) {
     if(active.published) {

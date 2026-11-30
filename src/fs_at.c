@@ -59,3 +59,19 @@ int bfpilot_fs_renameat(int old_dir, const char *old_path,
   return renameat(old_dir, old_path, new_dir, new_path);
 #endif
 }
+ssize_t bfpilot_fs_readlinkat(int dir, const char *path, char *buf, size_t size) {
+#ifdef __PROSPERO__
+  return (ssize_t)syscall_at(SYS_readlinkat, dir, (long)(uintptr_t)path,
+                           (long)(uintptr_t)buf, (long)size);
+#else
+  return readlinkat(dir, path, buf, size);
+#endif
+}
+int bfpilot_fs_symlinkat(const char *target, int dir, const char *path) {
+#ifdef __PROSPERO__
+  return (int)syscall_at(SYS_symlinkat, (long)(uintptr_t)target, dir,
+                        (long)(uintptr_t)path, 0);
+#else
+  return symlinkat(target, dir, path);
+#endif
+}

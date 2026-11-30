@@ -17,7 +17,7 @@ payload is required. State and logs are under `/data/BFpilot/archive-integrated/
 ## Using extraction
 
 Select up to 2,048 local archives, choose **Extract**, then choose separate
-folders, the current folder or a custom destination. Enable merge/replace when
+folders, the current folder or a custom destination. Enable replacement when
 needed, enter a common password if applicable and start extraction.
 
 Archives run in order. Results show completed, failed and unattempted items and
@@ -27,10 +27,17 @@ items. Cancel stops the current archive and leaves later items unattempted.
 Destinations must be under `/data`, `/mnt/usb0-7` or `/mnt/ext0-7`. For an archive
 on SMB, copy it locally first. Direct SMB extraction is not supported.
 
-Output is written to temporary storage and checked before it appears at the
-destination. New files and folders use mode `0777`. Merge/replace keeps unrelated
-existing files and directory modes. Each replacement is a complete file, but an
-error or cancellation does not undo replacements that already finished.
+BFpilot decodes and verifies the output in private staging. Current and custom
+folders preserve existing files by default. A collision detected in preflight
+stops that archive before publishing any of its contents. A collision during
+publication also stops the archive and preserves the colliding entry.
+
+New files and folders use mode `0777`. Without replacement, each new file is
+reserved exclusively and written from the validated stage. Publication needs
+enough extra space for the largest remaining file. If interrupted during a
+write, check the retained output and staging before continuing. Explicit
+replacement publishes complete files by rename and preserves unrelated files and
+existing directory modes. Cancel keeps files already published.
 
 Cleanup can remove incomplete extraction output. A failed merge keeps its
 temporary files and recovery record for inspection, even when cleanup is enabled.
@@ -51,8 +58,9 @@ and flushes output every 256 MiB during large members.
 
 POST `/api/fs/archive/batch` with ordered, repeated `src` and `dst` form fields.
 Optional common fields are `password`, `threads`, `nice` and `cleanupPartial`.
-Use `merge=1` to allow existing destinations or shared targets; otherwise
-destinations must be absent and distinct.
+Use `merge=2` to merge into existing folders while keeping existing files.
+Use `merge=1` to replace matching files. The default requires absent, distinct
+destinations.
 
 The limit is 2,048 local regular archive files. Each source and destination can
 be up to 1,023 bytes. The form-size limit allows their encoded paths, approximately
@@ -61,7 +69,9 @@ be up to 1,023 bytes. The form-size limit allows their encoded paths, approximat
 GET `/api/fs/archive/batch/status` returns the queue and each item's result.
 Use `?summary=1` to return counts and only the current item. Cancel through
 `/api/fs/job/cancel`. A queue can finish with failed items, so check both
-`succeeded` and `failed` when its state is `done`.
+`succeeded` and `failed` when its state is `done`. A failed no-replace item
+reports `errorCode: "destination_exists"` on collision. The current archive
+status includes `conflictPath` and `incompleteOutput` for diagnosis.
 
 Queue state is saved under `batch/`. Passwords and path spaces are preserved;
 passwords are omitted from status responses. `/api/fs/archive/status` includes

@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,38 @@
 #include <unistd.h>
 
 static int sync_fault, rename_fault, publication_fault, close_fault;
+static int concurrent_create, partial_write, partial_fd = -1;
+int __real_openat(int, const char *, int, ...);
+ssize_t __real_write(int, const void *, size_t);
+int __wrap_openat(int fd, const char *name, int flags, ...) {
+  mode_t mode = 0;
+  if (flags & O_CREAT) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = (mode_t)va_arg(ap, int);
+    va_end(ap);
+  }
+  int exclusive = (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
+  if (exclusive && concurrent_create && !strcmp(name, "race.txt")) {
+    concurrent_create = 0;
+    int other = __real_openat(fd, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(other >= 0 && __real_write(other, "other writer", 12) == 12 && !close(other));
+  }
+  int out = __real_openat(fd, name, flags, mode);
+  if (out >= 0 && exclusive && partial_write && !strcmp(name, "fault.txt"))
+    partial_fd = out;
+  return out;
+}
+ssize_t __wrap_write(int fd, const void *data, size_t n) {
+  if (fd == partial_fd && partial_write) {
+    if (partial_write-- == 2)
+      return __real_write(fd, data, n > 3 ? 3 : n);
+    partial_fd = -1;
+    errno = ENOSPC;
+    return -1;
+  }
+  return __real_write(fd, data, n);
+}
 int __real_fsync(int);
 int __wrap_fsync(int fd) {
   if (sync_fault) {
@@ -63,7 +96,7 @@ typedef struct {
 } fixture_t;
 typedef struct {
   unsigned files, cut;
-  int cancel, close_after_first;
+  int cancel, close_after_first, preserve;
   const char *protect;
 } control_t;
 static char owned[1024];
@@ -159,7 +192,7 @@ static void progress(void *opaque, const char *relative, uint32_t done,
 }
 static int merge(fixture_t *f, control_t *c, const char *id,
                  bfpilot_merge_result_t *r) {
-  bfpilot_merge_options_t o = {c, cancel, protect, progress};
+  bfpilot_merge_options_t o = {c, cancel, protect, progress, c->preserve};
   return bfpilot_archive_merge(f->stage, f->out, id, f->manifest, &o, r);
 }
 static void complete(fixture_t *f, control_t *c, const char *id) {
@@ -423,6 +456,62 @@ int main(void) {
     erase(other);
     groups++;
   }
+  f = fixture();
+  inputs(&f);
+  c = (control_t){.preserve = 1};
+  assert(merge(&f, &c, "keep-conflict", &r) == -EEXIST && !r.published);
+  assert(missing(f.manifest) && strstr(r.error_path, "replace.txt"));
+  path(p, f.out, " fresh .txt ");
+  assert(missing(p));
+  expect(f.out, "replace.txt", "complete original");
+  path(p, f.out, "replace.txt");
+  assert(!unlink(p));
+  assert(!merge(&f, &c, "keep-conflict", &r) && r.published == 4);
+  expected(&f);
+  assert(!merge(&f, &c, "keep-conflict", &r));
+  assert(!bfpilot_archive_merge_forget(f.stage, f.out, "keep-conflict", f.manifest));
+  groups++;
+
+  f = fixture();
+  put(f.stage, "race.txt", "new member");
+  concurrent_create = 1;
+  assert(merge(&f, &c, "late-create", &r) == -EEXIST && !r.published);
+  expect(f.out, "race.txt", "other writer");
+  expect(f.stage, "race.txt", "new member");
+  assert(!missing(f.manifest) && !r.incomplete_output);
+  assert(merge(&f, &c, "late-create", &r) == -EEXIST);
+  groups++;
+
+  f = fixture();
+  put(f.stage, "fault.txt", "complete staged member");
+  partial_write = 2;
+  assert(merge(&f, &c, "partial-excl", &r) == -ENOSPC && r.incomplete_output);
+  path(p, f.out, "fault.txt");
+  struct stat partial;
+  assert(!lstat(p, &partial) && partial.st_size == 3 && !(partial.st_mode & 0777));
+  expect(f.stage, "fault.txt", "complete staged member");
+  assert(merge(&f, &c, "partial-excl", &r) == -EEXIST && !r.published);
+  assert(!unlink(p));
+  assert(!merge(&f, &c, "partial-excl", &r));
+  expect(f.out, "fault.txt", "complete staged member");
+  assert(!bfpilot_archive_merge_forget(f.stage, f.out, "partial-excl", f.manifest));
+  groups++;
+
+  f = fixture();
+  put(f.stage, "member.txt", "sealed content");
+  put(f.stage, "other.txt", "second member");
+  c = (control_t){.preserve = 1, .cut = 1};
+  assert(merge(&f, &c, "cancel-exclusive", &r) == -ECANCELED && r.published == 1);
+  c = (control_t){0};
+  assert(merge(&f, &c, "cancel-exclusive", &r) == -EAGAIN);
+  c = (control_t){.preserve = 1};
+  assert(!merge(&f, &c, "cancel-exclusive", &r) && r.published == 2);
+  expect(f.out, "member.txt", "sealed content");
+  expect(f.out, "other.txt", "second member");
+  put(f.out, "member.txt", "different data");
+  assert(merge(&f, &c, "cancel-exclusive", &r) == -EEXIST);
+  assert(bfpilot_archive_merge_forget(f.stage, f.out, "cancel-exclusive", f.manifest) == -EEXIST);
+  groups++;
   erase(owned);
   printf("archive merge: %u production filesystem control groups passed (2500 "
          "entries, partial-publication recovery, fault injection)\n",

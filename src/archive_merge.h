@@ -12,22 +12,23 @@ typedef struct bfpilot_merge_options {
      errno protects an active control path or pending source from overwrite. */
   int (*protect)(void *, const char *destination, const struct stat *existing);
   void (*progress)(void *, const char *relative, uint32_t done, uint32_t total);
+  int preserve_existing;
 } bfpilot_merge_options_t;
 typedef struct bfpilot_merge_result {
   uint64_t files, bytes;
   uint32_t entries, published;
   char error_path[1024];
+  int incomplete_output;
 } bfpilot_merge_result_t;
 /* Merge only into an existing local same-volume directory. On a fresh call,
    finalize/sync the entire stage and validate conflicts before publication.
    Retain an immutable CRC manifest at the explicit private internal path until
    the caller has durably published terminal status and settled helper
-   ownership/ACK. Complete staged files replace old files atomically; unrelated
-   entries stay. Partial publication is possible on cancel/I/O error; retry
-   reconciles exact recorded identities rather than re-extracting or guessing
-   about missing data. A missing stage root is accepted only if every recorded
-   output is verified. This is process-recovery support, not a power-loss or
-   concurrent-writer claim. */
+   ownership/ACK. Explicit replacement atomically renames complete files.
+   Preserve mode checks collisions before publication, creates new files with
+   O_EXCL, and seals their contents in the receipt. A failed write leaves the
+   exact output and stage for inspection. A missing stage root is accepted
+   only when every recorded output is verified. */
 int bfpilot_archive_merge(const char *stage, const char *destination,
                           const char *request_id, const char *manifest_path,
                           const bfpilot_merge_options_t *,

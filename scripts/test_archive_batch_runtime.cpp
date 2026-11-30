@@ -24,6 +24,7 @@
 static struct {
   std::string request_id, state;
   bool helper_quiescent = true;
+  bool incomplete_output = false;
   int errno_code = 0;
 } g_status;
 static bool g_full_marker_pending, g_terminal_status_durable;
@@ -71,9 +72,15 @@ extern "C" int bfpilot_archive_run_prepared_job(void) {
   assert(cfg.find("\npassword= pwd=中文 \n") != std::string::npos);
   int rc = 0;
   g_status.helper_quiescent = true; g_status.errno_code = 0;
+  g_status.incomplete_output = false;
   if(mode == 1 && runs == 2) { rc = 1; g_status.errno_code = EACCES; }
   if(mode == 2) { assert(!bfpilot_archive_batch_cancel()); assert(g_archive_cancel); rc = 1; g_status.errno_code = ECANCELED; }
   if(mode == 3) { g_status.helper_quiescent = false; g_full_marker_pending = true; rc = 1; }
+  if(mode == 5) {
+    assert(cfg.find("\nmerge=2\n") != std::string::npos);
+    if(runs == 1) { rc = 1; g_status.errno_code = EEXIST; }
+  }
+  if(mode == 6) { rc = 1; g_status.errno_code = ENOSPC; g_status.incomplete_output = true; }
   g_status.state = rc ? "error" : "done";
   terminal(g_status.request_id, g_status.state.c_str()); g_terminal_status_durable = true;
   if(g_status.helper_quiescent && !g_full_marker_pending) g_archive_busy.store(0);
@@ -89,10 +96,11 @@ static void restart() {
   g_status.helper_quiescent = true; g_full_marker_pending = false;
   BatchInitialize(); assert(!g_batch_init_error);
 }
-static void start(const char *id, unsigned count, int next_mode) {
+static void start(const char *id, unsigned count, int next_mode, unsigned flags = 0) {
   std::vector<bfab_item_t> items(count);
   bfab_job_t j = {}; strcpy(j.id, id); strcpy(j.password, " pwd=中文 ");
   j.items = items.data(); j.count = count; j.state = BFAB_PREPARED; j.revision = 1;
+  j.flags = flags;
   for(unsigned i = 0; i < count; i++) {
     snprintf(items[i].source, sizeof(items[i].source), "/data/archive-%u.zip", i);
     snprintf(items[i].destination, sizeof(items[i].destination), "/data/output-%u", i);
@@ -148,6 +156,18 @@ int main() {
   assert(runs == 1 && g_batch.state == BFAB_ERROR && g_batch_owner && g_archive_busy);
   restart(); // modeled helper has now stopped; retained error never redispatches.
   assert(!BatchTick() && runs == 1 && g_batch.state == BFAB_ERROR); groups++;
+  start("preserve-reload", 2, 5, BFAB_MERGE_PRESERVE);
+  restart(); drain();
+  assert(runs == 2 && g_batch.succeeded == 1 && g_batch.failed == 1);
+  restart();
+  assert(!bfpilot_archive_batch_status(&json, &size) &&
+         strstr(json, "\"errorCode\":\"destination_exists\""));
+  free(json); groups++;
+  start("preserve-interrupted", 2, 6, BFAB_MERGE_PRESERVE); drain();
+  assert(runs == 1 && g_batch.state == BFAB_ERROR &&
+         g_batch.error == ENOSPC && g_batch.items[1].state == BFAB_PENDING);
+  restart();
+  assert(!BatchTick() && runs == 1); groups++;
   assert(notify_count > 0); assert(!close(g_batch_directory));
   DIR *scan = opendir(BFPILOT_ARCHIVE_DIR "/batch"); assert(scan); struct dirent *entry;
   while((entry = readdir(scan))) if(strcmp(entry->d_name, ".") && strcmp(entry->d_name, ".."))
