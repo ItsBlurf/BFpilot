@@ -369,12 +369,17 @@ static int remote_stage(struct remote_copy *copy, const char *parent,
 #ifdef BFPILOT_ENABLE_NET_READ
 static int remote_dav_stage(const char *parent, char *path, size_t capacity) {
   unsigned char nonce[BFPILOT_DAV_STAGE_NONCE_BYTES];
-  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  /* The console can expose urandom through a device alias. Validate the
+   * opened descriptor so the stage still requires a kernel random device. */
+  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
   if (fd < 0)
     return -errno;
+  struct stat device;
+  int rc = fstat(fd, &device) == 0 ? 0 : -errno;
+  if (!rc && !S_ISCHR(device.st_mode))
+    rc = -ENODEV;
   size_t offset = 0;
-  int rc = 0;
-  while (offset < sizeof(nonce)) {
+  while (!rc && offset < sizeof(nonce)) {
     ssize_t got = read(fd, nonce + offset, sizeof(nonce) - offset);
     if (got < 0 && errno == EINTR)
       continue;
