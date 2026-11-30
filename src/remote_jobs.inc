@@ -718,8 +718,13 @@ static int remote_ftp_copy_collection(struct remote_copy *copy, const char *pare
   if (copy->stage_owned) {
     int clean = remote_ftp_cleanup_stage(copy);
     if (clean) {
-      job_set_current(stage);
-      job_set_error("FTP folder was not published. Inspect the retained stage %s", stage);
+      pthread_mutex_lock(&g_job.lock);
+      char cause[sizeof(g_job.error)];
+      snprintf(cause, sizeof(cause), "%s", g_job.error[0] ? g_job.error : strerror(-rc));
+      snprintf(g_job.current, sizeof(g_job.current), "%s", stage);
+      snprintf(g_job.error, sizeof(g_job.error),
+               "FTP folder copy failed. Inspect the retained stage in Results. %.170s", cause);
+      pthread_mutex_unlock(&g_job.lock);
     }
   }
   remote_manifest_free(&copy->manifest);
