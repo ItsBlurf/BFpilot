@@ -77,6 +77,10 @@ BFpilot uploads to a unique staging folder before publishing the requested
 name. The server decides whether it can replace an existing file. The same
 confirmation applies to **Rename**. When a reply is lost, open **Results**
 to see the destination and recorded staging path before retrying.
+FTP folder deletion requires a Unix-style `LIST -a` response. BFpilot checks
+the selected tree before removing entries and stops when it sees a link or
+special file. Cancellation or a server error can leave a partially deleted
+folder. Refresh to see the remaining files.
 
 Pass `--ftp-stou` as the fourth argument to `build_net_curl.sh` to enable
 **Upload with a server-generated name**. This action uploads one file into a
