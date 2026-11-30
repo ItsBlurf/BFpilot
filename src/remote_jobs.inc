@@ -124,8 +124,22 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   }
   rc = bfpilot_io_open(copy->source, source, O_RDONLY, 0, &in);
   struct stat opened;
+#ifdef BFPILOT_ENABLE_NET_READ
+  int guarded_source = bfpilot_io_can_create_file(copy->source);
+  uint64_t source_identity = 0;
+#endif
   if (!rc) {
-    rc = bfpilot_io_fstat(in, &opened);
+#ifdef BFPILOT_ENABLE_NET_READ
+    if (guarded_source) {
+      rc = bfpilot_io_source_fstat(in, &opened, &source_identity);
+      if (rc == -ENOTSUP) {
+        guarded_source = 0;
+        rc = 0;
+      }
+    }
+    if (!guarded_source)
+#endif
+      rc = bfpilot_io_fstat(in, &opened);
     if (!rc && !remote_identity(expected, &opened, 1))
       rc = -EAGAIN;
   }
@@ -201,7 +215,15 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       rc = n < 0 ? (int)n : -EAGAIN;
   }
   if (!rc) {
-    rc = bfpilot_io_fstat(in, &opened);
+#ifdef BFPILOT_ENABLE_NET_READ
+    if (guarded_source) {
+      uint64_t observed_identity;
+      rc = bfpilot_io_source_fstat(in, &opened, &observed_identity);
+      if (!rc && observed_identity != source_identity)
+        rc = -ESTALE;
+    } else
+#endif
+      rc = bfpilot_io_fstat(in, &opened);
     if (!rc && !remote_identity(expected, &opened, 1))
       rc = -EAGAIN;
   }
@@ -223,7 +245,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       rc = closed;
   }
   free(buffer);
-  if (rc == -EAGAIN)
+  if (rc == -EAGAIN || rc == -ESTALE)
     job_set_error("source changed during transfer: %s", source);
   if (rc) {
     atomic_fetch_add(&g_job.failed_files, 1);

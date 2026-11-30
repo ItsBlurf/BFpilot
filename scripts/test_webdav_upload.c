@@ -1,4 +1,5 @@
-/* Run against an owned WebDAV fixture, with BFPILOT_NET_DIR set to a scratch path. */
+/* Run against an owned WebDAV fixture with BFPILOT_NET_DIR set to scratch.
+ * mutating.bin changes revision on its first GET while keeping size and mtime. */
 #include <assert.h>
 #include "../src/transfer.c"
 
@@ -203,6 +204,22 @@ int main(int argc, char **argv) {
   assert(bfpilot_net_stat(net, remote_file, &st) == -ENOENT);
   assert(!bfpilot_net_list(net, "/", count_collection_stage, &stages) && !stages);
   assert(!unlink(denied) && !rmdir(failed_tree));
+
+  char guarded_target[] = "/tmp/bfpilot-dav-guarded-copy-XXXXXX";
+  char kept[256];
+  assert(mkdtemp(guarded_target) == guarded_target);
+  snprintf(copy.dst, sizeof(copy.dst), "%s", guarded_target);
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "mutating.bin"));
+  assert(!join_path_checked(kept, sizeof(kept), guarded_target, "mutating.bin"));
+  write_fixture(guarded_target, "mutating.bin", "keep", 4);
+  copy.is_move = 0;
+  copy.overwrite = 1;
+  assert(job_begin("copy") && remote_copy_run(&copy) == -ESTALE);
+  job_end(-1, "source changed during copy");
+  FILE *original = fopen(kept, "rb");
+  assert(original && fread(readback, 1, 5, original) == 4 && !fclose(original));
+  assert(!memcmp(readback, "keep", 4));
+  assert(!unlink(kept) && !rmdir(guarded_target));
   bfpilot_net_close(net);
   assert(!bfpilot_net_record_remove(record.id));
   assert(!atomic_load(&g_job.busy));
