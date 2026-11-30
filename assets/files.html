@@ -876,7 +876,8 @@
       bottom: 14px;
       z-index: 12;
       max-width: min(460px, calc(100% - 28px));
-      display: none;
+      opacity: 0;
+      pointer-events: none;
       border: 1px solid var(--line);
       border-radius: 8px;
       background: var(--panel);
@@ -885,7 +886,8 @@
     }
 
     .toast.show {
-      display: block;
+      opacity: 1;
+      pointer-events: auto;
     }
 
     .toast.err {
@@ -1382,7 +1384,7 @@
       </div>
     </section>
   </div>
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status"></div>
 
   <div id="log-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9999; padding: 20px; box-sizing: border-box; flex-direction: column;">
     <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: 12px; border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0; flex-wrap: wrap; gap: 8px;">
@@ -1839,6 +1841,7 @@
       clearTimeout(box._timer);
       box._timer = setTimeout(() => {
         box.className = 'toast';
+        box.textContent = '';
       }, 3200);
     }
 
