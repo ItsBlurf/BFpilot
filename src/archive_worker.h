@@ -24,6 +24,7 @@ void bfpilot_archive_stop_daemon(void);
 /* Start requires the caller's ordinary archive reservation. Items are copied
    before return. The batch retains admission ownership between worker jobs. */
 int bfpilot_archive_batch_start(const bfab_job_t *);
+int bfpilot_archive_batch_retry(const bfab_job_t *, const char *expected_batch);
 int bfpilot_archive_batch_busy(void);
 int bfpilot_archive_batch_cancel(void);
 /* malloc-owned JSON (caller frees); no passwords are exposed. */

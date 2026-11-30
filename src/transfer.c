@@ -5248,6 +5248,7 @@ transfer_archive_batch_request(const http_request_t *req, const char *initial,
   const char *error = "invalid archive batch fields";
   bfab_job_t batch = {0};
   bfab_item_t *items = NULL;
+  char expected_batch[BFAB_ID_SIZE] = {0};
   if(rc || memchr(body, 0, content_size)) goto fail;
   items = calloc(BFAB_MAX_ITEMS, sizeof(*items));
   if(!items) { error = "out of memory"; http = 500; goto fail; }
@@ -5279,7 +5280,7 @@ transfer_archive_batch_request(const http_request_t *req, const char *initial,
     } else {
       unsigned bit = !strcmp(key, "password") ? 1U : !strcmp(key, "threads") ? 2U :
         !strcmp(key, "nice") ? 4U : !strcmp(key, "cleanupPartial") ? 8U :
-        !strcmp(key, "merge") ? 16U : 0U;
+        !strcmp(key, "merge") ? 16U : !strcmp(key, "retryBatch") ? 32U : 0U;
       if(!bit || (options & bit) || !config_value_safe(value, 1)) goto fail;
       options |= bit;
       if(bit == 1) {
@@ -5292,6 +5293,9 @@ transfer_archive_batch_request(const http_request_t *req, const char *initial,
         unsigned mode = archive_merge_mode(value);
         if(mode == BFAB_REPLACE) batch.flags |= BFAB_MERGE;
         if(mode == BFAB_PRESERVE) batch.flags |= BFAB_MERGE_PRESERVE;
+      } else if(bit == 32) {
+        if(!*value || strlen(value) >= sizeof(expected_batch)) goto fail;
+        strcpy(expected_batch, value);
       }
     }
     if(!amp) break;
@@ -5321,8 +5325,13 @@ transfer_archive_batch_request(const http_request_t *req, const char *initial,
       error = "archive batch contains duplicate destinations"; http = 409; goto fail;
     }
   }
-  rc = bfpilot_archive_batch_start(&batch);
-  if(rc) { error = strerror(-rc); http = rc == -EBUSY || rc == -EAGAIN ? 409 : 500; goto fail; }
+  rc = expected_batch[0] ? bfpilot_archive_batch_retry(&batch, expected_batch) :
+                           bfpilot_archive_batch_start(&batch);
+  if(rc) {
+    error = rc == -ESTALE ? "Archive results changed. Refresh them before retrying." : strerror(-rc);
+    http = rc == -EBUSY || rc == -EAGAIN || rc == -ESTALE ? 409 : rc == -EINVAL ? 400 : 500;
+    goto fail;
+  }
   free(items); free(body);
   bfpilot_search_mark_stale("archive batch");
   char response[256];

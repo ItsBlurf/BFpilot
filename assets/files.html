@@ -3955,9 +3955,11 @@
     let archiveSelection = [];
     let archiveReturnFocus = null;
     let archiveBatchId = '';
+    let archiveRetryBatch = '';
     function closeArchiveDialog() {
       el('archive-overlay').hidden = true;
       el('archive-password').value = '';
+      archiveRetryBatch = '';
       if (archiveReturnFocus && archiveReturnFocus.isConnected) archiveReturnFocus.focus();
     }
     function archiveModeChanged() {
@@ -3966,6 +3968,7 @@
       if (current) el('archive-destination').value = state.path;
     }
     async function showArchiveResults() {
+      archiveRetryBatch = '';
       archiveReturnFocus = document.activeElement;
       el('archive-overlay').hidden = false;
       el('archive-title').textContent = formatText('Extraction results');
@@ -3987,12 +3990,38 @@
           const result = document.createElement('p');
           result.textContent = item.state === 'done' ? formatText('Completed') : item.state === 'error'
             ? item.errorCode === 'destination_exists' ? formatText('A matching destination already exists')
+              : item.errorCode === 'access_or_password' ? formatText('Access denied or password required')
               : formatText('Failed') + ' (' + Number(item.errno || 0) + ')' : item.state === 'running'
               ? formatText('In progress') : formatText('Not attempted');
           row.append(source, target, result);
+          if (batch.state === 'done' && item.state === 'error') {
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.textContent = formatText('Retry extraction');
+            retry.addEventListener('click', () => retryArchiveItem(batch.id, item));
+            row.append(retry);
+          }
           el('archive-results').append(row);
         });
       } catch (err) { el('archive-message').textContent = err.message; }
+    }
+    function retryArchiveItem(id, item) {
+      archiveRetryBatch = id;
+      archiveSelection = [{name: item.source.split('/').pop(), path: item.source}];
+      el('archive-title').textContent = formatText('Retry extraction');
+      el('archive-selection').textContent = displayFsText(item.source);
+      el('archive-mode').value = 'custom';
+      el('archive-destination').value = item.destination;
+      el('archive-merge').checked = false;
+      el('archive-cleanup').checked = true;
+      el('archive-password').value = '';
+      el('archive-results').hidden = true;
+      el('archive-form').hidden = false;
+      el('archive-message').textContent = item.errorCode === 'destination_exists'
+        ? formatText('Choose another folder or enable replacement for matching files.')
+        : formatText('Check the password and destination, then start extraction.');
+      archiveModeChanged();
+      el(item.errorCode === 'destination_exists' ? 'archive-destination' : 'archive-password').focus();
     }
     function renderArchiveBatch(batch) {
       const active = ['prepared', 'running', 'recovering'].includes(batch.state);
@@ -4095,11 +4124,13 @@
       form.set('password', el('archive-password').value);
       form.set('threads', '0'); form.set('cleanupPartial', el('archive-cleanup').checked ? '1' : '0');
       form.set('merge', merge ? '1' : mode === 'separate' ? '0' : '2');
+      if (archiveRetryBatch) form.set('retryBatch', archiveRetryBatch);
       el('archive-start').disabled = true;
       el('archive-message').textContent = formatText('Starting extraction...');
       try {
         const accepted = await postForm('/api/fs/archive/batch', form);
         archiveBatchId = accepted.id;
+        archiveRetryBatch = '';
         el('archive-password').value = '';
         el('archive-form').hidden = true;
         pollArchiveBatch(accepted.id);
@@ -4107,6 +4138,7 @@
       finally { el('archive-start').disabled = false; }
     }
     async function extractSelected() {
+      archiveRetryBatch = '';
       const entries = selectedEntries();
       if (!entries.length || entries.length > 2048 || entries.some(entry => entry.dir || entry.virtual || !isArchiveName(entry.name))) {
         toast(formatText('Select up to 2048 supported archive files'), 'err');

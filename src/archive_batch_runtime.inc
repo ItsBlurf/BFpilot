@@ -77,13 +77,25 @@ static void BatchInitialize() {
     LogLine("archive batch recovery blocked rc=%d; private files retained", g_batch_init_error);
 }
 extern "C" int bfpilot_archive_batch_busy(void) { return g_batch_owner.load(); }
-extern "C" int bfpilot_archive_batch_start(const bfab_job_t *input) {
+static int BatchStart(const bfab_job_t *input, const char *expected_batch) {
   BatchLock lock;
   if(!g_batch_ready) return -EAGAIN;
   if(g_batch_init_error) return g_batch_init_error;
   if(BatchActive() || g_batch_worker_live.load() || !g_batch_safe_to_release.load()) return -EBUSY;
   if(bfab_validate(input) || input->state != BFAB_PREPARED || input->revision != 1)
     return -EINVAL;
+  if (expected_batch) {
+    if (strcmp(g_batch.id, expected_batch) || g_batch.state != BFAB_FINISHED)
+      return -ESTALE;
+    if (input->count != 1)
+      return -EINVAL;
+    bool failed = false;
+    for (unsigned i = 0; i < g_batch.count && !failed; ++i)
+      failed = g_batch.items[i].state == BFAB_FAILED &&
+               !strcmp(g_batch.items[i].source, input->items[0].source);
+    if (!failed)
+      return -ESTALE;
+  }
   int rc = bfab_store_publish(g_batch_directory, input);
   if(rc) return rc;
   char previous[BFAB_ID_SIZE]; snprintf(previous, sizeof(previous), "%s", g_batch.id);
@@ -97,6 +109,12 @@ extern "C" int bfpilot_archive_batch_start(const bfab_job_t *input) {
   }
   bfpilot_archive_notify_prepared();
   return 0;
+}
+extern "C" int bfpilot_archive_batch_start(const bfab_job_t *input) {
+  return BatchStart(input, nullptr);
+}
+extern "C" int bfpilot_archive_batch_retry(const bfab_job_t *input, const char *expected_batch) {
+  return expected_batch && *expected_batch ? BatchStart(input, expected_batch) : -EINVAL;
 }
 extern "C" int bfpilot_archive_batch_cancel(void) {
   BatchLock lock;
@@ -143,6 +161,8 @@ static int BatchStatus(char **out, size_t *size, bool summary) {
     char result[32]; snprintf(result, sizeof(result), "%d", it.result); body += result;
     if((g_batch.flags & BFAB_MERGE_PRESERVE) && it.state == BFAB_FAILED && it.result == EEXIST)
       body += ",\"errorCode\":\"destination_exists\"";
+    else if(it.state == BFAB_FAILED && it.result == EACCES)
+      body += ",\"errorCode\":\"access_or_password\"";
     body += "}";
   }
   body += "]}";

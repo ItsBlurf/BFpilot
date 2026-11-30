@@ -18,7 +18,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
+#ifndef BFPILOT_ARCHIVE_DIR
 #define BFPILOT_ARCHIVE_DIR "/tmp/bfpilot-batch-runtime-r23"
+#endif
 #define BFPILOT_ARCHIVE_JOB BFPILOT_ARCHIVE_DIR "/job.ini"
 #define BFPILOT_ARCHIVE_STATUS BFPILOT_ARCHIVE_DIR "/status.json"
 static struct {
@@ -119,8 +121,23 @@ int main() {
   assert(!BatchOwnsJob("source=/data/a\nrequestId=ordinary-single-1\n"));
   char *json = NULL; size_t size = 0;
   assert(!bfpilot_archive_batch_status(&json, &size) && strstr(json, "\"succeeded\":2") &&
-    strstr(json, "\"errno\":13") && !strstr(json, "password")); free(json); groups++;
+    strstr(json, "\"errno\":13") && strstr(json, "\"errorCode\":\"access_or_password\"") &&
+    !strstr(json, "\"password\":")); free(json); groups++;
   restart(); assert(g_batch.state == BFAB_FINISHED && !BatchTick() && runs == 3); groups++;
+  bfab_item_t retry_item = {};
+  bfab_job_t retry = {};
+  strcpy(retry.id, "retry"); retry.items = &retry_item; retry.count = 1;
+  strcpy(retry.password, " pwd=中文 ");
+  retry.state = BFAB_PREPARED; retry.revision = 1;
+  strcpy(retry_item.destination, "/data/output-retry");
+  strcpy(retry_item.source, "/data/archive-0.zip");
+  assert(bfpilot_archive_batch_retry(&retry, "mixed") == -ESTALE);
+  strcpy(retry_item.source, "/data/archive-1.zip");
+  assert(bfpilot_archive_batch_retry(&retry, "old-mixed") == -ESTALE);
+  assert(!strcmp(g_batch.id, "mixed") && g_batch.succeeded == 2);
+  runs = 0; mode = 0;
+  assert(!bfpilot_archive_batch_retry(&retry, "mixed")); drain();
+  assert(runs == 1 && g_batch.succeeded == 1 && !strcmp(g_batch.id, "retry")); groups++;
   start("cancel-before", 3, 0); assert(!bfpilot_archive_batch_cancel()); drain();
   assert(!runs && g_batch.state == BFAB_CANCELLED && !g_archive_busy && !g_batch_owner); groups++;
   start("cancel-during", 3, 2); drain();
