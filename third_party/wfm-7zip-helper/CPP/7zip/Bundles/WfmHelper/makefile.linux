@@ -51,7 +51,8 @@ $(BUILD_DIR)/ReadAheadTest: tests/ReadAheadTest.cpp WfmReadAhead.cpp WfmReadAhea
 $(BUILD_DIR)/engine/WfmEngine.o $(BUILD_DIR)/engine/WfmPerf.o $(BUILD_DIR)/engine/FileStreams.o: WfmPerf.h
 $(BUILD_DIR)/engine/WfmEngine.o $(BUILD_DIR)/engine/WfmReadAhead.o: WfmReadAhead.h
 $(BUILD_DIR)/engine/WfmReadAhead.o: WfmPerf.h
-$(BUILD_DIR)/engine/Rar5Decoder.o $(BUILD_DIR)/engine/WfmPerf.o: makefile.linux
+$(BUILD_DIR)/engine/DeflateDecoder.o: ENGINE_CXXFLAGS += -O3
+$(BUILD_DIR)/engine/DeflateDecoder.o $(BUILD_DIR)/engine/Rar5Decoder.o $(BUILD_DIR)/engine/WfmPerf.o: makefile.linux
 
 test-output: $(BUILD_DIR)/OutputStreamTest
 	timeout 30s $<

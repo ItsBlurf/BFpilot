@@ -29,6 +29,9 @@ debug: all
 $(BUILD_DIR)/engine/WfmEngine.o $(BUILD_DIR)/engine/WfmPerf.o $(BUILD_DIR)/engine/FileStreams.o: WfmPerf.h
 $(BUILD_DIR)/engine/WfmEngine.o $(BUILD_DIR)/engine/WfmReadAhead.o: WfmReadAhead.h
 $(BUILD_DIR)/engine/WfmReadAhead.o: WfmPerf.h
+# The deflate hot path benefits from speed optimization without growing the
+# other format handlers or changing their compiler options.
+$(BUILD_DIR)/engine/DeflateDecoder.o: ENGINE_CXXFLAGS += -O3
 $(OBJECTS): makefile.ps5
 
 $(PROG): $(OBJECTS) force-link
