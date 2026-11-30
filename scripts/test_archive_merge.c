@@ -142,9 +142,14 @@ static void expect(const char *base, const char *name, const char *text) {
   path(p, base, name);
   int fd = open(p, O_RDONLY | O_NOFOLLOW);
   assert(fd >= 0);
-  ssize_t n = read(fd, bytes, sizeof(bytes));
-  assert(n == (ssize_t)strlen(text) && !memcmp(bytes, text, (size_t)n) &&
-         !close(fd));
+  size_t remaining = strlen(text);
+  while (remaining) {
+    ssize_t n = read(fd, bytes, sizeof(bytes));
+    assert(n > 0 && (size_t)n <= remaining && !memcmp(bytes, text, (size_t)n));
+    text += n;
+    remaining -= (size_t)n;
+  }
+  assert(read(fd, bytes, 1) == 0 && !close(fd));
 }
 static void inputs(fixture_t *f) {
   char p[1024];
@@ -483,17 +488,23 @@ int main(void) {
   groups++;
 
   f = fixture();
-  put(f.stage, "fault.txt", "complete staged member");
+  const size_t large_member_size = 512U * 1024U + 17U;
+  char *large_member = malloc(large_member_size + 1);
+  assert(large_member);
+  for (size_t i = 0; i < large_member_size; i++) large_member[i] = '!' + i % 93;
+  large_member[large_member_size] = 0;
+  put(f.stage, "fault.txt", large_member);
   partial_write = 2;
   assert(merge(&f, &c, "partial-excl", &r) == -ENOSPC && r.incomplete_output);
   path(p, f.out, "fault.txt");
   struct stat partial;
   assert(!lstat(p, &partial) && partial.st_size == 3 && !(partial.st_mode & 0777));
-  expect(f.stage, "fault.txt", "complete staged member");
+  expect(f.stage, "fault.txt", large_member);
   assert(merge(&f, &c, "partial-excl", &r) == -EEXIST && !r.published);
   assert(!unlink(p));
   assert(!merge(&f, &c, "partial-excl", &r));
-  expect(f.out, "fault.txt", "complete staged member");
+  expect(f.out, "fault.txt", large_member);
+  free(large_member);
   assert(!bfpilot_archive_merge_forget(f.stage, f.out, "partial-excl", f.manifest));
   groups++;
 
