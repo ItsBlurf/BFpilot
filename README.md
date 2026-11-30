@@ -81,6 +81,10 @@ FTP folder deletion requires a Unix-style `LIST -a` response. BFpilot checks
 the selected tree before removing entries and stops when it sees a link or
 special file. Cancellation or a server error can leave a partially deleted
 folder. Refresh to see the remaining files.
+FTP text editing checks the original bytes before publishing a staged save.
+FTP rename has no server-side version check, so another editor can still
+change the file in the interval between BFpilot's final check and rename.
+The server must allow replacing the file.
 
 Pass `--ftp-stou` as the fourth argument to `build_net_curl.sh` to enable
 **Upload with a server-generated name**. This action uploads one file into a

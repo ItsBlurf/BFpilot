@@ -29,6 +29,9 @@ int bfpilot_io_mkdirs(bfpilot_io_t *, const char *, mode_t);
 #ifdef BFPILOT_ENABLE_NET_READ
 int bfpilot_io_can_create_file(const bfpilot_io_t *);
 int bfpilot_io_ftp_rename_approved(bfpilot_io_t *, const char *, const char *);
+int bfpilot_io_ftp_text_get(bfpilot_io_t *, const char *, size_t, char **, size_t *, uint64_t *);
+int bfpilot_io_ftp_text_put(bfpilot_io_t *, const char *, const char *, size_t,
+                            const char *, size_t, int (*cancelled)(void), uint64_t *, char *, size_t);
 int bfpilot_io_ftp_begin_tree_delete(bfpilot_io_t *, const char *, int (*cancelled)(void));
 int bfpilot_io_store_named_ftp(bfpilot_io_t *, const char *, off_t,
                                ssize_t (*read)(void *, size_t, void *),

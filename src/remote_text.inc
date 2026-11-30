@@ -1,16 +1,5 @@
 /* Bounded UTF8 text read and optimistic, same-share staged replacement. The
  * common text API retains its extension, newline, version and size policies. */
-#ifdef BFPILOT_ENABLE_NET_READ
-static int dav_text_create(const char *path, bfpilot_dav_text_version_t *version) {
-  bfpilot_io_t *endpoint = NULL;
-  int rc = bfpilot_io_endpoint(path, &endpoint);
-  if (!rc && job_cancelled()) rc = -ECANCELED;
-  if (!rc) rc = bfpilot_io_dav_text_put(endpoint, path, "", 0, NULL, version);
-  bfpilot_io_end(endpoint);
-  return rc;
-}
-#endif
-
 static int remote_text_read(const char *path, char **data_out, size_t *size_out,
                               mode_t *mode_out, struct stat *identity_out) {
   bfpilot_io_t *endpoint = NULL;

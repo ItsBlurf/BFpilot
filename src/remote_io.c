@@ -315,6 +315,28 @@ int bfpilot_io_dav_text_get(bfpilot_io_t *endpoint, const char *path, size_t lim
                                              data, size, version) : -EXDEV;
 }
 
+int bfpilot_io_ftp_text_get(bfpilot_io_t *endpoint, const char *path, size_t limit,
+                            char **data, size_t *size, uint64_t *scope) {
+  if (!endpoint || !endpoint->network) return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_ftp_text_get(endpoint->network, relative, limit, data, size, scope) : -EXDEV;
+}
+
+int bfpilot_io_ftp_text_put(bfpilot_io_t *endpoint, const char *path, const char *data,
+                            size_t size, const char *expected, size_t expected_size,
+                            int (*cancelled)(void), uint64_t *scope, char *stage, size_t capacity) {
+  if (!endpoint || !endpoint->network) return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  if (!relative) return -EXDEV;
+  size_t prefix = strlen(endpoint->prefix);
+  if (capacity <= prefix) return -ENAMETOOLONG;
+  stage[prefix] = 0;
+  int rc = bfpilot_net_ftp_text_put(endpoint->network, relative, data, size, expected, expected_size,
+                                    cancelled, scope, stage + prefix, capacity - prefix);
+  if (stage[prefix]) memcpy(stage, endpoint->prefix, prefix);
+  return rc;
+}
+
 int bfpilot_io_dav_text_put(bfpilot_io_t *endpoint, const char *path,
                             const char *data, size_t size,
                             const bfpilot_dav_text_version_t *before,

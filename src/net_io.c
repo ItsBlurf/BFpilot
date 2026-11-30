@@ -1296,27 +1296,10 @@ int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,
   return net_rename(net, from, to, replace, NULL);
 }
 
-int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const char *to) {
-  if (!net || net->protocol != BFPILOT_NET_FTP)
-    return -ENOTSUP;
-  if (!child_path(from) || !child_path(to) || !strcmp(from, to))
-    return -EINVAL;
-  struct stat source;
-  int rc = bfpilot_net_stat(net, from, &source);
-  if (rc)
-    return rc;
-  if (!S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode))
-    return -EPERM;
-  struct stat destination;
-  rc = bfpilot_net_stat(net, to, &destination);
-  if (rc && rc != -ENOENT)
-    return rc;
-  int destination_exists = rc == 0;
-  if (!rc && (!S_ISREG(source.st_mode) || !S_ISREG(destination.st_mode)))
-    return -EEXIST;
-
+static int ftp_rename_checked_paths(bfpilot_net_t *net, const char *from, const char *to,
+                                    int destination_exists) {
   char old_path[NET_PATH_MAX], new_path[NET_PATH_MAX];
-  rc = ftp_login_resource(net, from, old_path);
+  int rc = ftp_login_resource(net, from, old_path);
   if (!rc) rc = ftp_login_resource(net, to, new_path);
   if (rc)
     return rc;
@@ -1328,6 +1311,22 @@ int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const 
   curl_slist_free_all(commands);
   if (rc == -ENOENT && destination_exists) return -EEXIST;
   return rc == -EIO || rc == -ETIMEDOUT ? -EINPROGRESS : rc;
+}
+
+int bfpilot_net_ftp_rename_approved(bfpilot_net_t *net, const char *from, const char *to) {
+  if (!net || net->protocol != BFPILOT_NET_FTP)
+    return -ENOTSUP;
+  if (!child_path(from) || !child_path(to) || !strcmp(from, to))
+    return -EINVAL;
+  struct stat source;
+  int rc = bfpilot_net_stat(net, from, &source);
+  if (rc) return rc;
+  if (!S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode)) return -EPERM;
+  struct stat destination;
+  rc = bfpilot_net_stat(net, to, &destination);
+  if (rc && rc != -ENOENT) return rc;
+  if (!rc && (!S_ISREG(source.st_mode) || !S_ISREG(destination.st_mode))) return -EEXIST;
+  return ftp_rename_checked_paths(net, from, to, rc == 0);
 }
 
 int bfpilot_net_dav_move_version(bfpilot_net_t *net, const char *from, const char *to,
@@ -1578,10 +1577,11 @@ static int ftp_join_child(char *path, size_t capacity, const char *parent,
   return n >= 0 && (size_t)n < capacity ? 0 : -ENAMETOOLONG;
 }
 
-int bfpilot_net_store_named_ftp(bfpilot_net_t *net, const char *path, off_t length,
-                                bfpilot_net_source_t read, int (*cancelled)(void *),
-                                int (*remember)(void *, const char *), void *context,
-                                char *staged, size_t capacity) {
+static int ftp_store_named(bfpilot_net_t *net, const char *path, off_t length,
+                            bfpilot_net_source_t read, int (*cancelled)(void *),
+                            int (*remember)(void *, const char *),
+                            int (*validate)(bfpilot_net_t *, const char *, void *, int *),
+                            void *context, char *staged, size_t capacity) {
   if (!staged || !capacity) return -EINVAL;
   staged[0] = 0;
   if (!net || net->protocol != BFPILOT_NET_FTP) return -ENOTSUP;
@@ -1612,14 +1612,25 @@ int bfpilot_net_store_named_ftp(bfpilot_net_t *net, const char *path, off_t leng
   if (rc == -EINPROGRESS) return rc;
   if (!rc) rc = bfpilot_net_stat(net, member, &st);
   if (!rc && (!S_ISREG(st.st_mode) || st.st_size != length)) rc = -EIO;
+  int destination_exists = 0;
+  if (!rc && validate) rc = validate(net, path, context, &destination_exists);
   if (!rc && cancelled && cancelled(context)) rc = -ECANCELED;
-  if (!rc) rc = bfpilot_net_ftp_rename_approved(net, member, path);
+  if (!rc) rc = validate ? ftp_rename_checked_paths(net, member, path, destination_exists) :
+                          bfpilot_net_ftp_rename_approved(net, member, path);
   if (rc == -EINPROGRESS) return rc;
 
   if (rc) (void)ftp_upload_command(net, "DELE", absolute_member, 250);
   if (ftp_upload_command(net, "RMD", absolute, 250)) return -EINPROGRESS;
   staged[0] = 0;
   return rc;
+}
+
+int bfpilot_net_store_named_ftp(bfpilot_net_t *net, const char *path, off_t length,
+                                bfpilot_net_source_t read, int (*cancelled)(void *),
+                                int (*remember)(void *, const char *), void *context,
+                                char *staged, size_t capacity) {
+  return ftp_store_named(net, path, length, read, cancelled, remember, NULL,
+                         context, staged, capacity);
 }
 
 int bfpilot_net_store_unique_ftp(bfpilot_net_t *net, const char *directory,
@@ -1714,7 +1725,7 @@ static void dav_text_version(bfpilot_net_t *net, const char *path,
   }
 }
 
-static int dav_text_get_body(bfpilot_net_t *net, const char *path, struct body *body) {
+static int net_text_get_body(bfpilot_net_t *net, const char *path, struct body *body) {
   int rc = prepare(net, path, 0);
   if (rc)
     return rc;
@@ -1723,6 +1734,8 @@ static int dav_text_get_body(bfpilot_net_t *net, const char *path, struct body *
   SETOPT(CURLOPT_WRITEDATA, body);
   long status;
   rc = perform(net, &status);
+  if (net->protocol == BFPILOT_NET_FTP)
+    return body->error ? body->error : rc ? rc : status == 226 || status == 250 ? 0 : -EPROTO;
   if (rc)
     return body->error && status == 200 ? body->error : rc;
   return status == 200 ? 0 : -EPROTO;
@@ -1749,7 +1762,7 @@ int bfpilot_net_dav_text_get(bfpilot_net_t *net, const char *path, size_t limit,
   struct body body = {.bytes = malloc(capacity + 1), .limit = capacity};
   if (!body.bytes)
     return -ENOMEM;
-  rc = dav_text_get_body(net, path, &body);
+  rc = net_text_get_body(net, path, &body);
   if (rc) {
     free(body.bytes);
     return rc == -EFBIG && capacity < limit ? -EAGAIN : rc;
@@ -1758,6 +1771,96 @@ int bfpilot_net_dav_text_get(bfpilot_net_t *net, const char *path, size_t limit,
   *out = body.bytes;
   *size = body.size;
   dav_text_version(net, path, version);
+  return 0;
+}
+
+int bfpilot_net_ftp_text_get(bfpilot_net_t *net, const char *path, size_t limit,
+                             char **out, size_t *size, uint64_t *scope) {
+  if (!net || net->protocol != BFPILOT_NET_FTP) return -ENOTSUP;
+  if (!child_path(path) || !out || !size || !scope || limit == SIZE_MAX) return -EINVAL;
+  *out = NULL;
+  struct stat before, after;
+  int rc = bfpilot_net_stat(net, path, &before);
+  if (rc) return rc;
+  if (!S_ISREG(before.st_mode)) return -EINVAL;
+  if (before.st_size < 0 || (uintmax_t)before.st_size > limit) return -EFBIG;
+  size_t capacity = (size_t)before.st_size;
+  struct body body = {.bytes = malloc(capacity + 1), .limit = capacity};
+  if (!body.bytes) return -ENOMEM;
+  rc = net_text_get_body(net, path, &body);
+  if (!rc) rc = bfpilot_net_stat(net, path, &after);
+  if (!rc && (!S_ISREG(after.st_mode) || before.st_size != after.st_size ||
+              before.st_mtime != after.st_mtime || body.size != capacity)) rc = -EAGAIN;
+  if (rc) {
+    free(body.bytes);
+    return rc == -EFBIG ? -EAGAIN : rc;
+  }
+  body.bytes[body.size] = 0;
+  *out = body.bytes;
+  *size = body.size;
+  *scope = network_scope(net, path);
+  return 0;
+}
+
+struct ftp_text_write {
+  const char *data, *expected;
+  size_t position, size, expected_size;
+  int (*cancelled)(void);
+};
+
+static ssize_t ftp_text_source(void *buffer, size_t capacity, void *context) {
+  struct ftp_text_write *text = context;
+  size_t left = text->size - text->position;
+  size_t size = left < capacity ? left : capacity;
+  memcpy(buffer, text->data + text->position, size);
+  text->position += size;
+  return (ssize_t)size;
+}
+
+static int ftp_text_cancelled(void *context) {
+  const struct ftp_text_write *text = context;
+  return text->cancelled && text->cancelled();
+}
+
+static int ftp_text_before_publish(bfpilot_net_t *net, const char *path,
+                                    void *context, int *exists) {
+  const struct ftp_text_write *text = context;
+  if (!text->expected) {
+    struct stat target;
+    int rc = bfpilot_net_stat(net, path, &target);
+    return rc == -ENOENT ? 0 : rc ? rc : -EEXIST;
+  }
+  char *observed = NULL;
+  size_t size;
+  uint64_t scope;
+  int rc = bfpilot_net_ftp_text_get(net, path, text->expected_size, &observed, &size, &scope);
+  if (rc == -ENOENT || rc == -EFBIG || rc == -EINVAL ||
+      (!rc && (size != text->expected_size || memcmp(observed, text->expected, size)))) rc = -EAGAIN;
+  free(observed);
+  if (!rc) *exists = 1;
+  return rc;
+}
+
+int bfpilot_net_ftp_text_put(bfpilot_net_t *net, const char *path, const char *data, size_t size,
+                             const char *expected, size_t expected_size, int (*cancelled)(void),
+                             uint64_t *scope, char *stage, size_t capacity) {
+  if (!net || net->protocol != BFPILOT_NET_FTP) return -ENOTSUP;
+  if (!data || !scope || size > INT64_MAX || !child_path(path)) return -EINVAL;
+  *scope = 0;
+  struct ftp_text_write text = {data, expected, 0, size, expected_size, cancelled};
+  int exists = 0;
+  int rc = expected ? 0 : ftp_text_before_publish(net, path, &text, &exists);
+  if (!rc)
+    rc = ftp_store_named(net, path, (off_t)size, ftp_text_source, ftp_text_cancelled, NULL,
+                         ftp_text_before_publish, &text, stage, capacity);
+  if (rc) return rc;
+  char *observed = NULL;
+  size_t actual;
+  uint64_t observed_scope;
+  if (!bfpilot_net_ftp_text_get(net, path, size, &observed, &actual, &observed_scope) &&
+      actual == size && !memcmp(data, observed, size))
+    *scope = observed_scope;
+  free(observed);
   return 0;
 }
 

@@ -1879,7 +1879,7 @@ static int net_list_request(const http_request_t *req, const char *path) {
     if(!rc && (json_append(&b, ",\"protocol\":") != 0 ||
                json_string(&b, record.protocol) != 0 ||
                json_appendf(&b, ",\"canMkdir\":true,\"canDeleteFile\":true,\"canDeleteFolder\":%s,\"canRename\":%s,\"canUpload\":%s,\"canCopyFolder\":%s,\"canCreateText\":%s,\"canUploadUnique\":%s",
-                 ftp ? "true" : dav, ftp ? "true" : dav, ftp ? "true" : dav, dav, dav,
+                 ftp ? "true" : dav, ftp ? "true" : dav, ftp ? "true" : dav, dav, ftp ? "true" : dav,
                  ftp && bfpilot_net_can_store_unique_ftp()
                      ? "true" : "false") != 0)) rc = -ENOMEM;
     bfpilot_net_record_clear(&record);
@@ -4549,7 +4549,8 @@ typedef struct {
   int writable;
   char version[24];
 #ifdef BFPILOT_ENABLE_NET_READ
-  bfpilot_io_t *dav;
+  bfpilot_io_t *network;
+  int ftp;
   bfpilot_dav_text_version_t dav_version;
 #endif
 } text_snapshot_t;
@@ -4560,6 +4561,14 @@ static void format_text_version(char version[24], const char *data, size_t size)
 }
 
 #ifdef BFPILOT_ENABLE_NET_READ
+static void format_ftp_text_version(char version[24], const char *data, size_t size,
+                                    uint64_t scope) {
+  version[0] = 0;
+  if (scope)
+    snprintf(version, 24, "%016llx",
+             (unsigned long long)(text_version_hash((const unsigned char *)data, size) ^ scope));
+}
+
 static void format_dav_text_version(char version[24], const char *data, size_t size,
                                     const bfpilot_dav_text_version_t *tag) {
   version[0] = 0;
@@ -4577,20 +4586,28 @@ static int open_text_snapshot(const char *path, text_snapshot_t *snapshot) {
   if (bfpilot_io_network_path(path)) {
     bfpilot_io_t *endpoint = NULL;
     int rc = bfpilot_io_endpoint(path, &endpoint);
-    if (!rc && bfpilot_io_can_create_file(endpoint)) {
-      rc = bfpilot_io_dav_text_get(endpoint, path, BFPILOT_TEXT_MAX_SIZE,
-                                   &snapshot->data, &snapshot->size, &snapshot->dav_version);
+    if (!rc) {
+      snapshot->ftp = !bfpilot_io_can_create_file(endpoint);
+      if (snapshot->ftp) {
+        uint64_t scope;
+        rc = bfpilot_io_ftp_text_get(endpoint, path, BFPILOT_TEXT_MAX_SIZE,
+                                     &snapshot->data, &snapshot->size, &scope);
+        if (!rc) format_ftp_text_version(snapshot->version, snapshot->data, snapshot->size, scope);
+      } else {
+        rc = bfpilot_io_dav_text_get(endpoint, path, BFPILOT_TEXT_MAX_SIZE,
+                                     &snapshot->data, &snapshot->size, &snapshot->dav_version);
+        if (!rc) format_dav_text_version(snapshot->version, snapshot->data, snapshot->size,
+                                         &snapshot->dav_version);
+      }
       if (!rc) {
-        snapshot->dav = endpoint;
-        snapshot->writable = snapshot->dav_version.etag[0] != 0;
-        format_dav_text_version(snapshot->version, snapshot->data, snapshot->size,
-                                &snapshot->dav_version);
+        snapshot->network = endpoint;
+        snapshot->writable = snapshot->version[0] != 0;
         return 0;
       }
     }
     bfpilot_io_end(endpoint);
-    if (rc) { errno = -rc; return -1; }
-    snapshot->writable = 0;
+    errno = -rc;
+    return -1;
   }
 #endif
   if (read_edit_text(path, &snapshot->data, &snapshot->size,
@@ -4603,10 +4620,24 @@ static int open_text_snapshot(const char *path, text_snapshot_t *snapshot) {
 
 static void close_text_snapshot(text_snapshot_t *snapshot) {
 #ifdef BFPILOT_ENABLE_NET_READ
-  bfpilot_io_end(snapshot->dav);
+  bfpilot_io_end(snapshot->network);
 #endif
   free(snapshot->data);
 }
+
+#ifdef BFPILOT_ENABLE_NET_READ
+static int ftp_text_unconfirmed(const http_request_t *req, const char *stage) {
+  const char *message = "FTP text publication or staging cleanup could not be confirmed. Reload before saving again.";
+  if (!stage[0]) return serve_error(req, 502, message);
+  json_buf_t body = {0};
+  if (json_append(&body, "{\"ok\":false,\"error\":") || json_string(&body, message) ||
+      json_append(&body, ",\"stage\":") || json_string(&body, stage) || json_append(&body, "}")) {
+    free(body.data);
+    return serve_error(req, 502, message);
+  }
+  return serve_owned(req, 502, body.data, body.len);
+}
+#endif
 
 static int
 text_read_request(const http_request_t *req) {
@@ -4671,6 +4702,14 @@ transfer_text_create_request(const http_request_t *req,
     free(body);
     return serve_error(req, 400, "bad text file path or unsupported extension");
   }
+#ifdef BFPILOT_ENABLE_NET_READ
+  char ftp_publish[8] = "";
+  if (!optional_form_arg(body, "ftpPublish", ftp_publish, sizeof(ftp_publish)) ||
+      (ftp_publish[0] && (strcmp(ftp_publish, "1") || !bfpilot_io_network_path(path)))) {
+    free(body);
+    return serve_error(req, 400, "invalid FTP text creation approval");
+  }
+#endif
   free(body);
 
   if(!job_begin("edit")) {
@@ -4685,19 +4724,38 @@ transfer_text_create_request(const http_request_t *req,
   format_text_version(version, NULL, 0);
 #ifdef BFPILOT_ENABLE_NET_READ
   if(bfpilot_io_network_path(path)) {
-    bfpilot_dav_text_version_t tag;
-    int rc = dav_text_create(path, &tag);
+    bfpilot_io_t *endpoint = NULL;
+    int rc = bfpilot_io_endpoint(path, &endpoint);
+    char stage[1024] = "";
+    int ftp = !rc && !bfpilot_io_can_create_file(endpoint);
+    if (!rc && job_cancelled()) rc = -ECANCELED;
+    if (!rc && ftp) {
+      uint64_t scope;
+      rc = ftp_publish[0] ? bfpilot_io_ftp_text_put(endpoint, path, "", 0, NULL, 0,
+                                                    job_cancelled, &scope, stage, sizeof(stage)) : -EPERM;
+      if (!rc) format_ftp_text_version(version, "", 0, scope);
+    } else if (!rc) {
+      bfpilot_dav_text_version_t tag;
+      rc = bfpilot_io_dav_text_put(endpoint, path, "", 0, NULL, &tag);
+      if (!rc) format_dav_text_version(version, "", 0, &tag);
+    }
+    bfpilot_io_end(endpoint);
     if(rc) {
       errno = -rc;
+      if (ftp && rc == -EINPROGRESS) {
+        if (stage[0]) job_set_current(stage);
+        job_end(-1, "FTP text creation could not be confirmed");
+        return ftp_text_unconfirmed(req, stage);
+      }
       const char *message = rc == -EEXIST ? "file already exists" :
+        ftp && rc == -EPERM && !ftp_publish[0] ? "FTP text creation requires publication approval" :
         rc == -EINPROGRESS ? "creation outcome unknown; reload the folder before retrying" :
         rc == -ENOTSUP ? "this connection does not support text creation" : strerror(-rc);
       job_end(-1, message);
       return serve_error(req, rc == -EEXIST || rc == -EBUSY || rc == -ENOTSUP ? 409 :
-                         rc == -ENOENT ? 404 : rc == -EACCES ? 403 :
+                         rc == -ENOENT ? 404 : rc == -EACCES || rc == -EPERM ? 403 :
                          rc == -ENOSPC ? 507 : rc == -EINPROGRESS ? 502 : 500, message);
     }
-    format_dav_text_version(version, "", 0, &tag);
     goto text_created;
   }
 #endif
@@ -4836,6 +4894,9 @@ transfer_text_save_request(const http_request_t *req,
   char *formatted = NULL;
   size_t formatted_size = 0;
   char version[24] = "";
+#ifdef BFPILOT_ENABLE_NET_READ
+  char ftp_stage[1024] = "";
+#endif
   int rc = open_text_snapshot(path, &snapshot);
   int saved_errno = errno;
   if(rc == 0) {
@@ -4855,9 +4916,20 @@ transfer_text_save_request(const http_request_t *req,
       rc = -1;
     } else {
 #ifdef BFPILOT_ENABLE_NET_READ
-      if(snapshot.dav) {
+      if(snapshot.ftp) {
+        uint64_t scope;
+        int remote_rc = bfpilot_io_ftp_text_put(snapshot.network, path, formatted,
+                                                formatted_size, snapshot.data, snapshot.size,
+                                                job_cancelled, &scope, ftp_stage, sizeof(ftp_stage));
+        if(remote_rc) {
+          saved_errno = -remote_rc;
+          rc = -1;
+        } else {
+          format_ftp_text_version(version, formatted, formatted_size, scope);
+        }
+      } else if(snapshot.network) {
         bfpilot_dav_text_version_t tag;
-        int remote_rc = bfpilot_io_dav_text_put(snapshot.dav, path, formatted,
+        int remote_rc = bfpilot_io_dav_text_put(snapshot.network, path, formatted,
                                                  formatted_size, &snapshot.dav_version, &tag);
         if(remote_rc) {
           saved_errno = -remote_rc;
@@ -4890,6 +4962,17 @@ transfer_text_save_request(const http_request_t *req,
     free(body);
     free(formatted);
     errno = saved_errno;
+#ifdef BFPILOT_ENABLE_NET_READ
+    if(snapshot.ftp && saved_errno == EINPROGRESS) {
+      if (ftp_stage[0]) job_set_current(ftp_stage);
+      job_end(-1, "FTP text save could not be confirmed");
+      return ftp_text_unconfirmed(req, ftp_stage);
+    }
+    if(snapshot.ftp && saved_errno == EEXIST) {
+      job_end(-1, "FTP server refused text replacement");
+      return serve_error(req, 409, "The FTP server declined replacement. Check permissions.");
+    }
+#endif
     job_end(-1, "text save failed");
     if(saved_errno == EFBIG) {
       return serve_error(req, 413,

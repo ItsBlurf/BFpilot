@@ -1829,7 +1829,9 @@
       }).then(async (response) => {
         const data = await response.json().catch(() => ({}));
         if (!response.ok || data.ok === false) {
-          throw new Error(data.error || ('HTTP ' + response.status));
+          const error = new Error(data.error || ('HTTP ' + response.status));
+          if (typeof data.stage === 'string') error.stage = data.stage;
+          throw error;
         }
         return data;
       });
@@ -3629,16 +3631,19 @@
       const name = prompt(formatText('Text file name'), 'new-file.txt');
       if (!name) return;
       if (!confirmShadowMountWrite(state.path, formatText('create text file'))) return;
+      const ftp = state.networkProtocol === 'ftp';
+      if (ftp && !confirm(formatText('Create "{name}"? If another client creates it at the same time, the FTP server may replace it.', {name}))) return;
       try {
         const data = await postForm('/api/fs/text/create', {
           path: state.path,
-          name
+          name,
+          ...(ftp ? {ftpPublish: '1'} : {})
         });
         await refreshCurrentView();
         toast(formatText('Text file created'), 'ok');
         openEditor(data.path || joinPath(state.path, name));
       } catch (err) {
-        toast('create text: ' + err.message, 'err');
+        toast('create text: ' + err.message + (err.stage ? ' Staging folder: ' + displayFsText(err.stage) : ''), 'err');
       }
     }
 
@@ -4968,7 +4973,8 @@
             editorVersion = '';
             el('editor-save').title = formatText('Reopen this file before saving again');
           }
-          throw new Error(data.error || ('HTTP ' + response.status));
+          throw new Error((data.error || ('HTTP ' + response.status)) +
+            (typeof data.stage === 'string' ? ' Staging folder: ' + displayFsText(data.stage) : ''));
         }
         editorVersion = data.version || editorVersion;
         editorOriginalContent = content;
