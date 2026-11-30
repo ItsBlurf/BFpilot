@@ -88,7 +88,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
                             const struct stat *expected) {
   bfpilot_io_file_t *in = NULL, *out = NULL;
   unsigned char *buffer = NULL;
-  int rc = 0, created = 0, streamed = 0;
+  int rc = 0, created = 0, streamed = 0, server_copied = 0;
   if (expected->st_size < 0 ||
       expected->st_size > LONG_MAX - atomic_load(&g_job.total_bytes) ||
       atomic_load(&g_job.total_files) == INT_MAX)
@@ -146,19 +146,31 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
 #ifdef BFPILOT_ENABLE_NET_READ
   streamed = bfpilot_io_can_create_file(copy->destination);
   if (!rc && streamed) {
-    rc = bfpilot_io_store_new(copy->destination, destination, expected->st_size,
-                              remote_copy_upload_read, remote_cancelled, in);
+    if (job_cancelled())
+      rc = -ECANCELED;
+    else {
+      rc = guarded_source ? bfpilot_io_dav_copy_file(in, copy->destination, destination) : -ENOTSUP;
+      server_copied = !rc;
+      if (rc == -ENOTSUP)
+        rc = bfpilot_io_store_new(copy->destination, destination, expected->st_size,
+                                  remote_copy_upload_read, remote_cancelled, in);
+    }
     if (!rc) {
       created = 1;
       if (!strcmp(destination, copy->stage))
         copy->stage_owned = 1;
-      atomic_fetch_add(&g_job.written_bytes, (long)expected->st_size);
+      if (server_copied)
+        atomic_fetch_add(&g_job.copied_bytes, (long)expected->st_size);
+      else
+        atomic_fetch_add(&g_job.written_bytes, (long)expected->st_size);
       struct stat staged;
       rc = bfpilot_io_lstat(copy->destination, destination, &staged);
       if (!rc && (!S_ISREG(staged.st_mode) || staged.st_size != expected->st_size))
         rc = -EIO;
     } else if (rc == -EINPROGRESS) {
       bfpilot_log("network stage publication unconfirmed stage=%s", destination);
+      job_set_error("WebDAV staged copy could not be confirmed. Check the retained stage: %s", destination);
+      copy->stage_owned = 0;
     }
   }
 #endif
@@ -208,7 +220,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       atomic_fetch_add(&g_job.copied_bytes, (long)n);
     }
   }
-  if (!rc) {
+  if (!rc && !server_copied) {
     unsigned char extra;
     ssize_t n = bfpilot_io_read(in, &extra, 1);
     if (n != 0)

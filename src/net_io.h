@@ -45,6 +45,8 @@ int bfpilot_net_unlink(bfpilot_net_t *, const char *);
 /* Internal cleanup for an exclusively created, job-owned collection. */
 int bfpilot_net_remove_staged_collection(bfpilot_net_t *, const char *);
 int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace);
+int bfpilot_net_dav_copy_file(bfpilot_net_t *source, const char *from, const char *etag,
+                               bfpilot_net_t *destination, const char *to);
 /* The source returns bytes read or -errno. Create-only is available on WebDAV. */
 int bfpilot_net_store(bfpilot_net_t *, const char *, off_t, int create_only,
                       bfpilot_net_source_t, int (*cancelled)(void *), void *);

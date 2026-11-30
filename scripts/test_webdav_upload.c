@@ -220,6 +220,35 @@ int main(int argc, char **argv) {
   assert(original && fread(readback, 1, 5, original) == 4 && !fclose(original));
   assert(!memcmp(readback, "keep", 4));
   assert(!unlink(kept) && !rmdir(guarded_target));
+
+  assert(!bfpilot_net_mkdir(net, "/copy-destination"));
+  assert(!join_path_checked(copy.dst, sizeof(copy.dst), root, "copy-destination"));
+  copy.overwrite = 0;
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "copy-fast.bin"));
+  assert(job_begin("copy") && !remote_copy_run(&copy));
+  job_end(0, NULL);
+  assert(atomic_load(&g_job.copied_bytes) == 11);
+  assert(!atomic_load(&g_job.read_bytes) && !atomic_load(&g_job.written_bytes));
+  const char *fast = "/copy-destination/copy-fast.bin";
+  assert(!bfpilot_net_stat(net, fast, &st));
+  assert(bfpilot_net_read(net, fast, &st, 0, readback, 11) == 11);
+  assert(!memcmp(readback, "server copy", 11));
+
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "copy-unavailable.bin"));
+  assert(job_begin("copy") && !remote_copy_run(&copy));
+  job_end(0, NULL);
+  assert(atomic_load(&g_job.read_bytes) == 15 && atomic_load(&g_job.written_bytes) == 15);
+  const char *fallback = "/copy-destination/copy-unavailable.bin";
+  assert(!bfpilot_net_stat(net, fallback, &st));
+  assert(bfpilot_net_read(net, fallback, &st, 0, readback, 15) == 15);
+  assert(!memcmp(readback, "stream fallback", 15));
+
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "copy-uncertain.bin"));
+  assert(job_begin("copy") && remote_copy_run(&copy) == -EINPROGRESS);
+  job_end(-1, NULL);
+  assert(strstr(g_job.error, "retained stage"));
+  assert(bfpilot_net_stat(net, "/copy-destination/copy-uncertain.bin", &st) == -ENOENT);
+  assert(!bfpilot_net_list(net, "/.bfpilot-staging", count_child, &stages) && stages == 1);
   bfpilot_net_close(net);
   assert(!bfpilot_net_record_remove(record.id));
   assert(!atomic_load(&g_job.busy));

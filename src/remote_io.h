@@ -35,6 +35,7 @@ int bfpilot_io_store_unique_ftp(bfpilot_io_t *, const char *, off_t,
                                ssize_t (*read)(void *, size_t, void *),
                                int (*cancelled)(void *), void *, char *, size_t);
 int bfpilot_io_remove_staged_collection(bfpilot_io_t *, const char *);
+int bfpilot_io_dav_copy_file(bfpilot_io_file_t *, bfpilot_io_t *, const char *);
 int bfpilot_io_dav_text_get(bfpilot_io_t *, const char *, size_t,
                             char **, size_t *, bfpilot_dav_text_version_t *);
 int bfpilot_io_dav_text_put(bfpilot_io_t *, const char *, const char *, size_t,

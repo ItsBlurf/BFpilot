@@ -567,6 +567,16 @@ int bfpilot_io_remove_staged_collection(bfpilot_io_t *endpoint, const char *path
   const char *relative = network_relative(endpoint, path);
   return relative ? bfpilot_net_remove_staged_collection(endpoint->network, relative) : -EXDEV;
 }
+
+int bfpilot_io_dav_copy_file(bfpilot_io_file_t *file, bfpilot_io_t *destination,
+                             const char *path) {
+  if (!file->network_path || strcmp(file->endpoint->prefix, destination->prefix))
+    return -ENOTSUP;
+  const char *relative = network_relative(destination, path);
+  return relative ? bfpilot_net_dav_copy_file(file->endpoint->network, file->network_path,
+                                               file->source_etag, destination->network, relative)
+                  : -EXDEV;
+}
 #endif
 
 int bfpilot_io_remove(bfpilot_io_t *endpoint, const char *path, int directory) {

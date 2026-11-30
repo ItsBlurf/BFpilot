@@ -1052,7 +1052,7 @@ static int net_mutation_request(bfpilot_net_t *net, const char *path,
     return -ENOSPC;
   if (rc)
     return rc;
-  if (!strcmp(method, "MKCOL"))
+  if (!strcmp(method, "MKCOL") || !strcmp(method, "COPY"))
     return status == 201 ? 0 : -EIO;
   /* A WebDAV multi-status response can describe partial mutation. */
   return status == 200 || status == 201 || status == 204 ? 0 : -EIO;
@@ -1154,6 +1154,30 @@ int bfpilot_net_rename(bfpilot_net_t *net, const char *from, const char *to,
     rc = net_mutation_request(net, from, "MOVE", headers);
   curl_slist_free_all(headers);
   return rc;
+}
+
+int bfpilot_net_dav_copy_file(bfpilot_net_t *source, const char *from, const char *etag,
+                               bfpilot_net_t *destination, const char *to) {
+  if (!bfpilot_net_can_create_file(source) || !bfpilot_net_can_create_file(destination) ||
+      !etag || !strong_etag(etag) || strcmp(source->origin, destination->origin) ||
+      strcmp(source->base, destination->base) || strcmp(source->user, destination->user) ||
+      strcmp(source->password, destination->password))
+    return -ENOTSUP;
+  if (!child_path(from) || !child_path(to) || !strcmp(from, to))
+    return -EINVAL;
+
+  char target[sizeof("Destination: ") - 1 + NET_URL_MAX] = "Destination: ";
+  char match[sizeof("If-Match: ") + NET_ETAG_MAX];
+  snprintf(match, sizeof(match), "If-Match: %s", etag);
+  struct curl_slist *headers = NULL;
+  int rc = resource_url(destination, to, 0, target + sizeof("Destination: ") - 1);
+  if (!rc) rc = append_header(&headers, target);
+  if (!rc) rc = append_header(&headers, "Overwrite: F");
+  if (!rc) rc = append_header(&headers, match);
+  if (!rc) rc = net_mutation_request(source, from, "COPY", headers);
+  curl_slist_free_all(headers);
+  /* A timeout or partial status may mean the server wrote to the stage. */
+  return rc == -ETIMEDOUT || rc == -EIO ? -EINPROGRESS : rc;
 }
 
 #ifdef CURL_BFPILOT_FTP_STOU
