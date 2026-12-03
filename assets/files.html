@@ -2824,9 +2824,9 @@
       const networkSources = clipboard.entries.filter(entry => /^\/net\//.test(entryPath(entry)));
       if (clipboard.verb === 'move' && networkSources.length) {
         const root = currentShareRoot(target);
-        if (!root || (state.networkProtocol !== 'webdav' && !root.startsWith('/smb/'))) return false;
-        return clipboard.entries.every(entry => currentShareRoot(entryPath(entry)) === root ||
-          (entry.protocol === 'webdav' && !entry.dir && !entry.link));
+        if (state.readOnly && state.networkProtocol !== 'webdav') return false;
+        return networkSources.every(entry => !entry.link &&
+          (currentShareRoot(entryPath(entry)) === root || (entry.protocol === 'webdav' && !entry.dir)));
       }
       return !state.readOnly || clipboard.entries.every(entry =>
         entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
@@ -3489,6 +3489,14 @@
         }
       }
       const fromFtp = entries.some(entry => (entry.protocol ?? state.networkProtocol) === 'ftp');
+      if (verb === 'move' && entries.some(entry => {
+        const protocol = entry.protocol ?? state.networkProtocol;
+        return protocol === 'webdav' && (entry.dir || entry.link) &&
+          currentShareRoot(entryPath(entry)) !== targetRoot;
+      })) {
+        toast('Use Copy for WebDAV folders headed to another location.', 'err');
+        return false;
+      }
       if (verb === 'move' && ((ftp && !canMoveToFtp(entries, targetRoot)) || (!ftp && fromFtp))) {
         toast('Use Copy for FTP sources on a different connection, WebDAV folders headed to FTP, or links.', 'err');
         return false;
@@ -3531,6 +3539,9 @@
               if (ftp) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
                 fields.ftpPublish = '1';
+              } else if (verb === 'move' && !targetRoot &&
+                         (entry.protocol ?? state.networkProtocol) === 'webdav') {
+                throw new Error('Choose a local folder with an unused filename');
               } else if (targetRoot.startsWith('/net/')) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
                 const reviewed = await webdavRevision(joinPath(target, baseName(source)));

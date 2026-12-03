@@ -6,7 +6,22 @@
 #ifdef BFPILOT_NET_DIR
 #define BFPILOT_UPLOAD_RECEIPT_DIR BFPILOT_NET_DIR "/upload-receipts"
 #endif
+#include <sys/stat.h>
+#include <unistd.h>
+static int fail_directory_sync;
+static int test_fsync(int fd);
+#define fsync test_fsync
 #include "../src/transfer.c"
+#undef fsync
+
+static int test_fsync(int fd) {
+  struct stat info;
+  if (fail_directory_sync && !fstat(fd, &info) && S_ISDIR(info.st_mode)) {
+    errno = EIO;
+    return -1;
+  }
+  return fsync(fd);
+}
 
 static int response_status, drop_response;
 static char response[4096];
@@ -383,6 +398,47 @@ int main(int argc, char **argv) {
   assert(bfpilot_net_read(net, "/second-profile/move-unconfirmed.bin", &st, 0, readback, 7) == 7);
   assert(!memcmp(readback, "unknown", 7));
   assert(!bfpilot_net_record_remove(other.id));
+
+  char local_move_root[] = "/tmp/bfpilot-move-local-XXXXXX";
+  assert(mkdtemp(local_move_root));
+  snprintf(copy.dst, sizeof(copy.dst), "%s", local_move_root);
+  const struct {
+    const char *name, *expected;
+    int rc;
+  } local_moves[] = {
+    {"move-local-ok.bin", "moved local", 0},
+    {"move-local-changed.bin", "before", -ESTALE},
+    {"move-local-conflict.bin", "other client", -EEXIST},
+    {"move-local-sync.bin", "retain source", -EIO},
+  };
+  write_fixture(local_move_root, local_moves[2].name, "other client", 12);
+  for (size_t i = 0; i < sizeof(local_moves) / sizeof(local_moves[0]); ++i) {
+    const char *name = local_moves[i].name;
+    char relative[96], output[1024];
+    snprintf(relative, sizeof(relative), "/%s", name);
+    assert(!join_path_checked(copy.src, sizeof(copy.src), root, name));
+    assert(!join_path_checked(output, sizeof(output), local_move_root, name));
+    fail_directory_sync = local_moves[i].rc == -EIO;
+    assert(job_begin("move") && remote_copy_run(&copy) == local_moves[i].rc);
+    fail_directory_sync = 0;
+    job_end(local_moves[i].rc, NULL);
+    if (local_moves[i].rc == -EIO)
+      assert(strstr(g_job.error, "WebDAV source was left alone"));
+    assert(bfpilot_net_stat(net, relative, &st) == (local_moves[i].rc ? 0 : -ENOENT));
+    FILE *published = fopen(output, "rb");
+    size_t expect = strlen(local_moves[i].expected);
+    assert(published && fread(readback, 1, sizeof(readback), published) == expect && !fclose(published));
+    assert(!memcmp(readback, local_moves[i].expected, expect));
+    assert(!unlink(output));
+  }
+  assert(!join_path_checked(copy.src, sizeof(copy.src), root, "move-local-get.bin"));
+  assert(!join_path_checked(selected, sizeof(selected), local_move_root, "move-local-get.bin"));
+  assert(job_begin("move") && remote_copy_run(&copy) == -ESTALE);
+  job_end(-1, NULL);
+  assert(lstat(selected, &st) < 0 && errno == ENOENT);
+  assert(!bfpilot_net_stat(net, "/move-local-get.bin", &st));
+  assert(!rmdir(local_move_root));
+  puts("PASS WebDAV local move conflict, source mutation, failed directory sync and exact local bytes");
 
   assert(!bfpilot_io_endpoint(root, &endpoint));
   check_replace(&request, root, endpoint, "replace-ok.bin", 256, 200, "incoming");

@@ -19,14 +19,15 @@ struct remote_manifest {
 struct remote_copy {
   bfpilot_io_t *source, *destination;
   const char *source_path, *stage, *final;
-  int moving, stage_owned, move_dav_file, ftp_collection;
+  int moving, stage_owned, move_dav_file, ftp_collection, local_dav_move;
   struct remote_manifest manifest;
   size_t verified_count;
   int space_checked, space_known;
   unsigned long long space_available;
 #ifdef BFPILOT_ENABLE_NET_READ
   char moved_etag[BFPILOT_NET_ETAG_MAX];
-  int ftp_copy, ftp_overwrite;
+  int ftp_copy, ftp_overwrite, local_parent;
+  struct stat local_output;
 #endif
 };
 static int remote_cancelled(void *context) {
@@ -154,6 +155,10 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   bfpilot_io_file_t *in = NULL, *out = NULL;
   unsigned char *buffer = NULL;
   int rc = 0, created = 0, streamed = 0, server_copied = 0;
+#ifdef BFPILOT_ENABLE_NET_READ
+  struct stat local_created;
+  int local_owned = 0;
+#endif
   if (expected->st_size < 0 ||
       expected->st_size > LONG_MAX - atomic_load(&g_job.total_bytes) ||
       atomic_load(&g_job.total_files) == INT_MAX)
@@ -283,12 +288,24 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   }
 #endif
   if (!rc && !streamed) {
+#ifdef BFPILOT_ENABLE_NET_READ
+    if (copy->local_dav_move)
+      rc = bfpilot_io_create_local_at(copy->destination, copy->local_parent,
+                                      path_basename(destination), &out);
+    else
+#endif
     rc = bfpilot_io_open(copy->destination, destination,
                          O_WRONLY | O_CREAT | O_EXCL, 0600, &out);
     if (!rc) {
       created = 1;
       if (!strcmp(destination, copy->stage))
         copy->stage_owned = 1;
+#ifdef BFPILOT_ENABLE_NET_READ
+      if (copy->local_dav_move) {
+        rc = bfpilot_io_fstat(out, &local_created);
+        local_owned = !rc;
+      }
+#endif
     }
   }
   if (!rc && !streamed) {
@@ -354,6 +371,12 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     if (!rc)
       atomic_fetch_add(&g_job.writeback_syncs, 1);
   }
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && copy->local_dav_move) {
+    rc = bfpilot_io_fstat(out, &copy->local_output);
+    if (!rc && copy->local_output.st_size != expected->st_size) rc = -EIO;
+  }
+#endif
   if (in) {
     int closed = bfpilot_io_close(in);
     if (!rc)
@@ -369,6 +392,22 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     job_set_error("source changed during transfer: %s", source);
   if (rc) {
     atomic_fetch_add(&g_job.failed_files, 1);
+#ifdef BFPILOT_ENABLE_NET_READ
+    if (copy->local_dav_move && created) {
+      struct stat named;
+      const char *name = path_basename(destination);
+      int removed = bfpilot_fs_fstatat(copy->local_parent, name, &named, AT_SYMLINK_NOFOLLOW)
+                    ? -errno : 0;
+      if (!removed && local_owned && remote_identity(&local_created, &named, 0))
+        removed = bfpilot_fs_unlinkat(copy->local_parent, name, 0) ? -errno : 0;
+      else if (!removed)
+        removed = -ESTALE;
+      if (removed && removed != -ENOENT) {
+        job_set_current(destination);
+        job_set_error("Could not confirm removal of the incomplete local file. Check Results.");
+      }
+    } else
+#endif
     if (created && (!streamed || !copy->stage_owned))
       (void)bfpilot_io_remove(copy->destination, destination, 0);
   } else {
@@ -813,6 +852,36 @@ static int remote_finish_dav_move(struct remote_copy *copy) {
   return rc;
 }
 
+static int remote_dav_move_to_local(struct remote_copy *copy, const char *parent,
+                                     const struct stat *expected_parent, const struct stat *source) {
+  if (job_cancelled()) return -ECANCELED;
+  int dir = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (dir < 0) return -errno;
+  struct stat directory;
+  int rc = fstat(dir, &directory) ? -errno : 0;
+  if (!rc && !remote_identity(expected_parent, &directory, 0)) rc = -ESTALE;
+  copy->local_parent = dir;
+  if (!rc) rc = remote_copy_file(copy, copy->source_path, copy->final, source);
+  if (!rc) {
+    const char *name = path_basename(copy->final);
+    struct stat published, named_parent;
+    job_set_current("Checking the completed local file");
+    if (fsync(dir) || bfpilot_fs_fstatat(dir, name, &published, AT_SYMLINK_NOFOLLOW) ||
+        lstat(parent, &named_parent))
+      rc = -errno;
+    else if (!remote_identity(&copy->local_output, &published, 1) ||
+             !remote_identity(&directory, &named_parent, 0))
+      rc = -ESTALE;
+    if (rc)
+      job_set_error("Could not confirm the local destination. The WebDAV source was left alone.");
+  }
+  if (close(dir) && !rc) {
+    rc = -errno;
+    job_set_error("Could not close the local destination folder. The WebDAV source was left alone.");
+  }
+  return rc ? rc : remote_finish_dav_move(copy);
+}
+
 static int remote_dav_match_version(bfpilot_io_t *endpoint, const char *path,
                                     const char *expected, char etag[BFPILOT_NET_ETAG_MAX]) {
   char current[17];
@@ -985,12 +1054,12 @@ static int remote_copy_run(struct copy_arg *arg) {
       job_set_error("Move within the same FTP connection or use Copy.");
       rc = -ENOTSUP;
     } else if (!bfpilot_io_can_create_file(copy.source) ||
-               !bfpilot_io_remote(copy.destination) ||
                (arg->overwrite && !dav_replace && !ftp_destination)) {
-      job_set_error("Use WebDAV as the source and an unused name on WebDAV or SMB as the destination");
+      job_set_error("Choose an unused destination name for this WebDAV move.");
       rc = -ENOTSUP;
     } else {
       copy.move_dav_file = 1;
+      copy.local_dav_move = !bfpilot_io_remote(copy.destination);
       copy.moving = 0;
     }
   }
@@ -1029,7 +1098,7 @@ static int remote_copy_run(struct copy_arg *arg) {
     rc = -EPERM;
   if (!rc && !S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode))
     rc = -ENOTSUP;
-  if (!rc && !ftp_copy)
+  if (!rc && !ftp_copy && !copy.local_dav_move)
     rc = bfpilot_io_mkdirs(copy.destination, arg->dst, 0777);
   if (!rc)
     rc = bfpilot_io_lstat(copy.destination, arg->dst, &target);
@@ -1105,6 +1174,13 @@ static int remote_copy_run(struct copy_arg *arg) {
     atomic_store(&g_job.total_known, 0);
   }
 #ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && copy.local_dav_move) {
+    rc = remote_dav_move_to_local(&copy, arg->dst, &target, &source);
+    atomic_store(&g_job.total_known, 1);
+    bfpilot_io_end(copy.source);
+    bfpilot_io_end(copy.destination);
+    return rc;
+  }
   if (!rc && ftp_copy) {
     bfpilot_io_enable_ftp_relay(copy.destination, copy.source);
     if (copy.ftp_collection)

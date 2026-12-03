@@ -2628,8 +2628,6 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
     return serve_error(req, 400, "bad src/dst");
   }
   if(!strcmp(src, dst)) return serve_error(req, 400, "src == dst");
-  if(is_move && bfpilot_io_network_path(src) && !bfpilot_io_virtual_path(dst))
-    return serve_error(req, 409, "Choose a WebDAV or SMB destination for this move. Use Copy for local storage.");
   if(*revision && (!overwrite || !bfpilot_io_network_path(dst) || !dav_revision_valid(revision)))
     return serve_error(req, 400, "invalid WebDAV replacement revision");
   if(ftp_publish && (*revision || !bfpilot_io_network_path(dst)))
