@@ -1087,6 +1087,64 @@ static int child_path(const char *path) {
   return valid_path(path) && path[0] && strcmp(path, "/");
 }
 
+struct ftp_readback {
+  off_t remaining;
+  bfpilot_net_sink_t sink;
+  int (*cancelled)(void);
+  void *context;
+  int error;
+};
+
+static size_t ftp_readback_receive(char *data, size_t size, size_t count, void *opaque) {
+  struct ftp_readback *readback = opaque;
+  if (size && count > (uintmax_t)readback->remaining / size) {
+    readback->error = -ESTALE;
+    return 0;
+  }
+  size_t length = size * count;
+  readback->sink(readback->context, data, length);
+  readback->remaining -= (off_t)length;
+  return length;
+}
+
+static int ftp_readback_progress(void *opaque, curl_off_t download_total,
+                                 curl_off_t download_now, curl_off_t upload_total,
+                                 curl_off_t upload_now) {
+  (void)download_total;
+  (void)download_now;
+  (void)upload_total;
+  (void)upload_now;
+  struct ftp_readback *readback = opaque;
+  if (!readback->cancelled || !readback->cancelled()) return 0;
+  readback->error = -ECANCELED;
+  return 1;
+}
+
+int bfpilot_net_ftp_readback(bfpilot_net_t *net, const char *path, off_t length,
+                             bfpilot_net_sink_t sink, int (*cancelled)(void), void *context) {
+  if (!bfpilot_net_is_ftp(net) || !child_path(path) || length < 0 || !sink)
+    return -EINVAL;
+  if (cancelled && cancelled()) return -ECANCELED;
+  int rc = prepare(net, path, 0);
+  if (rc) return rc;
+  struct ftp_readback readback = {length, sink, cancelled, context, 0};
+  CURL *easy = net->session;
+  SETOPT(CURLOPT_WRITEFUNCTION, ftp_readback_receive);
+  SETOPT(CURLOPT_WRITEDATA, &readback);
+  SETOPT(CURLOPT_NOPROGRESS, 0L);
+  SETOPT(CURLOPT_XFERINFOFUNCTION, ftp_readback_progress);
+  SETOPT(CURLOPT_XFERINFODATA, &readback);
+  SETOPT(CURLOPT_TIMEOUT_MS, 0L);
+  SETOPT(CURLOPT_LOW_SPEED_LIMIT, 1024L);
+  SETOPT(CURLOPT_LOW_SPEED_TIME, 45L);
+  long status;
+  rc = perform(net, &status);
+  if (readback.error) return readback.error;
+  if (rc) return rc;
+  if (readback.remaining || status < 200 || status >= 300) return -EIO;
+  return 0;
+}
+
 static size_t discard_response(char *data, size_t size, size_t count, void *unused) {
   (void)data;
   (void)unused;

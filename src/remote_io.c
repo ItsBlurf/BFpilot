@@ -265,6 +265,15 @@ void bfpilot_io_enable_ftp_relay(bfpilot_io_t *destination, const bfpilot_io_t *
     bfpilot_net_enable_ftp_relay(destination->network);
 }
 
+int bfpilot_io_ftp_readback(bfpilot_io_t *endpoint, const char *path, off_t length,
+                            void (*sink)(void *, const void *, size_t),
+                            int (*cancelled)(void), void *context) {
+  if (!bfpilot_io_is_ftp(endpoint)) return -ENOTSUP;
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_ftp_readback(endpoint->network, relative, length,
+                                             sink, cancelled, context) : -EXDEV;
+}
+
 int bfpilot_io_ftp_rename_approved(bfpilot_io_t *endpoint, const char *source,
                                  const char *destination, int overwrite, int (*cancelled)(void)) {
   if (!endpoint || !endpoint->network)
@@ -397,7 +406,8 @@ int bfpilot_io_mkdirs(bfpilot_io_t *endpoint,const char *path,mode_t mode) {
 }
 static int convert_stat(bfpilot_io_t *endpoint,
                         const struct smb2_stat_64 *source, struct stat *out) {
-  if (source->smb2_size > LLONG_MAX || source->smb2_mtime > LLONG_MAX)
+  if (source->smb2_size > LLONG_MAX || source->smb2_mtime > LLONG_MAX ||
+      source->smb2_ctime > LLONG_MAX)
     return -EOVERFLOW;
   memset(out, 0, sizeof(*out));
   out->st_dev = endpoint->device;
@@ -414,6 +424,8 @@ static int convert_stat(bfpilot_io_t *endpoint,
     return -ENOTSUP;
   out->st_mtim.tv_sec = source->smb2_mtime;
   out->st_mtim.tv_nsec = source->smb2_mtime_nsec;
+  out->st_ctim.tv_sec = source->smb2_ctime;
+  out->st_ctim.tv_nsec = source->smb2_ctime_nsec;
   return 0;
 }
 int bfpilot_io_lstat(bfpilot_io_t *endpoint, const char *path,

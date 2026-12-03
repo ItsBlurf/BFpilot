@@ -31,6 +31,8 @@ int bfpilot_io_can_create_file(const bfpilot_io_t *);
 int bfpilot_io_is_ftp(const bfpilot_io_t *);
 /* A copy worker owns both endpoints for its lifetime. */
 void bfpilot_io_enable_ftp_relay(bfpilot_io_t *destination, const bfpilot_io_t *source);
+int bfpilot_io_ftp_readback(bfpilot_io_t *, const char *, off_t,
+                            void (*sink)(void *, const void *, size_t), int (*cancelled)(void), void *);
 int bfpilot_io_ftp_rename_approved(bfpilot_io_t *, const char *, const char *,
                                     int overwrite, int (*cancelled)(void));
 int bfpilot_io_ftp_text_get(bfpilot_io_t *, const char *, size_t, char **, size_t *, uint64_t *);

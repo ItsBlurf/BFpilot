@@ -32,6 +32,9 @@ void bfpilot_net_close(bfpilot_net_t *);
 int bfpilot_net_can_create_file(const bfpilot_net_t *);
 int bfpilot_net_is_ftp(const bfpilot_net_t *);
 void bfpilot_net_enable_ftp_relay(bfpilot_net_t *);
+typedef void (*bfpilot_net_sink_t)(void *, const void *, size_t);
+int bfpilot_net_ftp_readback(bfpilot_net_t *, const char *, off_t,
+                             bfpilot_net_sink_t, int (*cancelled)(void), void *);
 int bfpilot_net_list(bfpilot_net_t *, const char *, bfpilot_net_entry_t, void *);
 int bfpilot_net_stat(bfpilot_net_t *, const char *, struct stat *);
 int bfpilot_net_source_stat(bfpilot_net_t *, const char *, struct stat *,

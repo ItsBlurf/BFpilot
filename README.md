@@ -79,8 +79,8 @@ name. The server decides whether it can replace an existing file.
 use a typed Unix-style FTP listing and require an unused destination name.
 **Move** and **Paste Here** support files and folders within one FTP
 connection and from local storage or SMB into FTP. Moving a WebDAV file
-into FTP requires a strong source revision. Transfers into FTP verify the
-destination before removing the source. **Rename**, **Copy**, and **Move**
+into FTP requires a strong source revision. Moves into FTP read back and
+verify every copied file before removing the source. **Rename**, **Copy**, and **Move**
 ask for confirmation before FTP publication. When a reply is lost, open
 **Results** to check the source, destination, or staging path.
 FTP folder deletion requires a Unix-style `LIST -a` response. BFpilot checks
