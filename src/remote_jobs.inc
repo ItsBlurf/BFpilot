@@ -26,7 +26,7 @@ struct remote_copy {
   unsigned long long space_available;
 #ifdef BFPILOT_ENABLE_NET_READ
   char moved_etag[BFPILOT_NET_ETAG_MAX];
-  int ftp_copy, ftp_overwrite, local_parent;
+  int ftp_copy, ftp_overwrite;
   struct stat local_output;
 #endif
 };
@@ -155,10 +155,6 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   bfpilot_io_file_t *in = NULL, *out = NULL;
   unsigned char *buffer = NULL;
   int rc = 0, created = 0, streamed = 0, server_copied = 0;
-#ifdef BFPILOT_ENABLE_NET_READ
-  struct stat local_created;
-  int local_owned = 0;
-#endif
   if (expected->st_size < 0 ||
       expected->st_size > LONG_MAX - atomic_load(&g_job.total_bytes) ||
       atomic_load(&g_job.total_files) == INT_MAX)
@@ -288,24 +284,12 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   }
 #endif
   if (!rc && !streamed) {
-#ifdef BFPILOT_ENABLE_NET_READ
-    if (copy->local_dav_move)
-      rc = bfpilot_io_create_local_at(copy->destination, copy->local_parent,
-                                      path_basename(destination), &out);
-    else
-#endif
     rc = bfpilot_io_open(copy->destination, destination,
                          O_WRONLY | O_CREAT | O_EXCL, 0600, &out);
     if (!rc) {
       created = 1;
       if (!strcmp(destination, copy->stage))
         copy->stage_owned = 1;
-#ifdef BFPILOT_ENABLE_NET_READ
-      if (copy->local_dav_move) {
-        rc = bfpilot_io_fstat(out, &local_created);
-        local_owned = !rc;
-      }
-#endif
     }
   }
   if (!rc && !streamed) {
@@ -392,22 +376,6 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     job_set_error("source changed during transfer: %s", source);
   if (rc) {
     atomic_fetch_add(&g_job.failed_files, 1);
-#ifdef BFPILOT_ENABLE_NET_READ
-    if (copy->local_dav_move && created) {
-      struct stat named;
-      const char *name = path_basename(destination);
-      int removed = bfpilot_fs_fstatat(copy->local_parent, name, &named, AT_SYMLINK_NOFOLLOW)
-                    ? -errno : 0;
-      if (!removed && local_owned && remote_identity(&local_created, &named, 0))
-        removed = bfpilot_fs_unlinkat(copy->local_parent, name, 0) ? -errno : 0;
-      else if (!removed)
-        removed = -ESTALE;
-      if (removed && removed != -ENOENT) {
-        job_set_current(destination);
-        job_set_error("Could not confirm removal of the incomplete local file. Check Results.");
-      }
-    } else
-#endif
     if (created && (!streamed || !copy->stage_owned))
       (void)bfpilot_io_remove(copy->destination, destination, 0);
   } else {
@@ -852,28 +820,78 @@ static int remote_finish_dav_move(struct remote_copy *copy) {
   return rc;
 }
 
+static int remote_local_publish_file(struct remote_copy *copy, int dir, const char *name) {
+  if (job_cancelled()) return -ECANCELED;
+  if (linkat(AT_FDCWD, copy->stage, dir, name, 0) == 0) return 0;
+  int error = errno;
+  if (error != ENOTSUP && error != ENOSYS && error != EPERM && error != EMLINK)
+    return -error;
+
+  /* PS5 storage may reject hard links. Reserve the unused name, then
+   * replace only that reservation with the fully synced staging file. */
+  int reservation = bfpilot_fs_openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if (reservation < 0) return -errno;
+  struct stat reserved, current;
+  int rc = fstat(reservation, &reserved) ? -errno : 0;
+  int owned = !rc && !bfpilot_fs_fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) &&
+              remote_identity(&reserved, &current, 1);
+  if (!rc && !owned) rc = -ESTALE;
+  if (!rc && job_cancelled()) rc = -ECANCELED;
+  if (!rc && bfpilot_fs_renameat(AT_FDCWD, copy->stage, dir, name)) rc = -errno;
+  if (!rc) copy->stage_owned = 0;
+  if (rc && owned && !bfpilot_fs_fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) &&
+      remote_identity(&reserved, &current, 1))
+    (void)bfpilot_fs_unlinkat(dir, name, 0);
+  if (close(reservation) && !rc) rc = -errno;
+  return rc;
+}
+
 static int remote_dav_move_to_local(struct remote_copy *copy, const char *parent,
                                      const struct stat *expected_parent, const struct stat *source) {
   if (job_cancelled()) return -ECANCELED;
   int dir = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   if (dir < 0) return -errno;
-  struct stat directory;
+  struct stat directory, named;
   int rc = fstat(dir, &directory) ? -errno : 0;
   if (!rc && !remote_identity(expected_parent, &directory, 0)) rc = -ESTALE;
-  copy->local_parent = dir;
-  if (!rc) rc = remote_copy_file(copy, copy->source_path, copy->final, source);
+  char stage[1024];
+  if (!rc) rc = remote_stage(copy, parent, stage, sizeof(stage));
+  if (!rc) {
+    copy->stage = stage;
+    job_set_current(stage);
+    rc = remote_copy_file(copy, copy->source_path, stage, source);
+  }
+  if (!rc && lstat(stage, &named)) rc = -errno;
+  if (!rc && !remote_identity(&copy->local_output, &named, 1)) rc = -ESTALE;
   if (!rc) {
     const char *name = path_basename(copy->final);
-    struct stat published, named_parent;
-    job_set_current("Checking the completed local file");
-    if (fsync(dir) || bfpilot_fs_fstatat(dir, name, &published, AT_SYMLINK_NOFOLLOW) ||
-        lstat(parent, &named_parent))
-      rc = -errno;
-    else if (!remote_identity(&copy->local_output, &published, 1) ||
-             !remote_identity(&directory, &named_parent, 0))
-      rc = -ESTALE;
-    if (rc)
-      job_set_error("Could not confirm the local destination. The WebDAV source was left alone.");
+    rc = remote_local_publish_file(copy, dir, name);
+    if (!rc) {
+      struct stat published, named_parent;
+      job_set_current("Checking the completed local file");
+      if (fsync(dir) || bfpilot_fs_fstatat(dir, name, &published, AT_SYMLINK_NOFOLLOW) ||
+          lstat(parent, &named_parent))
+        rc = -errno;
+      else if (!remote_identity(&copy->local_output, &published, 0) ||
+               published.st_size != copy->local_output.st_size ||
+               published.st_mtim.tv_sec != copy->local_output.st_mtim.tv_sec ||
+               published.st_mtim.tv_nsec != copy->local_output.st_mtim.tv_nsec ||
+               !remote_identity(&directory, &named_parent, 0))
+        rc = -ESTALE;
+      if (rc)
+        job_set_error("Could not confirm the local destination. The WebDAV source was left alone.");
+    }
+  }
+  if (copy->stage_owned) {
+    int removed = lstat(stage, &named) ? -errno : 0;
+    if (!removed)
+      removed = remote_identity(&copy->local_output, &named, 0)
+                ? (unlink(stage) ? -errno : 0) : -ESTALE;
+    if (removed && removed != -ENOENT) {
+      if (!rc) rc = removed;
+      job_set_current(stage);
+      job_set_error("Check the retained staging file in Results. The WebDAV source was left alone.");
+    }
   }
   if (close(dir) && !rc) {
     rc = -errno;

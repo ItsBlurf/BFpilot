@@ -29,7 +29,6 @@ int bfpilot_io_mkdirs(bfpilot_io_t *, const char *, mode_t);
 #ifdef BFPILOT_ENABLE_NET_READ
 int bfpilot_io_can_create_file(const bfpilot_io_t *);
 int bfpilot_io_is_ftp(const bfpilot_io_t *);
-int bfpilot_io_create_local_at(bfpilot_io_t *, int, const char *, bfpilot_io_file_t **);
 /* A copy worker owns both endpoints for its lifetime. */
 void bfpilot_io_enable_ftp_relay(bfpilot_io_t *destination, const bfpilot_io_t *source);
 int bfpilot_io_ftp_readback(bfpilot_io_t *, const char *, off_t,

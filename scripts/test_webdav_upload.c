@@ -8,11 +8,22 @@
 #endif
 #include <sys/stat.h>
 #include <unistd.h>
-static int fail_directory_sync;
+static int fail_directory_sync, no_hardlink;
 static int test_fsync(int fd);
+static int test_linkat(int from_dir, const char *from, int to_dir, const char *to, int flags);
 #define fsync test_fsync
+#define linkat test_linkat
 #include "../src/transfer.c"
+#undef linkat
 #undef fsync
+
+static int test_linkat(int from_dir, const char *from, int to_dir, const char *to, int flags) {
+  if (no_hardlink) {
+    errno = ENOTSUP;
+    return -1;
+  }
+  return linkat(from_dir, from, to_dir, to, flags);
+}
 
 static int test_fsync(int fd) {
   struct stat info;
@@ -216,13 +227,13 @@ int main(int argc, char **argv) {
   assert(mkdtemp(tree) == tree);
   assert(!join_path_checked(nested, sizeof(nested), tree, "nested"));
   assert(!mkdir(nested, 0700));
-  write_fixture(nested, "Résumé.bin", payload, length);
+  write_fixture(nested, "RÃ©sumÃ©.bin", payload, length);
   snprintf(copy.src, sizeof(copy.src), "%s", tree);
   assert(job_begin("move") && !remote_copy_run(&copy));
   job_end(0, NULL);
   assert(access(tree, F_OK) && errno == ENOENT);
   assert(atomic_load(&g_job.done_files) == 1);
-  snprintf(remote_file, sizeof(remote_file), "/%s/nested/Résumé.bin", path_basename(tree));
+  snprintf(remote_file, sizeof(remote_file), "/%s/nested/RÃ©sumÃ©.bin", path_basename(tree));
   assert(!bfpilot_net_stat(net, remote_file, &st));
   assert(bfpilot_net_read(net, remote_file, &st, 0, readback, length) == (ssize_t)length);
   assert(!memcmp(payload, readback, length));
@@ -241,7 +252,7 @@ int main(int argc, char **argv) {
   assert(!join_path_checked(copy.dst, sizeof(copy.dst), root, "received"));
   assert(job_begin("move") && !remote_copy_run(&copy));
   job_end(0, NULL);
-  snprintf(remote_file, sizeof(remote_file), "/received/%s/nested/Résumé.bin", path_basename(tree));
+  snprintf(remote_file, sizeof(remote_file), "/received/%s/nested/RÃ©sumÃ©.bin", path_basename(tree));
   assert(!bfpilot_net_stat(net, remote_file, &st));
   assert(bfpilot_net_read(net, remote_file, &st, 0, readback, length) == (ssize_t)length);
   assert(!memcmp(payload, readback, length));
@@ -407,11 +418,12 @@ int main(int argc, char **argv) {
     int rc;
   } local_moves[] = {
     {"move-local-ok.bin", "moved local", 0},
+    {"move-local-fallback.bin", "moved without a link", 0},
     {"move-local-changed.bin", "before", -ESTALE},
     {"move-local-conflict.bin", "other client", -EEXIST},
     {"move-local-sync.bin", "retain source", -EIO},
   };
-  write_fixture(local_move_root, local_moves[2].name, "other client", 12);
+  write_fixture(local_move_root, local_moves[3].name, "other client", 12);
   for (size_t i = 0; i < sizeof(local_moves) / sizeof(local_moves[0]); ++i) {
     const char *name = local_moves[i].name;
     char relative[96], output[1024];
@@ -419,8 +431,10 @@ int main(int argc, char **argv) {
     assert(!join_path_checked(copy.src, sizeof(copy.src), root, name));
     assert(!join_path_checked(output, sizeof(output), local_move_root, name));
     fail_directory_sync = local_moves[i].rc == -EIO;
+    no_hardlink = !strcmp(name, "move-local-fallback.bin");
     assert(job_begin("move") && remote_copy_run(&copy) == local_moves[i].rc);
     fail_directory_sync = 0;
+    no_hardlink = 0;
     job_end(local_moves[i].rc, NULL);
     if (local_moves[i].rc == -EIO)
       assert(strstr(g_job.error, "WebDAV source was left alone"));

@@ -519,27 +519,6 @@ int bfpilot_io_open(bfpilot_io_t *endpoint, const char *path, int flags,
   *out = file;
   return 0;
 }
-#ifdef BFPILOT_ENABLE_NET_READ
-int bfpilot_io_create_local_at(bfpilot_io_t *endpoint, int directory, const char *name,
-                                bfpilot_io_file_t **out) {
-  if (!endpoint || bfpilot_io_remote(endpoint) || !name || !*name ||
-      strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..") || !out)
-    return -EINVAL;
-  *out = NULL;
-  bfpilot_io_file_t *file = calloc(1, sizeof(*file));
-  if (!file) return -ENOMEM;
-  file->endpoint = endpoint;
-  file->fd = bfpilot_fs_openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-  if (file->fd < 0) {
-    int rc = -errno;
-    free(file);
-    return rc;
-  }
-  *out = file;
-  return 0;
-}
-#endif
-
 ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
   if (!file)
     return -EINVAL;

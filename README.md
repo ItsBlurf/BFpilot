@@ -88,8 +88,8 @@ the selected tree before removing entries and stops when it sees a link or
 special file. Cancellation or a server error can leave a partially deleted
 folder. Refresh to see the remaining files.
 WebDAV files with a strong source revision can move to an unused filename
-in an existing local folder. BFpilot prepares the complete file and checks
-the local filesystem before asking WebDAV to remove that revision.
+in an existing local folder. BFpilot stages the complete file on the same
+device and checks the published file before removing that WebDAV revision.
 FTP text editing checks the original bytes before publishing a staged save.
 FTP rename has no server-side version check, so another editor can still
 change the file in the interval between BFpilot's final check and rename.
