@@ -12,9 +12,9 @@ static int fail_directory_sync, no_hardlink;
 static int test_fsync(int fd);
 static int test_linkat(int from_dir, const char *from, int to_dir, const char *to, int flags);
 #define fsync test_fsync
-#define linkat test_linkat
+#define bfpilot_fs_linkat test_linkat
 #include "../src/transfer.c"
-#undef linkat
+#undef bfpilot_fs_linkat
 #undef fsync
 
 static int test_linkat(int from_dir, const char *from, int to_dir, const char *to, int flags) {
@@ -227,13 +227,13 @@ int main(int argc, char **argv) {
   assert(mkdtemp(tree) == tree);
   assert(!join_path_checked(nested, sizeof(nested), tree, "nested"));
   assert(!mkdir(nested, 0700));
-  write_fixture(nested, "RÃ©sumÃ©.bin", payload, length);
+  write_fixture(nested, "RÃƒÂ©sumÃƒÂ©.bin", payload, length);
   snprintf(copy.src, sizeof(copy.src), "%s", tree);
   assert(job_begin("move") && !remote_copy_run(&copy));
   job_end(0, NULL);
   assert(access(tree, F_OK) && errno == ENOENT);
   assert(atomic_load(&g_job.done_files) == 1);
-  snprintf(remote_file, sizeof(remote_file), "/%s/nested/RÃ©sumÃ©.bin", path_basename(tree));
+  snprintf(remote_file, sizeof(remote_file), "/%s/nested/RÃƒÂ©sumÃƒÂ©.bin", path_basename(tree));
   assert(!bfpilot_net_stat(net, remote_file, &st));
   assert(bfpilot_net_read(net, remote_file, &st, 0, readback, length) == (ssize_t)length);
   assert(!memcmp(payload, readback, length));
@@ -252,7 +252,7 @@ int main(int argc, char **argv) {
   assert(!join_path_checked(copy.dst, sizeof(copy.dst), root, "received"));
   assert(job_begin("move") && !remote_copy_run(&copy));
   job_end(0, NULL);
-  snprintf(remote_file, sizeof(remote_file), "/received/%s/nested/RÃ©sumÃ©.bin", path_basename(tree));
+  snprintf(remote_file, sizeof(remote_file), "/received/%s/nested/RÃƒÂ©sumÃƒÂ©.bin", path_basename(tree));
   assert(!bfpilot_net_stat(net, remote_file, &st));
   assert(bfpilot_net_read(net, remote_file, &st, 0, readback, length) == (ssize_t)length);
   assert(!memcmp(payload, readback, length));

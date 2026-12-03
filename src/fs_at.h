@@ -12,6 +12,8 @@ int bfpilot_fs_fstatat(int dir, const char *path, struct stat *st, int flags);
 int bfpilot_fs_unlinkat(int dir, const char *path, int flags);
 int bfpilot_fs_renameat(int old_dir, const char *old_path,
                        int new_dir, const char *new_path);
+int bfpilot_fs_linkat(int old_dir, const char *old_path,
+                     int new_dir, const char *new_path, int flags);
 ssize_t bfpilot_fs_readlinkat(int dir, const char *path, char *buf, size_t size);
 int bfpilot_fs_symlinkat(const char *target, int dir, const char *path);
 #ifdef __cplusplus

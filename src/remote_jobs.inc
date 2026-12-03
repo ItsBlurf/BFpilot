@@ -822,7 +822,7 @@ static int remote_finish_dav_move(struct remote_copy *copy) {
 
 static int remote_local_publish_file(struct remote_copy *copy, int dir, const char *name) {
   if (job_cancelled()) return -ECANCELED;
-  if (linkat(AT_FDCWD, copy->stage, dir, name, 0) == 0) return 0;
+  if (bfpilot_fs_linkat(AT_FDCWD, copy->stage, dir, name, 0) == 0) return 0;
   int error = errno;
   if (error != ENOTSUP && error != ENOSYS && error != EPERM && error != EMLINK)
     return -error;
