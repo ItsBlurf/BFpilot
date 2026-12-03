@@ -77,10 +77,12 @@ BFpilot uploads to a unique staging folder before publishing the requested
 name. The server decides whether it can replace an existing file.
 **Copy** to FTP stages files and folders before publishing. Folder copies
 use a typed Unix-style FTP listing and require an unused destination name.
-**Move** and **Paste Here** can move files and folders within one FTP
-connection by server rename. **Rename**, **Copy**, and **Move** ask for
-confirmation before publication. When a reply is lost, open **Results**
-to check the reported source, destination, or staging path before retrying.
+**Move** and **Paste Here** support files and folders within one FTP
+connection and from local storage or SMB into FTP. Moving a WebDAV file
+into FTP requires a strong source revision. Transfers into FTP verify the
+destination before removing the source. **Rename**, **Copy**, and **Move**
+ask for confirmation before FTP publication. When a reply is lost, open
+**Results** to check the source, destination, or staging path.
 FTP folder deletion requires a Unix-style `LIST -a` response. BFpilot checks
 the selected tree before removing entries and stops when it sees a link or
 special file. Cancellation or a server error can leave a partially deleted

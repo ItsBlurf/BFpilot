@@ -2803,15 +2803,21 @@
       el('clear-clipboard').disabled = false;
     }
 
-    function canMoveWithinFtp(entries, root) {
-      return entries.every(entry => !entry.link && currentShareRoot(entryPath(entry)) === root);
+    function canMoveToFtp(entries, root) {
+      return entries.every(entry => {
+        if (entry.link) return false;
+        const sourceRoot = currentShareRoot(entryPath(entry));
+        if (!sourceRoot.startsWith('/net/') || sourceRoot === root) return true;
+        const protocol = entry.protocol ?? state.networkProtocol;
+        return protocol === 'webdav' && !entry.dir;
+      });
     }
 
     function allowsClipboardTarget(clipboard, target) {
       if (state.loadingPath) return false;
       if (state.networkProtocol === 'ftp') {
         return clipboard.verb === 'move'
-          ? state.networkActions.rename && canMoveWithinFtp(clipboard.entries, currentShareRoot(target))
+          ? state.networkActions.rename && canMoveToFtp(clipboard.entries, currentShareRoot(target))
           : clipboard.entries.every(entry => !entry.link &&
             (entry.dir ? state.networkActions.copyFolder : state.networkActions.upload));
       }
@@ -3483,9 +3489,8 @@
         }
       }
       const fromFtp = entries.some(entry => (entry.protocol ?? state.networkProtocol) === 'ftp');
-      if (verb === 'move' && (ftp || fromFtp) &&
-          (!ftp || !canMoveWithinFtp(entries, targetRoot))) {
-        toast('Move within the same FTP connection or use Copy.', 'err');
+      if (verb === 'move' && ((ftp && !canMoveToFtp(entries, targetRoot)) || (!ftp && fromFtp))) {
+        toast('Use Copy for FTP sources on a different connection, WebDAV folders headed to FTP, or links.', 'err');
         return false;
       }
       if (ftp) {
@@ -3516,7 +3521,7 @@
             throw failure;
           }
         } catch (err) {
-          if (err.errno === 17 || err.message === 'destination already exists') {
+          if ((err.errno === 17 && err.message === 'File exists') || err.message === 'destination already exists') {
             const filename = entry.name;
             const isDir = entry.dir;
             const typeStr = isDir ? formatText('Folder') : formatText('File');

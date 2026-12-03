@@ -479,13 +479,28 @@ static int remote_verify_source(const char *path, const char *relative,
   struct remote_copy *copy = context;
   const struct stat *old = remote_record_find(&copy->manifest, relative);
   if (!old || !remote_identity(old, st, 1)) {
-    job_set_error(copy->ftp_collection ? "source changed before FTP folder publication: %s" :
-                                        "source changed before move cleanup: %s", path);
+    job_set_error("source changed before transfer completion: %s", path);
     return -EAGAIN;
   }
   ++copy->verified_count;
   return 0;
 }
+static int remote_finish_move(struct remote_copy *copy) {
+  qsort(copy->manifest.records, copy->manifest.count, sizeof(*copy->manifest.records),
+        remote_record_compare);
+  copy->verified_count = 0;
+  job_set_current("Verifying moved source before cleanup");
+  int rc = bfpilot_io_walk(copy->source, copy->source_path, 0, remote_verify_source,
+                            remote_cancelled, copy);
+  if (!rc && copy->verified_count != copy->manifest.count) {
+    job_set_error("Source entries disappeared before move cleanup.");
+    rc = -EAGAIN;
+  }
+  if (!rc)
+    rc = remote_remove_tree(copy->source, copy->source_path, 0, copy);
+  return rc;
+}
+
 static int remote_merge_entry(const char *path, const char *relative,
                               const struct stat *st, void *context) {
   struct remote_copy *copy = context;
@@ -727,7 +742,20 @@ static int remote_ftp_copy_collection(struct remote_copy *copy, const char *pare
       pthread_mutex_unlock(&g_job.lock);
     }
   }
-  remote_manifest_free(&copy->manifest);
+  return rc;
+}
+
+static int remote_finish_dav_move(struct remote_copy *copy) {
+  job_set_current("Removing the copied WebDAV source revision");
+  if (job_cancelled()) {
+    job_set_error("Cancelled after publishing %s. The source was left alone.", copy->final);
+    return -ECANCELED;
+  }
+  int rc = bfpilot_io_dav_remove_version(copy->source, copy->source_path, copy->moved_etag);
+  if (rc == -ESTALE)
+    job_set_error("Copied to %s. The source changed and was left alone.", copy->final);
+  else if (rc)
+    job_set_error("Copied to %s. Source removal could not be confirmed. Check both locations.", copy->final);
   return rc;
 }
 
@@ -890,6 +918,7 @@ static int remote_copy_run(struct copy_arg *arg) {
     rc = bfpilot_io_endpoint(arg->dst, &copy.destination);
 #ifdef BFPILOT_ENABLE_NET_READ
   const int dav_replace = arg->revision[0] != 0;
+  const int ftp_destination = !rc && bfpilot_io_is_ftp(copy.destination);
   char prior_etag[BFPILOT_NET_ETAG_MAX];
   if (!rc && arg->is_move && bfpilot_io_network_path(arg->src)) {
     if (!dav_replace && !strcmp(bfpilot_io_root(copy.source), bfpilot_io_root(copy.destination))) {
@@ -898,11 +927,12 @@ static int remote_copy_run(struct copy_arg *arg) {
       bfpilot_io_end(copy.destination);
       return rc;
     }
-    if (bfpilot_io_is_ftp(copy.source) || bfpilot_io_is_ftp(copy.destination)) {
+    if (bfpilot_io_is_ftp(copy.source)) {
       job_set_error("Move within the same FTP connection or use Copy.");
       rc = -ENOTSUP;
     } else if (!bfpilot_io_can_create_file(copy.source) ||
-               !bfpilot_io_remote(copy.destination) || (arg->overwrite && !dav_replace)) {
+               !bfpilot_io_remote(copy.destination) ||
+               (arg->overwrite && !dav_replace && !ftp_destination)) {
       job_set_error("Use WebDAV as the source and an unused name on WebDAV or SMB as the destination");
       rc = -ENOTSUP;
     } else {
@@ -919,12 +949,9 @@ static int remote_copy_run(struct copy_arg *arg) {
   }
   int dav_collection = 0, ftp_copy = 0;
 #ifdef BFPILOT_ENABLE_NET_READ
-  if (!rc && bfpilot_io_is_ftp(copy.destination)) {
-    if (arg->is_move || dav_replace) {
-      job_set_error("Move within the same FTP connection or use Copy.");
-      rc = -ENOTSUP;
-    } else if (!arg->ftp_publish) {
-      job_set_error("Confirm publication by FTP server rename before copying.");
+  if (!rc && ftp_destination) {
+    if (!arg->ftp_publish) {
+      job_set_error("Confirm publication by FTP server rename before transferring.");
       rc = -ENOTSUP;
     } else {
       ftp_copy = copy.ftp_copy = 1;
@@ -1026,9 +1053,38 @@ static int remote_copy_run(struct copy_arg *arg) {
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && ftp_copy) {
     bfpilot_io_enable_ftp_relay(copy.destination, copy.source);
-    rc = copy.ftp_collection ? remote_ftp_copy_collection(&copy, arg->dst, stage, sizeof(stage))
-                             : remote_copy_file(&copy, arg->src, final, &source);
+    if (copy.ftp_collection)
+      rc = remote_ftp_copy_collection(&copy, arg->dst, stage, sizeof(stage));
+    else {
+      if (copy.moving)
+        rc = remote_record_add(&copy.manifest, "", &source);
+      if (!rc)
+        rc = remote_copy_file(&copy, arg->src, final, &source);
+    }
+    if (!rc && arg->is_move) {
+      job_set_current("Verifying the published FTP destination");
+      if (copy.ftp_collection) {
+        copy.verified_count = 0;
+        rc = bfpilot_io_walk(copy.destination, final, 0, remote_ftp_verify_stage,
+                             remote_cancelled, &copy);
+        if (!rc && copy.verified_count != copy.manifest.count) rc = -ESTALE;
+      } else {
+        struct stat published;
+        rc = bfpilot_io_lstat(copy.destination, final, &published);
+        if (!rc && (!S_ISREG(published.st_mode) || published.st_size != source.st_size))
+          rc = -ESTALE;
+      }
+      if (rc)
+        job_set_error("Could not verify the published FTP destination. The source was left alone.");
+      else if (copy.move_dav_file)
+        rc = remote_finish_dav_move(&copy);
+      else
+        rc = remote_finish_move(&copy);
+      if (rc)
+        job_set_error("FTP destination was published. Source removal did not finish. Check both locations.");
+    }
     atomic_store(&g_job.total_known, 1);
+    remote_manifest_free(&copy.manifest);
     bfpilot_io_end(copy.source);
     bfpilot_io_end(copy.destination);
     return rc;
@@ -1139,33 +1195,11 @@ static int remote_copy_run(struct copy_arg *arg) {
                   stage);
   }
 #ifdef BFPILOT_ENABLE_NET_READ
-  if (!rc && copy.move_dav_file) {
-    job_set_current("Removing the copied WebDAV source revision");
-    if (job_cancelled()) {
-      job_set_error("Cancelled after publishing %s. The source was left alone.", final);
-      rc = -ECANCELED;
-    } else {
-      rc = bfpilot_io_dav_remove_version(copy.source, arg->src, copy.moved_etag);
-      if (rc == -ESTALE)
-        job_set_error("Copied to %s. The source changed and was left alone.", final);
-      else if (rc)
-        job_set_error("Copied to %s. Source removal could not be confirmed. Check both locations.", final);
-    }
-  }
+  if (!rc && copy.move_dav_file)
+    rc = remote_finish_dav_move(&copy);
 #endif
-  if (!rc && !renamed && copy.moving) {
-    qsort(copy.manifest.records, copy.manifest.count, sizeof(*copy.manifest.records),
-          remote_record_compare);
-    job_set_current("Verifying moved source before cleanup");
-    rc = bfpilot_io_walk(copy.source, arg->src, 0, remote_verify_source,
-                         remote_cancelled, &copy);
-    if (!rc && copy.verified_count != copy.manifest.count) {
-      job_set_error("source entries disappeared before move cleanup: %s", arg->src);
-      rc = -EAGAIN;
-    }
-    if (!rc)
-      rc = remote_remove_tree(copy.source, arg->src, 0, &copy);
-  }
+  if (!rc && !renamed && copy.moving)
+    rc = remote_finish_move(&copy);
   remote_manifest_free(&copy.manifest);
   bfpilot_io_end(copy.source);
   bfpilot_io_end(copy.destination);

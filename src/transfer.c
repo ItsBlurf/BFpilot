@@ -2632,9 +2632,8 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
     return serve_error(req, 409, "Choose a WebDAV or SMB destination for this move. Use Copy for local storage.");
   if(*revision && (!overwrite || !bfpilot_io_network_path(dst) || !dav_revision_valid(revision)))
     return serve_error(req, 400, "invalid WebDAV replacement revision");
-  if(ftp_publish && (*revision || !bfpilot_io_network_path(dst) ||
-                     (is_move && !bfpilot_io_network_path(src))))
-    return serve_error(req, 400, "Choose an FTP destination for Copy or move within one FTP connection");
+  if(ftp_publish && (*revision || !bfpilot_io_network_path(dst)))
+    return serve_error(req, 400, "FTP publication requires an FTP destination");
   if(overwrite && bfpilot_io_network_path(dst) && !*revision && !ftp_publish)
     return serve_error(req, 409, "Review the destination revision before replacing a WebDAV file");
 
