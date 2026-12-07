@@ -47,7 +47,10 @@ static int form_arg(const char *body, const char *name, char *out, size_t capaci
       if(bfpilot_url_decode(decoded, sizeof(decoded), equal ? equal + 1 : "", value_size) != 0) return 0;
       if(decode_byte_tokens && (!strcmp(name, "path") || !strcmp(name, "src") ||
          !strcmp(name, "dst") || !strcmp(name, "root"))) {
-        (void)bfpilot_path_decode_byte_tokens(decoded);
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+        if(!bfpilot_ntfs_path(decoded))
+#endif
+          (void)bfpilot_path_decode_byte_tokens(decoded);
       }
       length = strlen(decoded);
       if(length >= capacity) { errno = ENAMETOOLONG; return 0; }

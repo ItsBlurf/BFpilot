@@ -60,14 +60,36 @@ static void init_image(void) {
 }
 
 static const char *after_root(const char *path) {
-    const size_t size = sizeof(BFPILOT_NTFS_IMAGE_ROOT) - 1;
-    if (strncmp(path, BFPILOT_NTFS_IMAGE_ROOT, size) || (path[size] && path[size] != '/'))
-        return NULL;
-    return path + size;
+    return bfpilot_ntfs_path(path) ? path + sizeof(BFPILOT_NTFS_IMAGE_ROOT) - 1 : NULL;
 }
 
 int bfpilot_ntfs_file_url(const char *path) {
     return !strncmp(path, "/fs/", 4) && after_root(path + 3);
+}
+
+size_t bfpilot_ntfs_root_length(const char *path, int member) {
+    const char *suffix = path ? after_root(path) : NULL;
+    if (!suffix || *suffix++ != '/')
+        return 0;
+    if (strspn(suffix, "0123456789abcdef") != GENERATION_BYTES)
+        return 0;
+    const char *root_end = suffix + GENERATION_BYTES;
+    if (!*root_end)
+        return member ? 0 : (size_t)(root_end - path);
+    for (const char *part = root_end; *part;) {
+        if (*part++ != '/' || !*part)
+            return 0;
+        const char *end = strchr(part, '/');
+        size_t length = end ? (size_t)(end - part) : strlen(part);
+        if (!length || (length == 1 && part[0] == '.') ||
+            (length == 2 && part[0] == '.' && part[1] == '.'))
+            return 0;
+        for (size_t i = 0; i < length; ++i)
+            if ((unsigned char)part[i] < 0x20 || part[i] == 0x7f)
+                return 0;
+        part += length;
+    }
+    return (size_t)(root_end - path);
 }
 
 static int is_head(const http_request_t *req) {
@@ -116,6 +138,40 @@ static int resolve(const char *path, struct bfntfs_entry *out) {
         id = out->id;
     }
     return bfpilot_ntfs_image_stat(image, id, out);
+}
+
+int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *entry) {
+    if (!bfpilot_ntfs_root_length(path, 0))
+        return -EINVAL;
+    pthread_once(&mount_once, init_image);
+    if (mount_error)
+        return mount_error;
+    pthread_mutex_lock(&image_lock);
+    int rc = resolve(after_root(path), entry);
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+int bfpilot_ntfs_stat_entry(uint64_t id, struct bfntfs_entry *entry) {
+    pthread_mutex_lock(&image_lock);
+    int rc = bfpilot_ntfs_image_stat(image, id, entry);
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+int bfpilot_ntfs_list_entries(uint64_t id, bfntfs_visit visit, void *context) {
+    pthread_mutex_lock(&image_lock);
+    int rc = bfpilot_ntfs_image_list(image, id, visit, context);
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+ssize_t bfpilot_ntfs_read_entry(uint64_t id, uint64_t offset, void *buf, size_t size) {
+    size_t want = size < BFNTFS_MAX_READ ? size : BFNTFS_MAX_READ;
+    pthread_mutex_lock(&image_lock);
+    ssize_t got = bfpilot_ntfs_image_pread(image, id, offset, buf, want);
+    pthread_mutex_unlock(&image_lock);
+    return got;
 }
 
 struct listing {
@@ -178,6 +234,7 @@ static int add_entry(void *context, const char *name, size_t length,
     if (list->display_name) {
         text(list, ",\"displayName\":");
         quoted(list, list->display_name, strlen(list->display_name));
+        text(list, ",\"virtual\":true");
     }
     char metadata[180];
     snprintf(metadata, sizeof(metadata),
@@ -247,9 +304,7 @@ static int stat_request(const http_request_t *req, const char *path, const char 
 
 static ssize_t read_chunk(uint64_t id, char *buf, size_t offset, size_t left) {
     size_t want = left < STREAM_CHUNK ? left : STREAM_CHUNK;
-    pthread_mutex_lock(&image_lock);
-    ssize_t got = bfpilot_ntfs_image_pread(image, id, offset, buf, want);
-    pthread_mutex_unlock(&image_lock);
+    ssize_t got = bfpilot_ntfs_read_entry(id, offset, buf, want);
     return got >= 0 && (size_t)got != want ? -EIO : got;
 }
 

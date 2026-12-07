@@ -4,6 +4,9 @@
 #ifdef BFPILOT_ENABLE_NET_READ
 #include "net_records.h"
 #endif
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+#include "ntfs_routes.h"
+#endif
 #include "fs_at.h"
 #include "path_ops.h"
 #include "smb.h"
@@ -29,6 +32,7 @@ struct bfpilot_io {
   struct smb2_context *smb;
   char prefix[1024];
   dev_t device;
+  int ntfs_image;
 #ifdef BFPILOT_ENABLE_NET_READ
   bfpilot_net_t *network;
 #endif
@@ -37,6 +41,10 @@ struct bfpilot_io_file {
   bfpilot_io_t *endpoint;
   int fd;
   struct smb2fh *remote;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  uint64_t ntfs_id;
+  off_t ntfs_offset;
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   char *network_path;
   struct stat network_stat;
@@ -44,8 +52,8 @@ struct bfpilot_io_file {
   char source_etag[BFPILOT_NET_ETAG_MAX];
 #endif
 };
-#ifdef BFPILOT_ENABLE_NET_READ
-struct net_row {
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
+struct snapshot_row {
   struct stat metadata;
   char name[256];
 };
@@ -55,14 +63,21 @@ struct bfpilot_io_dir {
   DIR *local;
   struct smb2dir *remote;
   unsigned count;
-#ifdef BFPILOT_ENABLE_NET_READ
-  struct net_row *network_rows;
-  size_t network_count;
-  size_t network_capacity;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  uint64_t ntfs_id;
+#endif
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
+  struct snapshot_row *rows;
+  size_t row_count;
+  size_t row_capacity;
 #endif
 };
 
 int bfpilot_io_virtual_path(const char *path) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (bfpilot_ntfs_path(path))
+    return 1;
+#endif
   return bfpilot_smb_path(path) || bfpilot_io_network_path(path);
 }
 
@@ -76,6 +91,10 @@ int bfpilot_io_network_path(const char *path) {
 }
 
 int bfpilot_io_validate_virtual_path(const char *path) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (bfpilot_ntfs_path(path))
+    return bfpilot_ntfs_root_length(path, 0) ? 0 : -EINVAL;
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   if (bfpilot_net_path(path))
     return bfpilot_net_validate_path(path);
@@ -123,6 +142,12 @@ static int network_endpoint(const bfpilot_io_t *endpoint) {
 
 int bfpilot_io_seek(bfpilot_io_file_t *file, off_t offset) {
   if (!file || offset < 0) return -EINVAL;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (file->endpoint->ntfs_image) {
+    file->ntfs_offset = offset;
+    return 0;
+  }
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   if (file->network_path) {
     file->network_offset = offset;
@@ -151,6 +176,21 @@ static int remote_path(bfpilot_io_t *endpoint, const char *path,
 }
 int bfpilot_io_endpoint(const char *path, bfpilot_io_t **out) {
   *out = NULL;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (bfpilot_ntfs_path(path)) {
+    size_t root_length = bfpilot_ntfs_root_length(path, 0);
+    if (!root_length || strlen(path) >= 1024)
+      return -EINVAL;
+    bfpilot_io_t *endpoint = calloc(1, sizeof(*endpoint));
+    if (!endpoint)
+      return -ENOMEM;
+    endpoint->ntfs_image = 1;
+    endpoint->device = (dev_t)0x80000000u;
+    memcpy(endpoint->prefix, path, root_length);
+    *out = endpoint;
+    return 0;
+  }
+#endif
   if (!bfpilot_path_is_safe(path) || strlen(path) >= 1024)
     return -EINVAL;
 #ifdef BFPILOT_ENABLE_NET_READ
@@ -206,7 +246,7 @@ void bfpilot_io_end(bfpilot_io_t *endpoint) {
   free(endpoint);
 }
 int bfpilot_io_remote(const bfpilot_io_t *endpoint) {
-  return endpoint && (endpoint->smb || network_endpoint(endpoint));
+  return endpoint && (endpoint->smb || endpoint->ntfs_image || network_endpoint(endpoint));
 }
 const char *bfpilot_io_root(const bfpilot_io_t *endpoint) {
   return bfpilot_io_remote(endpoint) ? endpoint->prefix : "/";
@@ -215,6 +255,8 @@ int bfpilot_io_space(bfpilot_io_t *endpoint, const char *path,
                      bfpilot_io_space_t *out) {
   if(!endpoint || !path || !out)return -EINVAL;
   memset(out,0,sizeof(*out));
+  if (endpoint->ntfs_image)
+    return -EROFS;
 #ifdef BFPILOT_ENABLE_NET_READ
   if(network_endpoint(endpoint)) {
     const char *relative = network_relative(endpoint, path);
@@ -428,10 +470,46 @@ static int convert_stat(bfpilot_io_t *endpoint,
   out->st_ctim.tv_nsec = source->smb2_ctime_nsec;
   return 0;
 }
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+static int ntfs_stat(bfpilot_io_t *endpoint, const struct bfntfs_entry *entry,
+                     struct stat *out) {
+  if (entry->size > LLONG_MAX)
+    return -EOVERFLOW;
+  memset(out, 0, sizeof(*out));
+  out->st_dev = endpoint->device;
+  out->st_ino = (ino_t)entry->id;
+  out->st_nlink = 1;
+  out->st_size = (off_t)entry->size;
+  out->st_mtim.tv_sec = entry->modified;
+  out->st_ctim = out->st_mtim;
+  switch (entry->kind) {
+  case BFNTFS_FILE: out->st_mode = S_IFREG | 0444; return 0;
+  case BFNTFS_DIRECTORY: out->st_mode = S_IFDIR | 0555; return 0;
+  case BFNTFS_REPARSE: out->st_mode = S_IFLNK; return 0;
+  default: return -ENOTSUP;
+  }
+}
+
+static int ntfs_resolve(const bfpilot_io_t *endpoint, const char *path,
+                        struct bfntfs_entry *entry) {
+  size_t prefix = strlen(endpoint->prefix);
+  if (strncmp(path, endpoint->prefix, prefix) || (path[prefix] && path[prefix] != '/'))
+    return -EXDEV;
+  return bfpilot_ntfs_resolve(path, entry);
+}
+#endif
+
 int bfpilot_io_lstat(bfpilot_io_t *endpoint, const char *path,
                      struct stat *out) {
   if (!endpoint || !path || !out)
     return -EINVAL;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (endpoint->ntfs_image) {
+    struct bfntfs_entry entry;
+    int rc = ntfs_resolve(endpoint, path, &entry);
+    return rc ? rc : ntfs_stat(endpoint, &entry, out);
+  }
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   if (endpoint->network) {
     const char *relative = network_relative(endpoint, path);
@@ -453,6 +531,27 @@ int bfpilot_io_open(bfpilot_io_t *endpoint, const char *path, int flags,
   *out = NULL;
   if (!endpoint)
     return -EINVAL;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (endpoint->ntfs_image) {
+    if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND)))
+      return -EROFS;
+    struct bfntfs_entry entry;
+    int rc = ntfs_resolve(endpoint, path, &entry);
+    if (rc)
+      return rc;
+    if (entry.kind != BFNTFS_FILE)
+      return entry.kind == BFNTFS_REPARSE ? -ELOOP : -EISDIR;
+    if (entry.size > LLONG_MAX)
+      return -EOVERFLOW;
+    bfpilot_io_file_t *file = calloc(1, sizeof(*file));
+    if (!file)
+      return -ENOMEM;
+    file->endpoint = endpoint;
+    file->ntfs_id = entry.id;
+    *out = file;
+    return 0;
+  }
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   if (endpoint->network) {
     if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND)))
@@ -522,6 +621,14 @@ int bfpilot_io_open(bfpilot_io_t *endpoint, const char *path, int flags,
 ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
   if (!file)
     return -EINVAL;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (file->endpoint->ntfs_image) {
+    ssize_t count = bfpilot_ntfs_read_entry(file->ntfs_id, (uint64_t)file->ntfs_offset, data, size);
+    if (count > 0)
+      file->ntfs_offset += count;
+    return count;
+  }
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   if (file->network_path) {
     ssize_t count = bfpilot_net_read_guarded(file->endpoint->network,
@@ -549,6 +656,8 @@ ssize_t bfpilot_io_write(bfpilot_io_file_t *file, const void *data,
                          size_t size) {
   if (!file)
     return -EINVAL;
+  if (file->endpoint->ntfs_image)
+    return -EROFS;
   if (network_endpoint(file->endpoint))
     return -ENOTSUP;
   if (file->remote) {
@@ -567,6 +676,13 @@ ssize_t bfpilot_io_write(bfpilot_io_file_t *file, const void *data,
 int bfpilot_io_fstat(bfpilot_io_file_t *file, struct stat *out) {
   if (!file || !out)
     return -EINVAL;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (file->endpoint->ntfs_image) {
+    struct bfntfs_entry entry;
+    int rc = bfpilot_ntfs_stat_entry(file->ntfs_id, &entry);
+    return rc ? rc : ntfs_stat(file->endpoint, &entry, out);
+  }
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   if (file->network_path)
     return bfpilot_net_stat(file->endpoint->network, file->network_path, out);
@@ -601,6 +717,8 @@ int bfpilot_io_source_fstat(bfpilot_io_file_t *file, struct stat *out,
 int bfpilot_io_sync(bfpilot_io_file_t *file) {
   if (!file)
     return -EINVAL;
+  if (file->endpoint->ntfs_image)
+    return -EROFS;
   if (network_endpoint(file->endpoint))
     return -ENOTSUP;
   return file->remote           ? smb2_fsync(file->endpoint->smb, file->remote)
@@ -609,6 +727,8 @@ int bfpilot_io_sync(bfpilot_io_file_t *file) {
 }
 int bfpilot_io_chmod_file(bfpilot_io_file_t *file,mode_t mode) {
   if(!file)return -EINVAL;
+  if (file->endpoint->ntfs_image)
+    return -EROFS;
   if(network_endpoint(file->endpoint))return -ENOTSUP;
   // SMB permissions are server ACLs, not synthetic Unix mode bits.
   if(file->remote)return 0;
@@ -617,6 +737,10 @@ int bfpilot_io_chmod_file(bfpilot_io_file_t *file,mode_t mode) {
 int bfpilot_io_close(bfpilot_io_file_t *file) {
   if (!file)
     return -EINVAL;
+  if (file->endpoint->ntfs_image) {
+    free(file);
+    return 0;
+  }
 #ifdef BFPILOT_ENABLE_NET_READ
   if (file->network_path) {
     free(file->network_path);
@@ -633,6 +757,8 @@ int bfpilot_io_close(bfpilot_io_file_t *file) {
 int bfpilot_io_mkdir(bfpilot_io_t *endpoint, const char *path, mode_t mode) {
   if (!endpoint)
     return -EINVAL;
+  if (endpoint->ntfs_image)
+    return -EROFS;
 #ifdef BFPILOT_ENABLE_NET_READ
   if (network_endpoint(endpoint)) {
     const char *relative = network_relative(endpoint, path);
@@ -744,6 +870,8 @@ int bfpilot_io_ftp_check_tree_path(bfpilot_io_t *endpoint, const char *path,
 int bfpilot_io_remove(bfpilot_io_t *endpoint, const char *path, int directory) {
   if (!endpoint)
     return -EINVAL;
+  if (endpoint->ntfs_image)
+    return -EROFS;
 #ifdef BFPILOT_ENABLE_NET_READ
   if (network_endpoint(endpoint)) {
     const char *relative = network_relative(endpoint, path);
@@ -768,6 +896,8 @@ int bfpilot_io_rename(bfpilot_io_t *endpoint, const char *source,
                       const char *destination, int replace) {
   if (!endpoint)
     return -EINVAL;
+  if (endpoint->ntfs_image)
+    return -EROFS;
 #ifdef BFPILOT_ENABLE_NET_READ
   if (network_endpoint(endpoint)) {
     const char *from = network_relative(endpoint, source);
@@ -797,25 +927,59 @@ int bfpilot_io_rename(bfpilot_io_t *endpoint, const char *source,
                  : smb2_rename(endpoint->smb, oldpath, newpath);
 }
 
-#ifdef BFPILOT_ENABLE_NET_READ
-static int network_row(const char *name, const struct stat *metadata, void *context) {
-  bfpilot_io_dir_t *dir = context;
-  if (dir->network_count == 100000)
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
+static int snapshot_row(bfpilot_io_dir_t *dir, const char *name, size_t length,
+                         const struct stat *metadata) {
+  if (!length || length >= sizeof(dir->rows[0].name) || memchr(name, '/', length))
+    return -ENAMETOOLONG;
+  if (dir->row_count == 100000)
     return -E2BIG;
-  if (dir->network_count == dir->network_capacity) {
-    size_t next = dir->network_capacity ? dir->network_capacity * 2 : 32;
+  if (dir->row_count == dir->row_capacity) {
+    size_t next = dir->row_capacity ? dir->row_capacity * 2 : 32;
     if (next > 100000)
       next = 100000;
-    struct net_row *rows = realloc(dir->network_rows, next * sizeof(*rows));
+    struct snapshot_row *rows = realloc(dir->rows, next * sizeof(*rows));
     if (!rows)
       return -ENOMEM;
-    dir->network_rows = rows;
-    dir->network_capacity = next;
+    dir->rows = rows;
+    dir->row_capacity = next;
   }
-  struct net_row *row = &dir->network_rows[dir->network_count++];
+  struct snapshot_row *row = &dir->rows[dir->row_count++];
   row->metadata = *metadata;
-  snprintf(row->name, sizeof(row->name), "%s", name);
+  memcpy(row->name, name, length);
+  row->name[length] = 0;
   return 0;
+}
+#endif
+
+#ifdef BFPILOT_ENABLE_NET_READ
+static int network_row(const char *name, const struct stat *metadata, void *context) {
+  return snapshot_row(context, name, strlen(name), metadata);
+}
+#endif
+
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+struct ntfs_listing {
+  bfpilot_io_dir_t *directory;
+  int error;
+};
+
+static int ntfs_row(void *context, const char *name, size_t length,
+                     const struct bfntfs_entry *entry) {
+  struct ntfs_listing *list = context;
+  struct stat metadata;
+  int rc = (length == 1 && name[0] == '.') ||
+           (length == 2 && name[0] == '.' && name[1] == '.') ||
+           memchr(name, 0, length) ? -EBADMSG : 0;
+  for (size_t i = 0; !rc && i < length; ++i)
+    if ((unsigned char)name[i] < 0x20 || name[i] == 0x7f)
+      rc = -EBADMSG;
+  if (!rc)
+    rc = ntfs_stat(list->directory->endpoint, entry, &metadata);
+  if (!rc)
+    rc = snapshot_row(list->directory, name, length, &metadata);
+  list->error = rc;
+  return rc != 0;
 }
 #endif
 
@@ -834,12 +998,29 @@ int bfpilot_io_opendir(bfpilot_io_t *endpoint, const char *path,
   if (!dir)
     return -ENOMEM;
   dir->endpoint = endpoint;
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
+  if (endpoint->ntfs_image || network_endpoint(endpoint)) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+    if (endpoint->ntfs_image) {
+      struct bfntfs_entry entry;
+      struct ntfs_listing snapshot = {.directory = dir};
+      rc = ntfs_resolve(endpoint, path, &entry);
+      if (!rc) {
+        dir->ntfs_id = entry.id;
+        rc = bfpilot_ntfs_list_entries(entry.id, ntfs_row, &snapshot);
+      }
+      if (rc == -ECANCELED && snapshot.error)
+        rc = snapshot.error;
+    }
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
-  if (endpoint->network) {
-    const char *relative = network_relative(endpoint, path);
-    rc = relative ? bfpilot_net_list(endpoint->network, relative, network_row, dir) : -EXDEV;
+    if (network_endpoint(endpoint)) {
+      const char *relative = network_relative(endpoint, path);
+      rc = relative ? bfpilot_net_list(endpoint->network, relative, network_row, dir) : -EXDEV;
+    }
+#endif
     if (rc) {
-      free(dir->network_rows);
+      free(dir->rows);
       free(dir);
       return rc;
     }
@@ -887,11 +1068,11 @@ int bfpilot_io_readdir(bfpilot_io_dir_t *dir, char *name, size_t capacity,
                        struct stat *st) {
   if (!dir || !name || !capacity || !st)
     return -EINVAL;
-#ifdef BFPILOT_ENABLE_NET_READ
-  if (dir->endpoint->network) {
-    if (dir->count == dir->network_count)
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
+  if (dir->endpoint->ntfs_image || network_endpoint(dir->endpoint)) {
+    if (dir->count == dir->row_count)
       return 0;
-    const struct net_row *row = &dir->network_rows[dir->count];
+    const struct snapshot_row *row = &dir->rows[dir->count];
     size_t length = strlen(row->name);
     if (length >= capacity)
       return -ENAMETOOLONG;
@@ -939,11 +1120,18 @@ int bfpilot_io_readdir(bfpilot_io_dir_t *dir, char *name, size_t capacity,
 int bfpilot_io_closedir(bfpilot_io_dir_t *dir) {
   if (!dir)
     return -EINVAL;
-#ifdef BFPILOT_ENABLE_NET_READ
-  if (dir->endpoint->network) {
-    free(dir->network_rows);
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
+  if (dir->endpoint->ntfs_image || network_endpoint(dir->endpoint)) {
+    int rc = 0;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+    if (dir->endpoint->ntfs_image) {
+      struct bfntfs_entry entry;
+      rc = bfpilot_ntfs_stat_entry(dir->ntfs_id, &entry);
+    }
+#endif
+    free(dir->rows);
     free(dir);
-    return 0;
+    return rc;
   }
 #endif
   int rc = 0;

@@ -77,6 +77,18 @@ int main(int argc, char **argv) {
     assert(!strstr(body, argv[1]));
 
     char file[180], list[180], stat[180];
+    char copy_source[180], value[180], parameters[220];
+    snprintf(copy_source, sizeof(copy_source), "/@ntfs-image/%s/Résumé.txt", generation);
+    assert(bfpilot_ntfs_root_length(copy_source, 1) == strlen("/@ntfs-image/") + 32);
+    snprintf(parameters, sizeof(parameters), "src=/@ntfs-image/%s/%%F3%%B0%%82%%80.txt", generation);
+    assert(bfpilot_form_arg(parameters, "src", value, sizeof(value)));
+    assert(strstr(value, "\xf3\xb0\x82\x80.txt") && bfpilot_ntfs_root_length(value, 1));
+    snprintf(value, sizeof(value), "/@ntfs-image/%s/../outside", generation);
+    assert(!bfpilot_ntfs_root_length(value, 1));
+    snprintf(value, sizeof(value), "/@ntfs-image/%s", generation);
+    assert(!bfpilot_ntfs_root_length(value, 1) && bfpilot_ntfs_root_length(value, 0));
+    struct bfntfs_entry source;
+    assert(!bfpilot_ntfs_resolve(copy_source, &source) && source.kind == BFNTFS_FILE);
     snprintf(list, sizeof(list), "%s%%2F%s", root_query, generation);
     request("GET", list, NULL, 200);
     assert(strstr(body, "Résumé.txt") && strstr(body, "Music-🎵.bin"));
@@ -116,6 +128,7 @@ int main(int argc, char **argv) {
 
     /* Ensure the old generation never silently rebinds to a new regular image. */
     assert(!rename(argv[2], argv[1]));
+    assert(bfpilot_ntfs_stat_entry(source.id, &source) == -ESTALE);
     request("GET", list, NULL, 409);
     request("GET", stat, NULL, 409);
     request("GET", root_query, NULL, 409);

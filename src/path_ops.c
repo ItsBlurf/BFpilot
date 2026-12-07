@@ -79,6 +79,12 @@ bfpilot_path_decode_byte_tokens(char *path) {
 #define bfpilot_lstat lstat
 #endif
 
+int bfpilot_ntfs_path(const char *path) {
+  const size_t length = sizeof(BFPILOT_NTFS_IMAGE_ROOT) - 1;
+  return path && !strncmp(path, BFPILOT_NTFS_IMAGE_ROOT, length) &&
+         (!path[length] || path[length] == '/');
+}
+
 int
 bfpilot_path_is_safe(const char *path) {
   const unsigned char *p;

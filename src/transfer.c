@@ -33,6 +33,9 @@
 #include "mime.h"
 #include "smb.h"
 #include "remote_io.h"
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+#include "ntfs_routes.h"
+#endif
 #include "random_bytes.h"
 #ifdef BFPILOT_ENABLE_NET_READ
 #include "net_records.h"
@@ -2627,7 +2630,15 @@ static int
 spawn_copy_or_move_values(const http_request_t *req, int is_move,
                           const char *src, const char *dst, int overwrite,
                           const char *revision, int ftp_publish) {
-  if(!path_is_safe(src) || !path_is_safe(dst)) {
+  int source_ok = path_is_safe(src);
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  int ntfs_source = bfpilot_ntfs_path(src);
+  if(bfpilot_ntfs_path(dst) || (ntfs_source && is_move))
+    return serve_error(req, 403, "NTFS image is read-only");
+  if(ntfs_source)
+    source_ok = bfpilot_ntfs_root_length(src, 1) != 0;
+#endif
+  if(!source_ok || !path_is_safe(dst)) {
     return serve_error(req, 400, "bad src/dst");
   }
   if(!strcmp(src, dst)) return serve_error(req, 400, "src == dst");

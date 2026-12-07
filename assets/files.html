@@ -2834,8 +2834,9 @@
     }
 
     function stageClipboard(verb) {
-      if (state.networkProtocol === 'ntfs') return;
       const entries = selectedEntries();
+      if (state.networkProtocol === 'ntfs' &&
+          (verb !== 'copy' || entries.some(entry => entry.link))) return;
       if (!entries.length) {
         toast(formatText('Select files or folders first'), 'err');
         return;
@@ -2904,11 +2905,12 @@
       setContextAction('extract', writable && entries.every(entry => !entry.dir && isArchiveName(entry.name)));
       setContextAction('delete', writable || (operable && entries.every(entry =>
         entry.dir ? state.networkActions.deleteFolder : state.networkActions.deleteFile)));
-      el('copy').disabled = !operable || ntfsImage;
+      const canCopy = operable && (!ntfsImage || entries.every(entry => !entry.link));
+      el('copy').disabled = !canCopy;
       const ftpMove = state.networkProtocol === 'ftp' && state.networkActions.rename &&
         entries.every(entry => !entry.link);
       el('move').disabled = !writable && !(operable && (state.networkProtocol === 'webdav' || ftpMove));
-      el('copy-target').disabled = !operable || ntfsImage;
+      el('copy-target').disabled = !canCopy;
       el('move-target').disabled = el('move').disabled;
       if (el('edit-file')) {
         const hasSelection = entries.length === 1;
