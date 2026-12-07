@@ -173,6 +173,7 @@ int main(void) {
     int active = rc == 0 && atomic_load(&calls) == 3 && bfpilot_pkg_is_busy() &&
         bfpilot_pkg_status_request(&request) == 0 &&
         strstr(api_status, "\"state\":\"submitting\"") &&
+        strstr(api_status, admission.id) &&
         strstr(api_status, "\"busy\":true") &&
         strstr(api_status, "\"submitted\":2") &&
         strstr(api_status, "\"currentIndex\":3") &&
@@ -185,6 +186,7 @@ int main(void) {
     int stopped = !bfpilot_pkg_is_busy() && atomic_load(&calls) == 3 &&
         !wrong_order && strstr(status, "\"state\":\"stopped\"") &&
         strstr(status, "\"busy\":false") && strstr(status, "\"submitted\":2") &&
+        strstr(status, admission.id) &&
         strstr(status, "\"failed\":0") && strstr(status, unconfirmed) &&
         strstr(status, not_attempted) &&
         bfpilot_pkg_status_request(&request) == 0 && !strcmp(api_status, status);
@@ -196,6 +198,22 @@ int main(void) {
       fprintf(out, "DETAIL rc=%d active=%d stopped=%d calls=%d status=%s\n",
               rc, active, stopped, atomic_load(&calls), status);
     }
+    FILE *log = fopen(log_path, "r");
+    char line[2048];
+    int validated = 0, submitted = 0, item_result = 0, terminal = 0;
+    while(log && fgets(line, sizeof(line), log)) {
+      if(!strstr(line, admission.id)) continue;
+      validated |= strstr(line, "item=3 phase=validate bytes=") != NULL;
+      submitted |= validated && strstr(line, "item=3 phase=appinst-submit validationMs=");
+      item_result |= submitted && strstr(line, "item=3 phase=item-result") &&
+          strstr(line, "appInstMs=") && strstr(line, "journal=0");
+      terminal |= item_result && strstr(line, "phase=terminal state=stopped") &&
+          strstr(line, "unconfirmed=") && strstr(line, "elapsedMs=");
+    }
+    if(log) fclose(log);
+    fprintf(out, "%s package log ties validation, submission, and terminal state to one queue\n",
+            terminal ? "PASS" : "FAIL");
+    failures += !terminal;
     if(run == 0) {
       snprintf(ack, sizeof(ack), "%s", admission.id);
       reopen_queue();
