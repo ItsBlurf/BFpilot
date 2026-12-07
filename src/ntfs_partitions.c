@@ -8,6 +8,8 @@
 #define GPT_HEADER_MIN 92u
 #define GPT_TABLE_MIN (16u * 1024u)
 #define GPT_TABLE_MAX (2u * 1024u * 1024u)
+#define MBR_PRIMARY_COUNT 4u
+#define MAX_EBR_RECORDS 128u
 
 struct disk {
     bfntfs_read_at read;
@@ -165,12 +167,89 @@ static int gpt(const struct disk *disk, unsigned selected, struct bfpilot_ntfs_e
     return rc;
 }
 
+static int extended_type(unsigned char type) {
+    return type == 0x05 || type == 0x0f || type == 0x85;
+}
+
+static int empty_entry(const unsigned char *entry) {
+    static const unsigned char zero[16];
+    return memcmp(entry, zero, sizeof(zero)) == 0;
+}
+
+static int ebr_range(const unsigned char *entry, uint64_t base, uint64_t last,
+                     struct lba_range *range) {
+    uint64_t relative = le32(entry + 8), length = le32(entry + 12);
+    if (!relative || relative > last - base || !length || length - 1 > last - base - relative)
+        return -EINVAL;
+    *range = (struct lba_range){base + relative, base + relative + length - 1};
+    return 0;
+}
+
+/* Logical data starts relative to its EBR. Links are relative to the extended
+ * container. Check the entire chain before touching the selected volume. */
+static int ebr(const struct disk *disk, struct lba_range container, unsigned selected,
+               struct bfpilot_ntfs_extent *out) {
+    struct lba_range used[MAX_EBR_RECORDS * 2], match = {0, 0};
+    unsigned partition = MBR_PRIMARY_COUNT, match_type = 0;
+    size_t count = 0;
+    unsigned char sector[MAX_SECTOR];
+    uint64_t current = container.first;
+    for (unsigned record = 0; record < MAX_EBR_RECORDS; ++record) {
+        for (size_t i = 0; i < count; ++i) {
+            if (current >= used[i].first && current <= used[i].last)
+                return -EINVAL;
+        }
+        int rc = disk->read(disk->context, current * disk->sector, sector, disk->sector);
+        if (rc)
+            return rc;
+        const unsigned char *entry = sector + 446;
+        const unsigned char *link = entry + 16;
+        if (sector[510] != 0x55 || sector[511] != 0xaa ||
+            !empty_entry(entry + 32) || !empty_entry(entry + 48))
+            return -EINVAL;
+        used[count++] = (struct lba_range){current, current};
+
+        if (extended_type(entry[4]) && empty_entry(link)) {
+            /* FreeBSD can place a link in the first slot of an otherwise empty EBR. */
+            link = entry;
+        } else if (!empty_entry(entry)) {
+            struct lba_range data;
+            if (!entry[4] || extended_type(entry[4]) || entry[4] == 0xee ||
+                (entry[0] != 0 && entry[0] != 0x80) ||
+                ebr_range(entry, current, container.last, &data))
+                return -EINVAL;
+            used[count++] = data;
+            if (++partition == selected) {
+                match = data;
+                match_type = entry[4];
+            }
+        } else if (!empty_entry(link)) {
+            return -EINVAL;
+        }
+
+        if (empty_entry(link)) {
+            rc = disjoint(used, count);
+            if (rc)
+                return rc;
+            if (!match_type)
+                return -ENOENT;
+            return match_type == 0x07 ? probe_extent(disk, match, out) : -ENOTSUP;
+        }
+        struct lba_range next;
+        if (link[0] || !extended_type(link[4]) ||
+            ebr_range(link, container.first, container.last, &next))
+            return -EINVAL;
+        current = next.first;
+    }
+    return -ELOOP;
+}
+
 static int mbr(const struct disk *disk, const unsigned char *table, unsigned selected,
                struct bfpilot_ntfs_extent *out) {
-    struct lba_range used[4], match = {0, 0};
-    unsigned count = 0, match_type = 0;
+    struct lba_range used[MBR_PRIMARY_COUNT], match = {0, 0}, extended = {0, 0};
+    unsigned count = 0, match_type = 0, extended_count = 0;
     uint64_t protective_size = 0;
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < MBR_PRIMARY_COUNT; ++i) {
         const unsigned char *entry = table + i * 16;
         uint64_t start = le32(entry + 8), count_lba = le32(entry + 12);
         if (!entry[4] && !start && !count_lba)
@@ -184,6 +263,10 @@ static int mbr(const struct disk *disk, const unsigned char *table, unsigned sel
             if (start != 1 || entry[0])
                 return -EINVAL;
             protective_size = count_lba;
+        }
+        if (extended_type(entry[4])) {
+            extended = range;
+            ++extended_count;
         }
         if (i + 1 == selected) {
             match_type = entry[4];
@@ -201,6 +284,11 @@ static int mbr(const struct disk *disk, const unsigned char *table, unsigned sel
     int rc = disjoint(used, count);
     if (rc)
         return rc;
+    if (selected > MBR_PRIMARY_COUNT) {
+        if (extended_count > 1)
+            return -EINVAL;
+        return extended_count ? ebr(disk, extended, selected, out) : -ENOENT;
+    }
     if (!match_type)
         return -ENOENT;
     if (match_type != 0x07)

@@ -146,13 +146,23 @@ static void stale_images(const char *truncate_path, const char *replace_path,
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 16);
+    assert(argc == 24);
     uint64_t serial = regular_image(argv[1], 512, 0, 0);
     assert(regular_image(argv[2], 512, 1, 0) == serial);
     assert(regular_image(argv[3], 512, 1, 0) == serial);
     assert(regular_image(argv[4], 512, 0, 1) == serial);
     assert(regular_image(argv[5], 4096, 0, 0));
     puts("PASS raw NTFS, MBR, GPT, dirty and 4096-byte sector images with exact reads");
+    assert(regular_image(argv[16], 512, 5, 0) == serial);
+    assert(regular_image(argv[16], 512, 6, 0) == serial);
+    assert(regular_image(argv[17], 4096, 6, 0));
+    assert(regular_image(argv[18], 512, 6, 0) == serial);
+    reject_image(argv[16], 512, 1, -ENOTSUP);
+    reject_image(argv[16], 512, 7, -ENOENT);
+    reject_image(argv[18], 512, 5, -ENOTSUP);
+    for (int i = 19; i < argc; ++i)
+        reject_image(argv[i], 512, 5, -EINVAL);
+    puts("PASS logical partitions, standalone links, mixed types, 4Kn, and invalid EBR chains");
     reject_image("relative", 512, 0, -EINVAL);
     reject_image(argv[1], 1024, 0, -EINVAL);
     reject_image(argv[2], 512, 2, -ENOENT);

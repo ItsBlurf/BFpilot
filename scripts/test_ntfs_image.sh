@@ -92,15 +92,70 @@ record(table, 1, last + 1, capacity + 1)
 disk('gpt-out-of-bounds.img', protective, gpt_header(table) + table)
 record(table, 1, first, first + 20)
 disk('gpt-overlap.img', protective, gpt_header(table) + table)
+
+def dos_entry(kind, lba, length):
+    entry = bytearray(16)
+    struct.pack_into('<B3xII', entry, 4, kind, lba, length)
+    return entry
+
+def dos_sector(sector_size, *entries):
+    boot = bytearray(sector_size)
+    boot[510:512] = b'\x55\xaa'
+    for index, entry in enumerate(entries):
+        boot[446 + 16 * index:462 + 16 * index] = entry
+    return boot
+
+def extended_image(name, sector_size=512, kind=0x0f, fault=None):
+    raw = root / f'raw-{sector_size}.img'
+    sectors = raw.stat().st_size // sector_size
+    base, first_relative = 2048, 16
+    second_relative = first_relative + sectors + 32
+    length = second_relative + 8 + sectors
+    first_kind = 0x0c if fault == 'mixed' else 0x07
+    first_link = dos_entry(kind, first_relative, sectors + 8)
+    next_link = dos_entry(kind, second_relative, sectors + 8)
+    last_link = bytearray(16)
+    extra = bytearray(16)
+    if fault == 'cycle':
+        last_link = first_link
+    if fault == 'inside-data':
+        next_link = dos_entry(kind, first_relative + 9, sectors)
+    if fault == 'outside':
+        next_link = dos_entry(kind, length, 1)
+    if fault == 'extra':
+        extra = dos_entry(0x07, 32, 1)
+    data_length = sectors + length if fault == 'oversized' else sectors
+    with (root / name).open('wb') as image:
+        image.truncate((base + length + 32) * sector_size)
+        image.write(dos_sector(sector_size, dos_entry(kind, base, length)))
+        image.seek(base * sector_size)
+        image.write(dos_sector(sector_size, first_link))
+        image.seek((base + first_relative) * sector_size)
+        image.write(dos_sector(sector_size, dos_entry(first_kind, 8, data_length), next_link, extra))
+        image.seek((base + second_relative) * sector_size)
+        image.write(dos_sector(sector_size, dos_entry(0x07, 8, sectors), last_link))
+        if fault not in (None, 'mixed'):
+            return
+        for relative in (first_relative + 8, second_relative + 8):
+            image.seek((base + relative) * sector_size)
+            with raw.open('rb') as volume:
+                shutil.copyfileobj(volume, image)
+
+extended_image('ebr.img')
+extended_image('ebr-4kn.img', sector_size=4096, kind=0x85)
+extended_image('ebr-mixed.img', kind=0x05, fault='mixed')
+for fault in ('cycle', 'inside-data', 'outside', 'extra', 'oversized'):
+    extended_image(f'ebr-{fault}.img', fault=fault)
 PY
 
 cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie \
     -Isrc scripts/test_ntfs_image.c src/ntfs_image.c src/ntfs_partitions.c "$archive" -o "$fixture/test"
 (
     cd -- "$fixture"
-    sha256sum raw-512.img raw-4096.img mbr.img gpt.img dirty.img > before.sha256
+    sha256sum raw-512.img raw-4096.img mbr.img gpt.img dirty.img ebr*.img > before.sha256
 )
-"$fixture/test" "$fixture"/{raw-512,mbr,gpt,dirty,raw-4096,gpt-bad-header,gpt-bad-table,gpt-out-of-bounds,gpt-overlap,link,pipe,truncate,replace,replacement,unlink}.img
+"$fixture/test" "$fixture"/{raw-512,mbr,gpt,dirty,raw-4096,gpt-bad-header,gpt-bad-table,gpt-out-of-bounds,gpt-overlap,link,pipe,truncate,replace,replacement,unlink}.img \
+    "$fixture"/{ebr,ebr-4kn,ebr-mixed,ebr-cycle,ebr-inside-data,ebr-outside,ebr-extra,ebr-oversized}.img
 (
     cd -- "$fixture"
     sha256sum -c before.sha256
@@ -128,3 +183,7 @@ cp --reflink=auto "$fixture/raw-512.img" "$fixture/http-replacement.img"
 env -u BFPILOT_NTFS_IMAGE_PATH "$fixture/http" 404
 BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" BFPILOT_NTFS_IMAGE_SECTOR=bad "$fixture/http" 503
 BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" "$fixture/http" "$fixture/http.img" "$fixture/http-replacement.img"
+cp --reflink=auto "$fixture/ebr.img" "$fixture/http-ebr.img"
+cp --reflink=auto "$fixture/ebr.img" "$fixture/http-ebr-replacement.img"
+BFPILOT_NTFS_IMAGE_PATH="$fixture/http-ebr.img" BFPILOT_NTFS_IMAGE_PARTITION=6 \
+    "$fixture/http" "$fixture/http-ebr.img" "$fixture/http-ebr-replacement.img"
