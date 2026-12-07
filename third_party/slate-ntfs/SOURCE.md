@@ -2,6 +2,8 @@
 
 Source is the [Slate NTFS upstream repository](https://github.com/NullMagic2/slate-ntfs) at commit `b892c1eca618497db15c4957d42702be645ccc52`, annotated tag `Release_0.7.7` (`0c61c6140f59d1ad37f93a2201df6a6673e2b1d9`). The MIT license for the core is in `LICENSE`.
 
+BFpilot requires both restart pages to certify clean shutdown before reusing the writer's own empty checkpoint. A fault-injected interruption after a journal commit left the volume flag clear and that checkpoint visible. The offline checker detected unapplied metadata. Refusing writable admission preserves it for recovery.
+
 This copy takes the core `src/lib.rs`, `src/format.rs`, `src/crypto`, `src/engine`, `src/ondisk`, and `src/ops`. BFpilot carries a reduced Cargo manifest for an offline build of that core. The unused `src/ondisk/upcase-default.bin` and corresponding `RECOVERY_MAPPING` constant are omitted along with the offline recovery tools, formatting tools, Linux kernel adapter, and upstream tests. The reader gets its case mapping from the image.
 
 BFpilot's adapter exposes read-only operations. There is no write callback in its source interface.

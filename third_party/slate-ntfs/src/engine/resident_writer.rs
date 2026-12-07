@@ -291,7 +291,10 @@ impl Writer {
                     Ok(!r.active_clients || flags & 2 != 0)
                 };
                 let clean_pair = clean(other, a)? && clean(&upcase[..4096], b)?;
-                let own_checkpoint = if identical {
+                // A committed transaction can follow an empty checkpoint
+                // before either the restart LSN or the volume flag changes.
+                // Require clean restart pages before writable admission.
+                let own_checkpoint = if identical && clean_pair {
                     if let Ok(at) = empty_checkpoint_offset(restart) {
                         volume.read_attribute(data, at / 4096 * 4096, other)?;
                         validate_empty_checkpoint(other, restart, at).is_ok()
