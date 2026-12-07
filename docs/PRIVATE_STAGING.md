@@ -24,5 +24,8 @@ size is unknown until completion. Progress for known-size output stays below 100
 until the operation finishes.
 
 Cancel normally removes the operation's temporary output. A failure or process
-interruption can leave temporary files and recovery records. Check the recorded
-path and logs before deleting them. Keep backups of important files.
+interruption can leave temporary files and recovery records. When a local
+upload has a receipt, Results shows its temporary path if cleanup fails or
+BFpilot restarts while the receipt is pending. A reported temporary path may
+already have been removed or renamed. Check it and the destination before
+retrying or deleting anything. Keep backups of important files.

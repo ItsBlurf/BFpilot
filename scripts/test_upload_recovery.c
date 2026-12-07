@@ -1,6 +1,6 @@
 /* POSIX upload recovery controls. Build with -ffunction-sections
  * -fdata-sections, src/fs_at.c, src/path_ops.c, src/url_codec.c and
- * -Wl,--gc-sections,--wrap=fsync,--wrap=recv,--wrap=write -pthread.
+ * -Wl,--gc-sections,--wrap=fsync,--wrap=recv,--wrap=write,--wrap=unlink -pthread.
  * SMB controls supply deterministic responses at the VFS boundary. */
 #include <assert.h>
 #include <signal.h>
@@ -14,6 +14,7 @@ static char final_path[256], staging_path[256], response[4096];
 static const char *remote_root = "/smb/fixture";
 static int lose_reply, lose_smb_rename, fail_sync, recv_timeout;
 static int fail_stage_write;
+static int fail_stage_unlink;
 static int fail_receipt_file_after;
 static int response_status, keep_alive;
 static char upload_log[1100];
@@ -173,6 +174,15 @@ ssize_t __wrap_write(int fd, const void *buf, size_t size) {
   return __real_write(fd, buf, size);
 }
 
+int __real_unlink(const char *path);
+int __wrap_unlink(const char *path) {
+  if(fail_stage_unlink && !strcmp(path, staging_path)) {
+    errno = EACCES;
+    return -1;
+  }
+  return __real_unlink(path);
+}
+
 static void request_id(unsigned number, char *id, size_t size) {
   assert(snprintf(id, size, "%032x", number) == UPLOAD_ID_LENGTH);
 }
@@ -265,6 +275,7 @@ int main(int argc, char **argv) {
   assert(run_upload(1, 0, -1, data, size, size) == -1 && response_status == 200);
   lose_reply = 0;
   expect_receipt(1, "complete");
+  assert(!strstr(response, staging_path));
   verify_file(data, size);
   assert(run_upload(1, 0, -1, "bad", 3, 3) == 0 && response_status == 409 && !keep_alive);
   verify_file(data, size);
@@ -285,10 +296,24 @@ int main(int argc, char **argv) {
   assert(run_upload(3, 0, -1, "bad", 3, size) == 0 && !keep_alive);
   recv_timeout = 0;
   expect_receipt(3, "failed");
-  assert(strstr(response, strerror(ETIMEDOUT)));
+  assert(strstr(response, strerror(ETIMEDOUT)) && !strstr(response, staging_path));
   assert(g_upload.recv_ms >= 20);
   verify_file(data, size);
   puts("PASS idle local receive timeout releases the slot and removes the stage");
+
+  recv_timeout = fail_stage_unlink = 1;
+  assert(!run_upload(303, 0, -1, "bad", 3, size) && response_status == 500);
+  recv_timeout = fail_stage_unlink = 0;
+  expect_receipt(303, "failed");
+  assert(strstr(response, staging_path) && strstr(response, strerror(EACCES)));
+  expect_receipt_after_restart(argv[0], 303, "failed", staging_path);
+  FILE *retained = fopen(staging_path, "rb");
+  char partial_bytes[4];
+  assert(retained && fread(partial_bytes, 1, sizeof(partial_bytes), retained) == 3);
+  assert(!memcmp(partial_bytes, "bad", 3) && !fclose(retained));
+  assert(!unlink(staging_path));
+  verify_file(data, size);
+  puts("PASS failed stage cleanup reports the retained file across restart");
 
   fail_stage_write = 1;
   assert(run_upload(302, 0, -1, "bad", 3, 3) == 0 && response_status == 507);
@@ -344,6 +369,12 @@ int main(int argc, char **argv) {
   assert(!run_upload(300, 0, -1, data, size, size) && response_status == 503);
   verify_file(data, large_size);
   fail_receipt_file_after = 2;
+  assert(!run_upload(304, 0, -1, data, size, size) && response_status == 503 && !keep_alive);
+  expect_receipt(304, "failed");
+  assert(strstr(response, "temporary path could not be recorded") && !strstr(response, staging_path));
+  expect_receipt_after_restart(argv[0], 304, "failed", final_path);
+  verify_file(data, large_size);
+  fail_receipt_file_after = 3;
   assert(!run_upload(301, 0, -1, data, size, size) && response_status == 502);
   expect_receipt(301, "unconfirmed");
   expect_receipt_after_restart(argv[0], 301, "unconfirmed", final_path);
@@ -390,7 +421,7 @@ int main(int argc, char **argv) {
   assert(waitpid(interrupted, &status, 0) == interrupted && WIFSIGNALED(status));
   close(pair[1]);
   assert(observed);
-  expect_receipt_after_restart(argv[0], 400, "unconfirmed", final_path);
+  expect_receipt_after_restart(argv[0], 400, "unconfirmed", staging_path);
   assert(!unlink(staging_path));
   verify_file(data, size);
   puts("PASS a terminated upload process leaves its partial stage and a non-replayable unconfirmed receipt");

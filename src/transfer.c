@@ -5720,6 +5720,23 @@ sync_writeback_checkpoint(int fd, unsigned long long *bytes_since_sync,
 
 #include "remote_upload.inc"
 
+static void local_upload_fail(const char *id, const char *stage,
+                              char *error, size_t error_size) {
+  const char *retained = "";
+  if(unlink(stage) != 0 && errno != ENOENT) {
+    int cleanup_error = errno;
+    retained = stage;
+    size_t used = strlen(error);
+    snprintf(error + used, error_size - used,
+             ". Temporary file cleanup failed: %s. See %s for its path.",
+             strerror(cleanup_error), *id ? "Results" : "Logs");
+    bfpilot_log("upload cleanup failed id=%s errno=%d stage=%s",
+                *id ? id : "-", cleanup_error, stage);
+  }
+  upload_receipt_update(id, UPLOAD_FAILED, error, retained);
+  job_end(-1, error);
+}
+
 int
 transfer_upload_request(const http_request_t *req, const char *initial_data,
                         size_t initial_size, size_t content_size) {
@@ -5873,6 +5890,15 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     upload_receipt_finish(upload_id, UPLOAD_FAILED, strerror(saved_errno));
     return serve_error(req, 500, strerror(saved_errno));
   }
+  /* Record the exclusively created stage before receiving or writing body data.
+   * After restart the receipt can name it without assuming it still exists. */
+  if(upload_receipt_update(upload_id, UPLOAD_PENDING, NULL, staging_path)) {
+    char error[200] = "Upload temporary path could not be recorded";
+    close(out);
+    websrv_conn_set_keep_alive(0);
+    local_upload_fail(upload_id, staging_path, error, sizeof(error));
+    return serve_error(req, 503, error);
+  }
   apply_fchmod_0777(out);
 
   /*
@@ -5889,14 +5915,11 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   char *buf = alloc_aligned_io_buffer(UPLOAD_BUF_SIZE,
                                       &upload_buffer_aligned);
   if(!buf) {
-    int saved_errno = errno ? errno : ENOMEM;
+    char error[200] = "out of memory";
     close(out);
+    local_upload_fail(upload_id, staging_path, error, sizeof(error));
     drain_body(req->fd, initial_size, content_size);
-    unlink(staging_path);
-    errno = saved_errno;
-    job_end(-1, "upload buffer allocation failed");
-    upload_receipt_finish(upload_id, UPLOAD_FAILED, "out of memory");
-    return serve_error(req, 500, "out of memory");
+    return serve_error(req, 500, error);
   }
 
   int failed = 0;
@@ -5916,6 +5939,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   bfpilot_log("upload begin id=%s declared=%lu initial=%lu buf_size=%u path=%s",
               *upload_id ? upload_id : "-", (unsigned long)content_size,
               (unsigned long)initial_size, (unsigned int)UPLOAD_BUF_SIZE, final_path);
+  if(!*upload_id) bfpilot_log("upload temporary path=%s", staging_path);
   if(initial_size > 0) {
     atomic_fetch_add(&g_job.read_bytes, (long)initial_size);
     long w0 = monotonic_ms();
@@ -6072,16 +6096,13 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   if(failed) {
     if(receive_failed || saved_errno == ECANCELED) websrv_conn_set_keep_alive(0);
     else drain_body(req->fd, 0, remaining);
-    unlink(staging_path);
+    local_upload_fail(upload_id, staging_path, err, sizeof(err));
     errno = saved_errno;
-    job_end(-1, err[0] ? err : "upload failed");
-    upload_receipt_finish(upload_id, UPLOAD_FAILED, err[0] ? err : "upload failed");
-    return serve_error(req, saved_errno == ENOSPC ? 507 : 500,
-                       err[0] ? err : "upload failed");
+    return serve_error(req, saved_errno == ENOSPC ? 507 : 500, err);
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("upload");
-  int saved_receipt = upload_receipt_finish(upload_id, UPLOAD_COMPLETE, NULL);
+  int saved_receipt = upload_receipt_update(upload_id, UPLOAD_COMPLETE, NULL, "");
   job_end(0, NULL);
   if(saved_receipt)
     return serve_error(req, 502, "Upload was published. Its receipt could not be saved. Check the destination before retrying.");
