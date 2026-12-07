@@ -145,7 +145,32 @@ void Sha256_Init(CSha256 *p)
 #define Maj(x,y,z) ((x&y)|(z&(x|y)))
 
 
-#define W_PRE(i) (W[(i) + (size_t)(j)] = GetBe32(data + ((size_t)(j) + i) * 4))
+/* Stream callbacks can split a hash block at any byte. Use loads and
+   stores that are defined for arbitrary byte alignment. */
+static UInt32 Sha256_ReadBe32(const Byte *data)
+{
+#if defined(MY_CPU_LE_UNALIGN) && defined(Z7_CPU_FAST_BSWAP_SUPPORTED)
+  UInt32 word;
+  memcpy(&word, data, sizeof(word));
+  return Z7_BSWAP32(word);
+#else
+  return GetBe32(data);
+#endif
+}
+
+#if !defined(MY_CPU_BE)
+static void Sha256_WriteBe32(Byte *data, UInt32 word)
+{
+#if defined(MY_CPU_LE_UNALIGN) && defined(Z7_CPU_FAST_BSWAP_SUPPORTED)
+  word = Z7_BSWAP32(word);
+  memcpy(data, &word, sizeof(word));
+#else
+  SetBe32(data, word)
+#endif
+}
+#endif
+
+#define W_PRE(i) (W[(i) + (size_t)(j)] = Sha256_ReadBe32(data + ((size_t)(j) + i) * 4))
 
 #define blk2_main(j, i)  s1(w(j, (i)-2)) + w(j, (i)-7) + s0(w(j, (i)-15))
 
@@ -424,8 +449,8 @@ void Sha256_Final(CSha256 *p, Byte *digest)
     {
       const UInt32 v0 = p->state[i];
       const UInt32 v1 = p->state[(size_t)i + 1];
-      SetBe32(digest    , v0)
-      SetBe32(digest + 4, v1)
+      Sha256_WriteBe32(digest    , v0);
+      Sha256_WriteBe32(digest + 4, v1);
       digest += 4 * 2;
     }
   }
