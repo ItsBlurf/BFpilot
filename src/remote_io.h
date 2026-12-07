@@ -54,6 +54,10 @@ int bfpilot_io_store_unique_ftp(bfpilot_io_t *, const char *, off_t,
                                ssize_t (*read)(void *, size_t, void *),
                                int (*cancelled)(void *), void *, char *, size_t);
 int bfpilot_io_remove_staged_collection(bfpilot_io_t *, const char *);
+int bfpilot_io_dav_lock_holder(bfpilot_io_t *, const char *, bfpilot_dav_lock_t *);
+int bfpilot_io_dav_stage_locked(bfpilot_io_t *, const char *, const char *, bfpilot_dav_lock_t *);
+int bfpilot_io_dav_remove_locked(bfpilot_io_t *, const char *, int directory, bfpilot_dav_lock_t *);
+int bfpilot_io_dav_unlock_holder(bfpilot_io_t *, bfpilot_dav_lock_t *);
 int bfpilot_io_dav_copy_file(bfpilot_io_file_t *, bfpilot_io_t *, const char *);
 int bfpilot_io_dav_source_etag(bfpilot_io_file_t *, char [BFPILOT_NET_ETAG_MAX]);
 int bfpilot_io_dav_remove_version(bfpilot_io_t *, const char *, const char *);

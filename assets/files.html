@@ -2809,7 +2809,7 @@
         const sourceRoot = currentShareRoot(entryPath(entry));
         if (!sourceRoot.startsWith('/net/') || sourceRoot === root) return true;
         const protocol = entry.protocol ?? state.networkProtocol;
-        return protocol === 'ftp' || (protocol === 'webdav' && !entry.dir);
+        return protocol === 'ftp' || protocol === 'webdav';
       });
     }
 
@@ -2827,7 +2827,7 @@
         if (state.readOnly && state.networkProtocol !== 'webdav') return false;
         return networkSources.every(entry => !entry.link &&
           (currentShareRoot(entryPath(entry)) === root ||
-            entry.protocol === 'ftp' || (entry.protocol === 'webdav' && !entry.dir)));
+            entry.protocol === 'ftp' || entry.protocol === 'webdav'));
       }
       return !state.readOnly || clipboard.entries.every(entry =>
         entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
@@ -3491,10 +3491,10 @@
       }
       if (verb === 'move' && entries.some(entry => {
         const protocol = entry.protocol ?? state.networkProtocol;
-        return currentShareRoot(entryPath(entry)) !== targetRoot &&
-          ((protocol === 'ftp' && entry.link) || (protocol === 'webdav' && (entry.dir || entry.link)));
+        return entry.link && (protocol === 'ftp' || protocol === 'webdav') &&
+          currentShareRoot(entryPath(entry)) !== targetRoot;
       })) {
-        toast('Use Copy for WebDAV folders headed to another connection. Links require a supported connection.', 'err');
+        toast('Choose entries without links to move between connections.', 'err');
         return false;
       }
       if (verb === 'move' && ftp && !canMoveToFtp(entries, targetRoot)) {
@@ -3535,9 +3535,10 @@
             const typeStr = isDir ? formatText('Folder') : formatText('File');
             const actionStr = isDir ? formatText('Merge') : formatText('Overwrite');
             try {
-              if (verb === 'move' && (entry.protocol ?? state.networkProtocol) === 'ftp' &&
-                  currentShareRoot(source) !== targetRoot) {
-                throw new Error('Choose an unused destination name for this FTP move.');
+              const moveProtocol = entry.protocol ?? state.networkProtocol;
+              if (verb === 'move' && currentShareRoot(source) !== targetRoot &&
+                  (moveProtocol === 'ftp' || (moveProtocol === 'webdav' && isDir))) {
+                throw new Error('Choose an unused destination name for this move.');
               }
               const fields = {src: source, dst: target, overwrite: '1'};
               if (ftp) {

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 #include <yxml.h>
 
@@ -1151,10 +1152,10 @@ static size_t discard_response(char *data, size_t size, size_t count, void *unus
   return size * count;
 }
 
-static int net_mutation_request(bfpilot_net_t *net, const char *path,
-                                const char *method, struct curl_slist *headers) {
+static int net_mutation_request_at(bfpilot_net_t *net, const char *path, int collection,
+                                   const char *method, struct curl_slist *headers) {
   int ftp = net->protocol == BFPILOT_NET_FTP;
-  int rc = prepare(net, ftp ? "/" : path, ftp);
+  int rc = prepare(net, ftp ? "/" : path, ftp || collection);
   if (rc)
     return rc;
   CURL *easy = net->session;
@@ -1183,6 +1184,11 @@ static int net_mutation_request(bfpilot_net_t *net, const char *path,
     return status == 201 ? 0 : -EIO;
   /* A WebDAV multi-status response can describe partial mutation. */
   return status == 200 || status == 201 || status == 204 ? 0 : -EIO;
+}
+
+static int net_mutation_request(bfpilot_net_t *net, const char *path,
+                                const char *method, struct curl_slist *headers) {
+  return net_mutation_request_at(net, path, 0, method, headers);
 }
 
 static int ftp_path_command(struct curl_slist **commands, const char *verb,
@@ -1320,25 +1326,257 @@ int bfpilot_net_ftp_delete_entry(bfpilot_net_t *net, const char *path, int direc
   return rc == -ETIMEDOUT || rc == -EIO ? -EINPROGRESS : rc;
 }
 
-int bfpilot_net_remove_staged_collection(bfpilot_net_t *net, const char *path) {
-  if (!bfpilot_net_can_create_file(net) || !child_path(path))
-    return -ENOTSUP;
+static int dav_holder_path(const char *path) {
+  if (!child_path(path)) return 0;
   const char *name = strrchr(path, '/');
-  if (!name)
-    return -EINVAL;
+  if (!name) return 0;
   ++name;
   size_t prefix_size = sizeof(BFPILOT_COLLECTION_STAGE_PREFIX) - 1;
-  if (strncmp(name, BFPILOT_COLLECTION_STAGE_PREFIX, prefix_size))
-    return -EPERM;
+  if (strncmp(name, BFPILOT_COLLECTION_STAGE_PREFIX, prefix_size)) return 0;
   const char *nonce = name + prefix_size;
-  if (strlen(nonce) != 2 * BFPILOT_COLLECTION_STAGE_NONCE_BYTES ||
-      strspn(nonce, "0123456789abcdef") != 2 * BFPILOT_COLLECTION_STAGE_NONCE_BYTES)
-    return -EPERM;
+  return strlen(nonce) == 2 * BFPILOT_COLLECTION_STAGE_NONCE_BYTES &&
+         strspn(nonce, "0123456789abcdef") == 2 * BFPILOT_COLLECTION_STAGE_NONCE_BYTES;
+}
+
+int bfpilot_net_remove_staged_collection(bfpilot_net_t *net, const char *path) {
+  if (!bfpilot_net_can_create_file(net) || !child_path(path)) return -ENOTSUP;
+  if (!dav_holder_path(path)) return -EPERM;
   struct stat st;
   int rc = bfpilot_net_stat(net, path, &st);
   if (rc || !S_ISDIR(st.st_mode))
     return rc ? rc : -ENOTDIR;
   return net_mutation_request(net, path, "DELETE", NULL);
+}
+
+enum dav_lock_field {
+  DAV_LOCK_OTHER, DAV_LOCK_PROP, DAV_LOCK_DISCOVERY, DAV_LOCK_ACTIVE, DAV_LOCK_SCOPE, DAV_LOCK_TYPE,
+  DAV_LOCK_TOKEN, DAV_LOCK_EXCLUSIVE, DAV_LOCK_WRITE, DAV_LOCK_DEPTH, DAV_LOCK_TIMEOUT, DAV_LOCK_HREF
+};
+
+static enum dav_lock_field dav_lock_field(enum dav_lock_field parent, const char *name) {
+  const char *colon = strchr(name, ':');
+  if (colon) name = colon + 1;
+  static const struct {
+    enum dav_lock_field parent, field;
+    const char *name;
+  } tags[] = {
+    {DAV_LOCK_OTHER, DAV_LOCK_PROP, "prop"}, {DAV_LOCK_PROP, DAV_LOCK_DISCOVERY, "lockdiscovery"},
+    {DAV_LOCK_DISCOVERY, DAV_LOCK_ACTIVE, "activelock"}, {DAV_LOCK_ACTIVE, DAV_LOCK_SCOPE, "lockscope"},
+    {DAV_LOCK_ACTIVE, DAV_LOCK_TYPE, "locktype"}, {DAV_LOCK_ACTIVE, DAV_LOCK_TOKEN, "locktoken"},
+    {DAV_LOCK_SCOPE, DAV_LOCK_EXCLUSIVE, "exclusive"}, {DAV_LOCK_TYPE, DAV_LOCK_WRITE, "write"},
+    {DAV_LOCK_ACTIVE, DAV_LOCK_DEPTH, "depth"}, {DAV_LOCK_ACTIVE, DAV_LOCK_TIMEOUT, "timeout"},
+    {DAV_LOCK_TOKEN, DAV_LOCK_HREF, "href"},
+  };
+  for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); ++i)
+    if (tags[i].parent == parent && !strcmp(tags[i].name, name)) return tags[i].field;
+  return DAV_LOCK_OTHER;
+}
+
+static int dav_lock_token_valid(const char *value) {
+  size_t length = strlen(value);
+  if (length < 4 || length >= sizeof(((bfpilot_dav_lock_t *)0)->token) ||
+      value[0] != '<' || value[length - 1] != '>' || !strchr(value + 1, ':'))
+    return 0;
+  for (size_t i = 1; i + 1 < length; ++i) {
+    unsigned char ch = (unsigned char)value[i];
+    if (ch < 0x21 || ch > 0x7e || strchr("<>()\"\\", ch)) return 0;
+  }
+  return 1;
+}
+
+static int dav_lock_response(const struct body *response, const char *lock_token, uint64_t *seconds) {
+  char xml_stack[2048], text[256];
+  enum dav_lock_field stack[24] = {DAV_LOCK_OTHER};
+  unsigned seen = 0;
+  size_t depth = 0, length = 0;
+  yxml_t parser;
+  yxml_init(&parser, xml_stack, sizeof(xml_stack));
+  for (size_t i = 0; i < response->size; ++i) {
+    yxml_ret_t event = yxml_parse(&parser, (unsigned char)response->bytes[i]);
+    if (event < 0) return -EPROTO;
+    if (event == YXML_ELEMSTART) {
+      if (depth + 1 >= sizeof(stack) / sizeof(stack[0]) || stack[depth] >= DAV_LOCK_DEPTH)
+        return -EPROTO;
+      enum dav_lock_field field = depth && stack[depth] == DAV_LOCK_OTHER ? DAV_LOCK_OTHER :
+                                  dav_lock_field(stack[depth], parser.elem);
+      stack[++depth] = field;
+      if (field != DAV_LOCK_OTHER) {
+        if (seen & (1U << field)) return -EPROTO;
+        seen |= 1U << field;
+      }
+      if (field >= DAV_LOCK_DEPTH) length = 0;
+    } else if (event == YXML_CONTENT && stack[depth] >= DAV_LOCK_DEPTH) {
+      size_t added = strlen(parser.data);
+      if (added >= sizeof(text) - length) return -EPROTO;
+      memcpy(text + length, parser.data, added);
+      length += added;
+    } else if (event == YXML_ELEMEND) {
+      if (!depth) return -EPROTO;
+      enum dav_lock_field field = stack[depth--];
+      if (field < DAV_LOCK_DEPTH) continue;
+      text[length] = 0;
+      char *value = text + strspn(text, " \n\r\t");
+      length = strlen(value);
+      while (length && strchr(" \n\r\t", value[length - 1])) value[--length] = 0;
+      if (field == DAV_LOCK_DEPTH && strcasecmp(value, "infinity")) return -ENOTSUP;
+      if (field == DAV_LOCK_TIMEOUT && (strncasecmp(value, "Second-", 7) ||
+          decimal(value + 7, UINT32_MAX, seconds) || !*seconds)) return -ENOTSUP;
+      if (field == DAV_LOCK_HREF &&
+          (strlen(lock_token) != length + 2 || memcmp(lock_token + 1, value, length))) return -EPROTO;
+    }
+  }
+  unsigned required = (1U << DAV_LOCK_EXCLUSIVE) | (1U << DAV_LOCK_WRITE) | (1U << DAV_LOCK_DEPTH) |
+                      (1U << DAV_LOCK_TIMEOUT) | (1U << DAV_LOCK_HREF);
+  return yxml_eof(&parser) == YXML_OK && (seen & required) == required ? 0 : -EPROTO;
+}
+
+static int64_t dav_lock_clock(void) {
+  struct timespec now;
+  return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ?
+           (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 : -1;
+}
+
+static int dav_lock_request(bfpilot_net_t *net, bfpilot_dav_lock_t *lock, int refresh) {
+  static const char xml[] = "<D:lockinfo xmlns:D=\"DAV:\"><D:lockscope><D:exclusive/>"
+                            "</D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>";
+  int64_t started = dav_lock_clock();
+  if (started < 0) return -EIO;
+  int rc = prepare(net, lock->path, 1);
+  if (rc) return rc;
+  CURL *easy = net->session;
+  char bytes[8192];
+  struct body body = {.bytes = bytes, .limit = sizeof(bytes)};
+  SETOPT(CURLOPT_CUSTOMREQUEST, "LOCK");
+  SETOPT(CURLOPT_WRITEFUNCTION, collect);
+  SETOPT(CURLOPT_WRITEDATA, &body);
+  if (!refresh) {
+    SETOPT(CURLOPT_POSTFIELDS, xml);
+    SETOPT(CURLOPT_POSTFIELDSIZE, (long)(sizeof(xml) - 1));
+  }
+  struct curl_slist *headers = NULL;
+  rc = append_header(&headers, "Timeout: Second-600");
+  if (!rc && refresh) {
+    char condition[sizeof(lock->token) + sizeof("If: ()")];
+    snprintf(condition, sizeof(condition), "If: (%s)", lock->token);
+    rc = append_header(&headers, condition);
+  } else if (!rc) {
+    rc = append_header(&headers, "Depth: infinity");
+    if (!rc) rc = append_header(&headers, "Content-Type: application/xml; charset=utf-8");
+  }
+  long status = 0;
+  if (!rc) {
+    if (curl_easy_setopt(easy, CURLOPT_HTTPHEADER, headers) != CURLE_OK) rc = -EIO;
+    else rc = perform(net, &status);
+  }
+  curl_slist_free_all(headers);
+  if (status == 412 || status == 423) return refresh ? -ESTALE : -EBUSY;
+  if (status != 200) return rc ? rc : -EPROTO;
+  struct curl_header *header = NULL;
+  if (!refresh) {
+    if (curl_easy_header(easy, "Lock-Token", 0, CURLH_HEADER, -1, &header) != CURLHE_OK ||
+        header->amount != 1 || !dav_lock_token_valid(header->value)) return -EPROTO;
+    strcpy(lock->token, header->value);
+  }
+  if (rc || body.error) return body.error ? body.error : rc;
+  uint64_t seconds = 0;
+  rc = dav_lock_response(&body, lock->token, &seconds);
+  if (rc) return rc;
+  uint64_t interval = seconds > 600 ? 300000 : seconds * 500;
+  lock->refresh_at = started + (int64_t)interval;
+  return 0;
+}
+
+int bfpilot_net_dav_lock_holder(bfpilot_net_t *net, const char *path, bfpilot_dav_lock_t *lock) {
+  if (!bfpilot_net_can_create_file(net) || !dav_holder_path(path) || !lock) return -EINVAL;
+  memset(lock, 0, sizeof(*lock));
+  strcpy(lock->path, path);
+  return dav_lock_request(net, lock, 0);
+}
+
+static int dav_lock_refresh(bfpilot_net_t *net, bfpilot_dav_lock_t *lock) {
+  if (!lock || !lock->refresh_at || !dav_lock_token_valid(lock->token)) return -EINVAL;
+  int64_t now = dav_lock_clock();
+  if (now < 0) return -EIO;
+  return now < lock->refresh_at ? 0 : dav_lock_request(net, lock, 1);
+}
+
+static int dav_condition(struct curl_slist **headers, bfpilot_net_t *net,
+                         const char *path, int directory, const char *parent,
+                         const bfpilot_dav_lock_t *lock) {
+  char resource[NET_URL_MAX], parent_url[NET_URL_MAX];
+  char header[2 * NET_URL_MAX + 2 * sizeof(lock->token) + 32];
+  int rc = resource_url(net, path, directory, resource);
+  if (!rc && parent) rc = resource_url(net, parent, 1, parent_url);
+  if (rc) return rc;
+  if (parent)
+    snprintf(header, sizeof(header), "If: <%s> (%s) <%s> (%s)", resource, lock->token, parent_url, lock->token);
+  else
+    snprintf(header, sizeof(header), "If: <%s> (%s)", resource, lock->token);
+  return append_header(headers, header);
+}
+
+static int dav_member_of(const char *path, const char *holder) {
+  size_t length = strlen(holder);
+  return !strncmp(path, holder, length) && path[length] == '/';
+}
+
+int bfpilot_net_dav_stage_locked(bfpilot_net_t *net, const char *from, const char *to,
+                                bfpilot_dav_lock_t *lock) {
+  if (!bfpilot_net_can_create_file(net) || !child_path(from) || !child_path(to) || !lock ||
+      !dav_member_of(to, lock->path) || dav_member_of(from, lock->path) || !strcmp(from, lock->path))
+    return -EINVAL;
+  int rc = dav_lock_refresh(net, lock);
+  if (rc) return rc;
+  char destination[sizeof("Destination: ") - 1 + NET_URL_MAX] = "Destination: ";
+  rc = resource_url(net, to, 1, destination + sizeof("Destination: ") - 1);
+  struct curl_slist *headers = NULL;
+  if (!rc) rc = append_header(&headers, destination);
+  if (!rc) rc = append_header(&headers, "Overwrite: F");
+  if (!rc) rc = dav_condition(&headers, net, lock->path, 1, NULL, lock);
+  if (!rc) rc = net_mutation_request_at(net, from, 1, "MOVE", headers);
+  curl_slist_free_all(headers);
+  return rc;
+}
+
+int bfpilot_net_dav_remove_locked(bfpilot_net_t *net, const char *path, int directory,
+                                 bfpilot_dav_lock_t *lock) {
+  if (!bfpilot_net_can_create_file(net) || !child_path(path) || !lock ||
+      (!dav_member_of(path, lock->path) && strcmp(path, lock->path))) return -EINVAL;
+  int rc = dav_lock_refresh(net, lock);
+  if (rc) return rc;
+  char parent[NET_PATH_MAX];
+  int holder = !strcmp(path, lock->path);
+  if (!holder) {
+    strcpy(parent, path);
+    *strrchr(parent, '/') = 0;
+  }
+  struct curl_slist *headers = NULL;
+  rc = dav_condition(&headers, net, path, directory, holder ? NULL : parent, lock);
+  if (!rc) rc = net_mutation_request_at(net, path, directory, "DELETE", headers);
+  curl_slist_free_all(headers);
+  if (!rc && holder) {
+    struct stat still_present;
+    rc = bfpilot_net_stat(net, path, &still_present);
+    if (rc == -ENOENT) {
+      lock->token[0] = 0;
+      return 0;
+    }
+    if (!rc) rc = -EINPROGRESS;
+  }
+  return rc == -EEXIST ? -ESTALE : rc;
+}
+
+int bfpilot_net_dav_unlock_holder(bfpilot_net_t *net, bfpilot_dav_lock_t *lock) {
+  if (!bfpilot_net_can_create_file(net) || !lock || !dav_holder_path(lock->path) ||
+      !dav_lock_token_valid(lock->token)) return -EINVAL;
+  char token_header[sizeof(lock->token) + sizeof("Lock-Token: ")];
+  snprintf(token_header, sizeof(token_header), "Lock-Token: %s", lock->token);
+  struct curl_slist *headers = NULL;
+  int rc = append_header(&headers, token_header);
+  if (!rc) rc = net_mutation_request_at(net, lock->path, 1, "UNLOCK", headers);
+  curl_slist_free_all(headers);
+  if (!rc) lock->token[0] = 0;
+  return rc;
 }
 
 static int net_rename(bfpilot_net_t *net, const char *from, const char *to,

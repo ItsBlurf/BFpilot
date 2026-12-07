@@ -654,6 +654,29 @@ int bfpilot_io_remove_staged_collection(bfpilot_io_t *endpoint, const char *path
   return relative ? bfpilot_net_remove_staged_collection(endpoint->network, relative) : -EXDEV;
 }
 
+int bfpilot_io_dav_lock_holder(bfpilot_io_t *endpoint, const char *path, bfpilot_dav_lock_t *lock) {
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_dav_lock_holder(endpoint->network, relative, lock) : -EXDEV;
+}
+
+int bfpilot_io_dav_stage_locked(bfpilot_io_t *endpoint, const char *from, const char *to,
+                               bfpilot_dav_lock_t *lock) {
+  const char *source = network_relative(endpoint, from);
+  const char *destination = network_relative(endpoint, to);
+  return source && destination
+           ? bfpilot_net_dav_stage_locked(endpoint->network, source, destination, lock) : -EXDEV;
+}
+
+int bfpilot_io_dav_remove_locked(bfpilot_io_t *endpoint, const char *path, int directory,
+                                bfpilot_dav_lock_t *lock) {
+  const char *relative = network_relative(endpoint, path);
+  return relative ? bfpilot_net_dav_remove_locked(endpoint->network, relative, directory, lock) : -EXDEV;
+}
+
+int bfpilot_io_dav_unlock_holder(bfpilot_io_t *endpoint, bfpilot_dav_lock_t *lock) {
+  return network_endpoint(endpoint) ? bfpilot_net_dav_unlock_holder(endpoint->network, lock) : -ENOTSUP;
+}
+
 int bfpilot_io_dav_copy_file(bfpilot_io_file_t *file, bfpilot_io_t *destination,
                              const char *path) {
   if (!file->network_path || strcmp(file->endpoint->prefix, destination->prefix))

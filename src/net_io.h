@@ -52,6 +52,15 @@ int bfpilot_net_ftp_delete_entry(bfpilot_net_t *, const char *, int directory);
 int bfpilot_net_dav_unlink_version(bfpilot_net_t *, const char *, const char *etag);
 /* Internal cleanup for an exclusively created, job-owned collection. */
 int bfpilot_net_remove_staged_collection(bfpilot_net_t *, const char *);
+typedef struct bfpilot_dav_lock {
+  char path[1024];
+  char token[256];
+  int64_t refresh_at;
+} bfpilot_dav_lock_t;
+int bfpilot_net_dav_lock_holder(bfpilot_net_t *, const char *, bfpilot_dav_lock_t *);
+int bfpilot_net_dav_stage_locked(bfpilot_net_t *, const char *, const char *, bfpilot_dav_lock_t *);
+int bfpilot_net_dav_remove_locked(bfpilot_net_t *, const char *, int directory, bfpilot_dav_lock_t *);
+int bfpilot_net_dav_unlock_holder(bfpilot_net_t *, bfpilot_dav_lock_t *);
 int bfpilot_net_rename(bfpilot_net_t *, const char *, const char *, int replace);
 /* FTP RNTO may replace the target. Call only for an explicitly approved operation. */
 int bfpilot_net_ftp_rename_approved(bfpilot_net_t *, const char *, const char *,
