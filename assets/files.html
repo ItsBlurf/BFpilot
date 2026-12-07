@@ -2809,7 +2809,7 @@
         const sourceRoot = currentShareRoot(entryPath(entry));
         if (!sourceRoot.startsWith('/net/') || sourceRoot === root) return true;
         const protocol = entry.protocol ?? state.networkProtocol;
-        return protocol === 'webdav' && !entry.dir;
+        return (protocol === 'webdav' || protocol === 'ftp') && !entry.dir;
       });
     }
 
@@ -2826,7 +2826,8 @@
         const root = currentShareRoot(target);
         if (state.readOnly && state.networkProtocol !== 'webdav') return false;
         return networkSources.every(entry => !entry.link &&
-          (currentShareRoot(entryPath(entry)) === root || (entry.protocol === 'webdav' && !entry.dir)));
+          (currentShareRoot(entryPath(entry)) === root ||
+            ((entry.protocol === 'webdav' || entry.protocol === 'ftp') && !entry.dir)));
       }
       return !state.readOnly || clipboard.entries.every(entry =>
         entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
@@ -3488,17 +3489,16 @@
           }
         }
       }
-      const fromFtp = entries.some(entry => (entry.protocol ?? state.networkProtocol) === 'ftp');
       if (verb === 'move' && entries.some(entry => {
         const protocol = entry.protocol ?? state.networkProtocol;
-        return protocol === 'webdav' && (entry.dir || entry.link) &&
+        return (protocol === 'webdav' || protocol === 'ftp') && (entry.dir || entry.link) &&
           currentShareRoot(entryPath(entry)) !== targetRoot;
       })) {
-        toast('Use Copy for WebDAV folders headed to another location.', 'err');
+        toast('Use Copy for FTP or WebDAV folders headed to another connection.', 'err');
         return false;
       }
-      if (verb === 'move' && ((ftp && !canMoveToFtp(entries, targetRoot)) || (!ftp && fromFtp))) {
-        toast('Use Copy for FTP sources on a different connection, WebDAV folders headed to FTP, or links.', 'err');
+      if (verb === 'move' && ftp && !canMoveToFtp(entries, targetRoot)) {
+        toast('Choose files or supported folders without links to move to FTP.', 'err');
         return false;
       }
       if (ftp) {
@@ -3535,6 +3535,10 @@
             const typeStr = isDir ? formatText('Folder') : formatText('File');
             const actionStr = isDir ? formatText('Merge') : formatText('Overwrite');
             try {
+              if (verb === 'move' && (entry.protocol ?? state.networkProtocol) === 'ftp' &&
+                  currentShareRoot(source) !== targetRoot) {
+                throw new Error('Choose an unused destination name for this FTP move.');
+              }
               const fields = {src: source, dst: target, overwrite: '1'};
               if (ftp) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
