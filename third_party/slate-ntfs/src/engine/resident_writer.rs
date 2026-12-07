@@ -271,6 +271,7 @@ impl Writer {
                 None
             } else {
                 let restart = if a.current_lsn >= b.current_lsn { a } else { b };
+                let clean_publication = interrupted_clean_publication(a, b, other, &upcase[..4096])?;
                 if restart.log_bytes != log_bytes
                     || a.log_bytes != b.log_bytes
                     || a.system_page_bytes != b.system_page_bytes
@@ -279,22 +280,15 @@ impl Writer {
                     || (a.major_version, a.minor_version) != (b.major_version, b.minor_version)
                     || a.chkdsk_marker
                     || b.chkdsk_marker
-                    || (a.current_lsn == b.current_lsn && a != b)
+                    || (a.current_lsn == b.current_lsn && a != b && !clean_publication)
                 {
                     return Err(Error::InvalidLog);
                 }
-                // The standard clean-shutdown flag is meaningful only after USA
-                // validation. Require both copies: never discard history on the
-                // strength of a possibly stale clean copy beside a torn one.
-                let clean = |page: &[u8], r: RestartPage| -> Result<bool> {
-                    let flags = u16_at(page, usize::from(u16_at(page, 0x18)?) + 0x0e)?;
-                    Ok(!r.active_clients || flags & 2 != 0)
-                };
-                let clean_pair = clean(other, a)? && clean(&upcase[..4096], b)?;
+                let clean_pair = (!a.active_clients || a.clean_shutdown) && (!b.active_clients || b.clean_shutdown);
                 // A committed transaction can follow an empty checkpoint
-                // before either the restart LSN or the volume flag changes.
-                // Require clean restart pages before writable admission.
-                let own_checkpoint = if identical && clean_pair {
+                // before the restart LSN or volume flag changes. A split pair
+                // can resume only when it proves our ordered clean publication.
+                let own_checkpoint = if (identical && clean_pair) || clean_publication {
                     if let Ok(at) = empty_checkpoint_offset(restart) {
                         volume.read_attribute(data, at / 4096 * 4096, other)?;
                         validate_empty_checkpoint(other, restart, at).is_ok()
@@ -305,6 +299,18 @@ impl Writer {
                     false
                 };
                 if own_checkpoint {
+                    if clean_publication {
+                        // Confirm the next slot has no newer record before
+                        // trusting a checkpoint with only one clean copy.
+                        let next = reserve_resident(restart)?[0];
+                        volume.read_attribute(data, next.offset, other)?;
+                        if !other.iter().all(|byte| *byte == 0xff) {
+                            let page = RecordPage::parse(other, 512, 64)?;
+                            if page.last_lsn >= next.lsn || page.last_end_lsn >= next.lsn {
+                                return Err(Error::InvalidLog);
+                            }
+                        }
+                    }
                     Some(restart.current_lsn)
                 } else {
                     if !clean_pair
@@ -699,6 +705,25 @@ impl Writer {
         }
         result
     }
+}
+
+/// `finish` clears the volume dirty flag and validates the durable empty
+/// checkpoint before changing either restart page. It publishes the clean
+/// secondary before the primary. `initialize` clears both restart pages before
+/// it can commit a new transaction. Recognize only the exact image that
+/// `set_restart_clean` can leave between the two final writes.
+fn interrupted_clean_publication(a: RestartPage, b: RestartPage, primary: &[u8], secondary: &[u8]) -> Result<bool> {
+    if !a.active_clients || a.clean_shutdown || !b.clean_shutdown || !a.same_checkpoint(b) {
+        return Ok(false);
+    }
+    // Both pages have already passed USA validation and had their tails fixed up.
+    let usa = usize::from(u16_at(primary, 4)?);
+    let flags = usize::from(u16_at(primary, 0x18)?) + 0x0e;
+    Ok(primary[..usa] == secondary[..usa]
+        && u16_at(secondary, usa)? == u16_at(primary, usa)?.wrapping_add(1).max(1)
+        && primary[usa + 2..flags] == secondary[usa + 2..flags]
+        && u16_at(secondary, flags)? == (u16_at(primary, flags)? | 2)
+        && primary[flags + 2..] == secondary[flags + 2..])
 }
 
 fn empty_checkpoint_offset(restart: RestartPage) -> Result<u64> {
