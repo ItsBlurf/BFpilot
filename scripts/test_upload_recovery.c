@@ -1,6 +1,6 @@
 /* POSIX upload recovery controls. Build with -ffunction-sections
  * -fdata-sections, src/fs_at.c, src/path_ops.c, src/url_codec.c and
- * -Wl,--gc-sections,--wrap=fsync,--wrap=recv -pthread.
+ * -Wl,--gc-sections,--wrap=fsync,--wrap=recv,--wrap=write -pthread.
  * SMB controls supply deterministic responses at the VFS boundary. */
 #include <assert.h>
 #include <signal.h>
@@ -13,8 +13,10 @@ static char directory[] = "/tmp/bfpilot-upload-recovery-XXXXXX";
 static char final_path[256], staging_path[256], response[4096];
 static const char *remote_root = "/smb/fixture";
 static int lose_reply, lose_smb_rename, fail_sync, recv_timeout;
+static int fail_stage_write;
 static int fail_receipt_file_after;
 static int response_status, keep_alive;
+static char upload_log[1100];
 
 static void remote_path(const char *path, char *out, size_t size) {
   assert(!strncmp(path, remote_root, strlen(remote_root)));
@@ -25,7 +27,14 @@ static void remote_path(const char *path, char *out, size_t size) {
 int bfpilot_smb_path(const char *path) { return !strncmp(path, "/smb/", 5); }
 int bfpilot_io_network_path(const char *path) { (void)path; return 0; }
 int bfpilot_io_virtual_path(const char *path) { return bfpilot_smb_path(path); }
-void bfpilot_log(const char *fmt, ...) { (void)fmt; }
+void bfpilot_log(const char *fmt, ...) {
+  if(strncmp(fmt, "upload end ", 11)) return;
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(upload_log, sizeof(upload_log), fmt, args);
+  va_end(args);
+}
+void bfpilot_fs_get_download_stats(bfpilot_download_stats_t *out) { memset(out, 0, sizeof(*out)); }
 void bfpilot_search_mark_stale(const char *reason) { (void)reason; }
 void websrv_conn_set_keep_alive(int on) { keep_alive = on; }
 
@@ -141,8 +150,27 @@ int __wrap_fsync(int fd) {
 }
 ssize_t __real_recv(int fd, void *buf, size_t size, int flags);
 ssize_t __wrap_recv(int fd, void *buf, size_t size, int flags) {
-  if(recv_timeout) { errno = EAGAIN; return -1; }
+  if(recv_timeout) {
+    const struct timespec wait = {0, 25 * 1000 * 1000};
+    nanosleep(&wait, NULL);
+    errno = EAGAIN;
+    return -1;
+  }
   return __real_recv(fd, buf, size, flags);
+}
+
+ssize_t __real_write(int fd, const void *buf, size_t size);
+ssize_t __wrap_write(int fd, const void *buf, size_t size) {
+  if(fail_stage_write) {
+    char descriptor[48], path[1024];
+    snprintf(descriptor, sizeof(descriptor), "/proc/self/fd/%d", fd);
+    ssize_t length = readlink(descriptor, path, sizeof(path) - 1);
+    if(length >= 0) {
+      path[length] = '\0';
+      if(!strcmp(path, staging_path)) { errno = ENOSPC; return -1; }
+    }
+  }
+  return __real_write(fd, buf, size);
 }
 
 static void request_id(unsigned number, char *id, size_t size) {
@@ -258,8 +286,24 @@ int main(int argc, char **argv) {
   recv_timeout = 0;
   expect_receipt(3, "failed");
   assert(strstr(response, strerror(ETIMEDOUT)));
+  assert(g_upload.recv_ms >= 20);
   verify_file(data, size);
   puts("PASS idle local receive timeout releases the slot and removes the stage");
+
+  fail_stage_write = 1;
+  assert(run_upload(302, 0, -1, "bad", 3, 3) == 0 && response_status == 507);
+  fail_stage_write = 0;
+  expect_receipt(302, "failed");
+  assert(g_upload.bytes_received == 3 && g_upload.declared_bytes == 3 && g_upload.bytes == 0);
+  assert(g_upload.error_code == ENOSPC && strstr(upload_log, "declared=3 bytes_read=3 bytes_written=0"));
+  char diagnostic_id[UPLOAD_ID_LENGTH + 1];
+  request_id(302, diagnostic_id, sizeof(diagnostic_id));
+  http_request_t diag_request = {.fd = -1};
+  assert(!transfer_stats_handler(&diag_request) && response_status == 200);
+  assert(strstr(response, diagnostic_id) && strstr(upload_log, diagnostic_id) &&
+         strstr(response, "\"bytes\":0,\"receivedBytes\":3,\"declaredBytes\":3"));
+  verify_file(data, size);
+  puts("PASS upload diagnostics correlate a failed write with its receipt and distinct byte counts");
 
   fail_sync = 1;
   assert(run_upload(4, 0, -1, "bad", 3, 3) == 0 && response_status == 500);

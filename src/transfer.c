@@ -404,6 +404,8 @@ struct upload_state {
   pthread_mutex_t lock;
   long            elapsed_ms;
   unsigned long   bytes;
+  unsigned long   bytes_received;
+  unsigned long   declared_bytes;
   unsigned long   destination_dev;
   int             error_code;
   long            recv_ms;
@@ -411,6 +413,7 @@ struct upload_state {
   long            sync_ms;
   unsigned int    sync_count;
   int             buffer_aligned;
+  char            upload_id[UPLOAD_ID_LENGTH + 1];
   char            path[1024];
 };
 
@@ -2976,15 +2979,18 @@ status_handler(const http_request_t *req) {
 static int
 transfer_stats_handler(const http_request_t *req) {
   long elapsed_ms, recv_ms, write_ms, sync_ms;
-  unsigned long bytes, destination_dev;
+  unsigned long bytes, bytes_received, declared_bytes, destination_dev;
   unsigned int sync_count;
   int error_code, buffer_aligned;
+  char upload_id[sizeof(g_upload.upload_id)];
   char path[sizeof(g_upload.path)];
   bfpilot_download_stats_t download;
 
   pthread_mutex_lock(&g_upload.lock);
   elapsed_ms = g_upload.elapsed_ms;
   bytes = g_upload.bytes;
+  bytes_received = g_upload.bytes_received;
+  declared_bytes = g_upload.declared_bytes;
   destination_dev = g_upload.destination_dev;
   error_code = g_upload.error_code;
   recv_ms = g_upload.recv_ms;
@@ -2992,6 +2998,7 @@ transfer_stats_handler(const http_request_t *req) {
   sync_ms = g_upload.sync_ms;
   sync_count = g_upload.sync_count;
   buffer_aligned = g_upload.buffer_aligned;
+  memcpy(upload_id, g_upload.upload_id, sizeof(upload_id));
   snprintf(path, sizeof(path), "%s", g_upload.path);
   pthread_mutex_unlock(&g_upload.lock);
   memset(&download, 0, sizeof(download));
@@ -3004,13 +3011,16 @@ transfer_stats_handler(const http_request_t *req) {
      json_appendf(&b, "%u,\"lastUpload\":{\"path\":",
                   (unsigned int)UPLOAD_BUF_SIZE) != 0 ||
      json_string(&b, path) != 0 ||
+     json_append(&b, ",\"uploadId\":") != 0 ||
+     json_string(&b, upload_id) != 0 ||
      json_appendf(&b,
-                  ",\"bytes\":%lu,\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
+                  ",\"bytes\":%lu,\"receivedBytes\":%lu,\"declaredBytes\":%lu,"
+                  "\"elapsedMs\":%ld,\"averageMBps\":%.2f,"
                   "\"recvMs\":%ld,\"writeMs\":%ld,\"syncMs\":%ld,"
                   "\"syncCount\":%u,\"bufferAligned\":%s,"
                   "\"destinationDev\":%lu,\"errno\":%d},"
                   "\"lastDownload\":{\"path\":",
-                  bytes, elapsed_ms, mbps, recv_ms, write_ms, sync_ms,
+                  bytes, bytes_received, declared_bytes, elapsed_ms, mbps, recv_ms, write_ms, sync_ms,
                   sync_count, buffer_aligned ? "true" : "false",
                   destination_dev, error_code) != 0 ||
      json_string(&b, download.path) != 0 ||
@@ -5903,17 +5913,22 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   unsigned long long bytes_since_sync = 0;
 
   if(initial_size > remaining) initial_size = remaining;
+  bfpilot_log("upload begin id=%s declared=%lu initial=%lu buf_size=%u path=%s",
+              *upload_id ? upload_id : "-", (unsigned long)content_size,
+              (unsigned long)initial_size, (unsigned int)UPLOAD_BUF_SIZE, final_path);
   if(initial_size > 0) {
+    atomic_fetch_add(&g_job.read_bytes, (long)initial_size);
     long w0 = monotonic_ms();
-    if(write_all_fd(out, initial_data, initial_size) != 0) {
+    int write_rc = write_all_fd(out, initial_data, initial_size);
+    int write_error = write_rc ? errno : 0;
+    write_ms += monotonic_ms() - w0;
+    if(write_rc != 0) {
       failed = 1;
-      failure_errno = errno ? errno : EIO;
+      failure_errno = write_error ? write_error : EIO;
       snprintf(err, sizeof(err), "write: %s", strerror(failure_errno));
     } else {
-      write_ms += monotonic_ms() - w0;
       bytes += initial_size;
       bytes_since_sync += initial_size;
-      atomic_fetch_add(&g_job.read_bytes, (long)initial_size);
       atomic_fetch_add(&g_job.written_bytes, (long)initial_size);
       atomic_fetch_add(&g_job.copied_bytes, (long)initial_size);
       if(sync_writeback_checkpoint(out, &bytes_since_sync, &sync_ms,
@@ -5950,7 +5965,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     long r0 = monotonic_ms();
     ssize_t n = recv(req->fd, buf, want, 0);
     int recv_errno = n < 0 ? errno : 0;
-    long r1 = monotonic_ms();
+    recv_ms += monotonic_ms() - r0;
     if(n < 0) {
       if(recv_errno == EINTR) continue;
       failed = receive_failed = 1;
@@ -5966,18 +5981,19 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
       snprintf(err, sizeof(err), "short upload");
       break;
     }
-    recv_ms += r1 - r0;
     remaining -= (size_t)n;
     atomic_fetch_add(&g_job.read_bytes, (long)n);
 
     long w0 = monotonic_ms();
-    if(write_all_fd(out, buf, (size_t)n) != 0) {
+    int write_rc = write_all_fd(out, buf, (size_t)n);
+    int write_error = write_rc ? errno : 0;
+    write_ms += monotonic_ms() - w0;
+    if(write_rc != 0) {
       failed = 1;
-      failure_errno = errno ? errno : EIO;
-      snprintf(err, sizeof(err), "write: %s", strerror(errno));
+      failure_errno = write_error ? write_error : EIO;
+      snprintf(err, sizeof(err), "write: %s", strerror(failure_errno));
       break;
     }
-    write_ms += monotonic_ms() - w0;
     bytes += (size_t)n;
     bytes_since_sync += (unsigned long long)n;
     atomic_fetch_add(&g_job.written_bytes, (long)n);
@@ -6029,6 +6045,8 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   pthread_mutex_lock(&g_upload.lock);
   g_upload.elapsed_ms = elapsed_ms;
   g_upload.bytes = (unsigned long)bytes;
+  g_upload.bytes_received = (unsigned long)(content_size - remaining);
+  g_upload.declared_bytes = (unsigned long)content_size;
   g_upload.destination_dev = destination_dev;
   g_upload.error_code = saved_errno;
   g_upload.recv_ms = recv_ms;
@@ -6036,15 +6054,17 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   g_upload.sync_ms = sync_ms;
   g_upload.sync_count = sync_count;
   g_upload.buffer_aligned = upload_buffer_aligned;
+  snprintf(g_upload.upload_id, sizeof(g_upload.upload_id), "%s", upload_id);
   snprintf(g_upload.path, sizeof(g_upload.path), "%s", final_path);
   pthread_mutex_unlock(&g_upload.lock);
   double mbps = elapsed_ms > 0 ?
       ((double)bytes * 1000.0 / (double)elapsed_ms) / (1024.0 * 1024.0) : 0.0;
-  bfpilot_log("upload end rc=%d errno=%d bytes_read=%lu bytes_written=%lu "
+  bfpilot_log("upload end id=%s rc=%d errno=%d declared=%lu bytes_read=%lu bytes_written=%lu "
               "elapsed_ms=%ld average_mbps=%.2f recv_ms=%ld write_ms=%ld "
               "sync_ms=%ld sync_count=%u dst_dev=%lu buf_size=%u aligned=%d "
               "path=%s",
-              failed ? -1 : 0, saved_errno, (unsigned long)bytes,
+              *upload_id ? upload_id : "-", failed ? -1 : 0, saved_errno,
+              (unsigned long)content_size, (unsigned long)(content_size - remaining),
               (unsigned long)bytes, elapsed_ms, mbps, recv_ms, write_ms,
               sync_ms, sync_count, destination_dev,
               (unsigned int)UPLOAD_BUF_SIZE, upload_buffer_aligned, final_path);
