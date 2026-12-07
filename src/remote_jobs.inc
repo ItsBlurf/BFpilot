@@ -217,8 +217,8 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   streamed = bfpilot_io_can_create_file(copy->destination);
   struct remote_copy_input input = {in, expected, source_identity, guarded_source, NULL};
   CSha256 digest;
-  if (copy->move_ftp_file || copy->move_network_tree ||
-      (copy->ftp_copy && (copy->moving || copy->move_dav_file))) {
+  if (copy->move_ftp_file || copy->move_dav_file || copy->move_network_tree ||
+      (copy->ftp_copy && copy->moving)) {
     Sha256_Init(&digest);
     input.digest = &digest;
   }
@@ -252,7 +252,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     if (job_cancelled())
       rc = -ECANCELED;
     else {
-      rc = guarded_source && !copy->move_network_tree
+      rc = guarded_source && !input.digest
                ? bfpilot_io_dav_copy_file(in, copy->destination, destination) : -ENOTSUP;
       server_copied = !rc;
       if (rc == -ENOTSUP)
@@ -404,7 +404,7 @@ static int remote_copy_entry(const char *path, const char *relative,
   } else
     snprintf(destination, sizeof(destination), "%s", copy->stage);
   struct remote_record *record = NULL;
-  if (copy->moving || copy->ftp_collection || copy->move_ftp_file) {
+  if (copy->moving || copy->ftp_collection || copy->move_ftp_file || copy->move_dav_file) {
     rc = remote_record_add(&copy->manifest, relative, st);
     if (rc) return rc;
     record = &copy->manifest.records[copy->manifest.count - 1];
@@ -811,20 +811,6 @@ static int remote_ftp_copy_collection(struct remote_copy *copy, const char *pare
   return rc;
 }
 
-static int remote_finish_dav_move(struct remote_copy *copy) {
-  job_set_current("Removing the copied WebDAV source revision");
-  if (job_cancelled()) {
-    job_set_error("Cancelled after publishing %s. The source was left alone.", copy->final);
-    return -ECANCELED;
-  }
-  int rc = bfpilot_io_dav_remove_version(copy->source, copy->source_path, copy->moved_etag);
-  if (rc == -ESTALE)
-    job_set_error("Copied to %s. The source changed and was left alone.", copy->final);
-  else if (rc)
-    job_set_error("Copied to %s. Source removal could not be confirmed. Check both locations.", copy->final);
-  return rc;
-}
-
 static int remote_verify_file_bytes(bfpilot_io_t *endpoint, const char *path,
                                     const struct remote_record *record,
                                     struct stat *verified) {
@@ -878,6 +864,31 @@ static int remote_verify_file_bytes(bfpilot_io_t *endpoint, const char *path,
   if (!rc) rc = bfpilot_io_lstat(endpoint, path, &after);
   if (!rc && !remote_identity(&before, &after, 1)) rc = -ESTALE;
   if (!rc && verified) *verified = after;
+  return rc;
+}
+
+static int remote_finish_dav_move(struct remote_copy *copy) {
+  if (!copy->ftp_copy) {
+    job_set_current("Verifying the published destination");
+    const struct remote_record *record = remote_record_lookup(&copy->manifest, "");
+    int rc = record && record->staged ? remote_verify_file_bytes(copy->destination, copy->final, record, NULL) : -EIO;
+    if (rc) {
+      bfpilot_log("WebDAV file move destination verification failed rc=%d source=%s destination=%s",
+                  rc, copy->source_path, copy->final);
+      job_set_error("Could not verify the destination. The WebDAV source was left in place.");
+      return rc;
+    }
+  }
+  job_set_current("Removing the copied WebDAV source revision");
+  if (job_cancelled()) {
+    job_set_error("Cancelled after publishing %s. The source was left alone.", copy->final);
+    return -ECANCELED;
+  }
+  int rc = bfpilot_io_dav_remove_version(copy->source, copy->source_path, copy->moved_etag);
+  if (rc == -ESTALE)
+    job_set_error("Copied to %s. The source changed and was left alone.", copy->final);
+  else if (rc)
+    job_set_error("Copied to %s. Source removal could not be confirmed. Check both locations.", copy->final);
   return rc;
 }
 
@@ -1251,9 +1262,8 @@ static int remote_guarded_move_to_local(struct remote_copy *copy, const char *pa
   if (!rc) {
     copy->stage = stage;
     job_set_current(stage);
-    if (copy->move_ftp_file) rc = remote_record_add(&copy->manifest, "", source);
-    if (!rc) rc = remote_copy_file(copy, copy->source_path, stage, source,
-                                   copy->move_ftp_file ? copy->manifest.records : NULL);
+    rc = remote_record_add(&copy->manifest, "", source);
+    if (!rc) rc = remote_copy_file(copy, copy->source_path, stage, source, copy->manifest.records);
   }
   if (!rc && lstat(stage, &named)) rc = -errno;
   if (!rc && !remote_identity(&copy->local_output, &named, 1)) rc = -ESTALE;
@@ -1677,7 +1687,7 @@ static int remote_copy_run(struct copy_arg *arg) {
   }
   if (!rc && !renamed) {
 #ifdef BFPILOT_ENABLE_NET_READ
-    if (dav_collection || copy.move_ftp_file)
+    if (dav_collection || copy.move_dav_file || copy.move_ftp_file)
       rc = remote_collection_stage(arg->dst, stage, sizeof(stage));
     else
 #endif
