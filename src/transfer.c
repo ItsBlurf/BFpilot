@@ -3088,12 +3088,12 @@ static int form_get_arg(const char *body, const char *name, char *out, size_t ou
   return bfpilot_form_arg(body, name, out, out_size);
 }
 
-#ifdef BFPILOT_ENABLE_NET_READ
 static int optional_form_arg(const char *body, const char *name, char *out, size_t size) {
   errno = 0;
   return form_get_arg(body, name, out, size) || !errno;
 }
 
+#ifdef BFPILOT_ENABLE_NET_READ
 static int net_action_request(const http_request_t *req, const char *url, char *body) {
   bfpilot_net_record_t record = {0};
   int save = !strcmp(url, "/api/fs/net/save");
