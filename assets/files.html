@@ -2809,7 +2809,7 @@
         const sourceRoot = currentShareRoot(entryPath(entry));
         if (!sourceRoot.startsWith('/net/') || sourceRoot === root) return true;
         const protocol = entry.protocol ?? state.networkProtocol;
-        return (protocol === 'webdav' || protocol === 'ftp') && !entry.dir;
+        return protocol === 'ftp' || (protocol === 'webdav' && !entry.dir);
       });
     }
 
@@ -2827,7 +2827,7 @@
         if (state.readOnly && state.networkProtocol !== 'webdav') return false;
         return networkSources.every(entry => !entry.link &&
           (currentShareRoot(entryPath(entry)) === root ||
-            ((entry.protocol === 'webdav' || entry.protocol === 'ftp') && !entry.dir)));
+            entry.protocol === 'ftp' || (entry.protocol === 'webdav' && !entry.dir)));
       }
       return !state.readOnly || clipboard.entries.every(entry =>
         entry.dir ? state.networkActions.copyFolder : state.networkActions.upload);
@@ -3491,10 +3491,10 @@
       }
       if (verb === 'move' && entries.some(entry => {
         const protocol = entry.protocol ?? state.networkProtocol;
-        return (protocol === 'webdav' || protocol === 'ftp') && (entry.dir || entry.link) &&
-          currentShareRoot(entryPath(entry)) !== targetRoot;
+        return currentShareRoot(entryPath(entry)) !== targetRoot &&
+          ((protocol === 'ftp' && entry.link) || (protocol === 'webdav' && (entry.dir || entry.link)));
       })) {
-        toast('Use Copy for FTP or WebDAV folders headed to another connection.', 'err');
+        toast('Use Copy for WebDAV folders headed to another connection. Links require a supported connection.', 'err');
         return false;
       }
       if (verb === 'move' && ftp && !canMoveToFtp(entries, targetRoot)) {

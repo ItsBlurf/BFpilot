@@ -23,8 +23,12 @@ int main(int argc, char **argv) {
 
   bfpilot_smb_record_t smb = {.label = "Owned SMB fixture", .encrypt = 2, .user = "guest"};
   if (move_smb || smb_target) {
+    const char *user = getenv("BFPILOT_TEST_SMB_USER");
+    const char *password = getenv("BFPILOT_TEST_SMB_PASSWORD");
+    if (user) snprintf(smb.user, sizeof(smb.user), "%s", user);
+    if (password) snprintf(smb.password, sizeof(smb.password), "%s", password);
     snprintf(smb.server, sizeof(smb.server), "%s", argv[move_smb ? 9 : 10]);
-    assert(!bfpilot_smb_save(&smb, 0));
+    assert(!bfpilot_smb_save(&smb, password != NULL));
   }
   bfpilot_net_record_t target = {.label = "Owned network destination"};
   if (ftp_target || dav_target) {

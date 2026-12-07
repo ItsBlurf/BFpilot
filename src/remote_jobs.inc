@@ -14,12 +14,13 @@ struct remote_record {
 };
 struct remote_manifest {
   struct remote_record *records;
-  size_t count, capacity, names;
+  size_t count, capacity, names, longest_path;
 };
 struct remote_copy {
   bfpilot_io_t *source, *destination;
   const char *source_path, *stage, *final;
-  int moving, stage_owned, move_dav_file, move_ftp_file, ftp_collection, local_guarded_move;
+  int moving, stage_owned, move_dav_file, move_ftp_file, move_ftp_tree;
+  int ftp_collection, local_guarded_move;
   struct remote_manifest manifest;
   size_t verified_count;
   int space_checked, space_known;
@@ -66,6 +67,7 @@ static int remote_record_add(struct remote_manifest *manifest, const char *relat
     return -ENOMEM;
   manifest->records[manifest->count++] = (struct remote_record){.relative = name, .st = *st};
   manifest->names += bytes;
+  if (bytes - 1 > manifest->longest_path) manifest->longest_path = bytes - 1;
   return 0;
 }
 static int remote_record_compare(const void *a, const void *b) {
@@ -145,7 +147,10 @@ static int remote_copy_ftp_ready(void *context) {
 
 static int remote_copy_file(struct remote_copy *copy, const char *source,
                             const char *destination,
-                            const struct stat *expected) {
+                            const struct stat *expected, struct remote_record *record) {
+#ifndef BFPILOT_ENABLE_NET_READ
+  (void)record;
+#endif
   bfpilot_io_file_t *in = NULL, *out = NULL;
   unsigned char *buffer = NULL;
   int rc = 0, created = 0, streamed = 0, server_copied = 0;
@@ -212,7 +217,8 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   streamed = bfpilot_io_can_create_file(copy->destination);
   struct remote_copy_input input = {in, expected, source_identity, guarded_source, NULL};
   CSha256 digest;
-  if (copy->move_ftp_file || (copy->ftp_copy && (copy->moving || copy->move_dav_file))) {
+  if (copy->move_ftp_file || copy->move_ftp_tree ||
+      (copy->ftp_copy && (copy->moving || copy->move_dav_file))) {
     Sha256_Init(&digest);
     input.digest = &digest;
   }
@@ -223,7 +229,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
                                      expected->st_size, remote_copy_stream_read,
                                      remote_cancelled, &input);
     if (!rc) {
-      copy->manifest.records[copy->manifest.count - 1].staged = 1;
+      record->staged = 1;
       atomic_fetch_add(&g_job.written_bytes, (long)expected->st_size);
       rc = remote_copy_ftp_ready(&input);
     }
@@ -349,7 +355,6 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   }
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && input.digest) {
-    struct remote_record *record = &copy->manifest.records[copy->manifest.count - 1];
     Sha256_Final(input.digest, record->digest);
     record->staged = 1;
   }
@@ -373,7 +378,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     job_set_error("source changed during transfer: %s", source);
   if (rc) {
     atomic_fetch_add(&g_job.failed_files, 1);
-    if (created && (!streamed || !copy->stage_owned))
+    if (created && !copy->move_ftp_tree && (!streamed || !copy->stage_owned))
       (void)bfpilot_io_remove(copy->destination, destination, 0);
   } else {
     atomic_fetch_add(&g_job.done_files, 1);
@@ -397,20 +402,22 @@ static int remote_copy_entry(const char *path, const char *relative,
       return -errno;
   } else
     snprintf(destination, sizeof(destination), "%s", copy->stage);
-  rc = (copy->moving || copy->ftp_collection || copy->move_ftp_file)
-       ? remote_record_add(&copy->manifest, relative, st) : 0;
-  if (rc)
-    return rc;
+  struct remote_record *record = NULL;
+  if (copy->moving || copy->ftp_collection || copy->move_ftp_file) {
+    rc = remote_record_add(&copy->manifest, relative, st);
+    if (rc) return rc;
+    record = &copy->manifest.records[copy->manifest.count - 1];
+  }
   job_set_current(path);
   if (S_ISDIR(st->st_mode)) {
     rc = *relative ? bfpilot_io_mkdir(copy->destination, destination, 0777) : 0;
     if (copy->ftp_collection) {
-      if (!rc) copy->manifest.records[copy->manifest.count - 1].staged = 1;
+      if (!rc) record->staged = 1;
       if (rc == -ETIMEDOUT || rc == -EIO) return -EINPROGRESS;
     }
     return rc;
   }
-  return remote_copy_file(copy, path, destination, st);
+  return remote_copy_file(copy, path, destination, st, record);
 }
 struct remote_remove {
   bfpilot_io_t *endpoint;
@@ -875,11 +882,19 @@ static int remote_verify_file_bytes(bfpilot_io_t *endpoint, const char *path,
 
 static int remote_ftp_source_parent(const char *source, char parent[1024]) {
   const char *slash = strrchr(source, '/');
-  if (!slash || slash == source || strlen(source) >= 1024) return -EINVAL;
+  if (!slash || slash == source || !slash[1] || strlen(source) >= 1024) return -EINVAL;
   size_t length = (size_t)(slash - source);
   memcpy(parent, source, length);
   parent[length] = '\0';
   return 0;
+}
+
+static int remote_ftp_source_stage_paths(const char *source, char stage[1024], char staged[1024]) {
+  char parent[1024];
+  int rc = remote_ftp_source_parent(source, parent);
+  if (!rc) rc = remote_collection_stage(parent, stage, 1024);
+  if (!rc && join_path_checked(staged, 1024, stage, path_basename(source))) rc = -errno;
+  return rc;
 }
 
 static int remote_finish_ftp_source_move(struct remote_copy *copy) {
@@ -896,11 +911,8 @@ static int remote_finish_ftp_source_move(struct remote_copy *copy) {
     return rc;
   }
 
-  char parent[1024], stage[1024], staged[1024];
-  rc = remote_ftp_source_parent(copy->source_path, parent);
-  if (!rc) rc = remote_collection_stage(parent, stage, sizeof(stage));
-  if (!rc && join_path_checked(staged, sizeof(staged), stage, path_basename(copy->source_path)))
-    rc = -errno;
+  char stage[1024], staged[1024];
+  rc = remote_ftp_source_stage_paths(copy->source_path, stage, staged);
   if (rc) return rc;
   bfpilot_log("FTP move source stage planned source=%s destination=%s stage=%s",
               copy->source_path, copy->final, staged);
@@ -951,6 +963,210 @@ static int remote_finish_guarded_move(struct remote_copy *copy) {
   return copy->move_ftp_file ? remote_finish_ftp_source_move(copy) : remote_finish_dav_move(copy);
 }
 
+static int remote_sync_move_directory(const char *path, const struct stat *expected) {
+  int dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (dir < 0) return -errno;
+  struct stat current;
+  int rc = fstat(dir, &current) ? -errno : 0;
+  if (!rc && !remote_identity(expected, &current, 0)) rc = -ESTALE;
+  if (!rc) {
+    if (fsync(dir)) rc = -errno;
+    else atomic_fetch_add(&g_job.writeback_syncs, 1);
+  }
+  if (close(dir) && !rc) rc = -errno;
+  return rc;
+}
+
+static int remote_collect_ftp_move_entry(const char *path, const char *relative,
+                                         const struct stat *st, void *context) {
+  (void)path;
+  struct remote_copy *copy = context;
+  return remote_record_add(&copy->manifest, relative, st);
+}
+
+struct remote_ftp_tree_check {
+  const struct remote_manifest *manifest;
+  bfpilot_io_t *endpoint;
+  unsigned char *seen;
+  size_t count;
+  int check_bytes;
+};
+
+static int remote_check_ftp_move_entry(const char *path, const char *relative,
+                                       const struct stat *st, void *context) {
+  struct remote_ftp_tree_check *check = context;
+  const struct remote_record *record = remote_record_lookup(check->manifest, relative);
+  if (!record || !record->staged || (record->st.st_mode & S_IFMT) != (st->st_mode & S_IFMT) ||
+      (S_ISREG(st->st_mode) && st->st_size != record->st.st_size))
+    return -ESTALE;
+  size_t index = (size_t)(record - check->manifest->records);
+  if (check->seen[index]) return -EPROTO;
+  check->seen[index] = 1;
+  ++check->count;
+  if (!check->check_bytes) return 0;
+  job_set_current(path);
+  if (S_ISREG(st->st_mode))
+    return remote_verify_file_bytes(check->endpoint, path, record, NULL);
+  return bfpilot_io_remote(check->endpoint) ? 0 : remote_sync_move_directory(path, st);
+}
+
+static int remote_check_ftp_move_tree(const struct remote_manifest *manifest,
+                                      bfpilot_io_t *endpoint, const char *root, int check_bytes) {
+  unsigned char *seen = calloc(manifest->count, 1);
+  if (!seen) return -ENOMEM;
+  struct remote_ftp_tree_check check = {manifest, endpoint, seen, 0, check_bytes};
+  int rc = bfpilot_io_walk(endpoint, root, 0, remote_check_ftp_move_entry, remote_cancelled, &check);
+  if (!rc && check.count != manifest->count) rc = -ESTALE;
+  free(seen);
+  return rc;
+}
+
+static int remote_retire_ftp_move_entry(const char *path, const char *relative,
+                                        const struct stat *st, void *context) {
+  struct remote_copy *copy = context;
+  const struct remote_record *record = remote_record_lookup(&copy->manifest, relative);
+  if (!record || (record->st.st_mode & S_IFMT) != (st->st_mode & S_IFMT)) return -ESTALE;
+  if (S_ISREG(st->st_mode)) {
+    char destination[1024];
+    if (join_path_checked(destination, sizeof(destination), copy->final, relative)) return -errno;
+    int rc = remote_verify_file_bytes(copy->source, path, record, NULL);
+    if (!rc) rc = remote_verify_file_bytes(copy->destination, destination, record, NULL);
+    if (rc) return rc;
+  }
+  if (job_cancelled()) return -ECANCELED;
+  struct remote_remove remove = {.endpoint = copy->source};
+  return remote_remove_entry(path, relative, st, &remove);
+}
+
+static int remote_ftp_move_tree_path_fits(const struct remote_manifest *manifest, const char *root) {
+  size_t extra = manifest->longest_path ? 1 + manifest->longest_path : 0;
+  return strlen(root) + extra < 1024;
+}
+
+static int remote_finish_ftp_tree_move(struct remote_copy *copy, const char *stage,
+                                      const char *staged) {
+  job_set_current("Verifying the published folder");
+  int rc = remote_check_ftp_move_tree(&copy->manifest, copy->destination, copy->final, 1);
+  if (!rc) {
+    copy->verified_count = 0;
+    rc = bfpilot_io_walk(copy->source, copy->source_path, 0, remote_verify_source,
+                         remote_cancelled, copy);
+    if (!rc && copy->verified_count != copy->manifest.count) rc = -ESTALE;
+  }
+  if (rc || job_cancelled()) {
+    bfpilot_log("FTP folder move stopped before source rename rc=%d source=%s destination=%s",
+                rc ? rc : -ECANCELED, copy->source_path, copy->final);
+    job_set_error("Could not finish verifying the folders. The FTP source was left in place.");
+    return rc ? rc : -ECANCELED;
+  }
+  bfpilot_log("FTP folder move source stage planned source=%s destination=%s stage=%s entries=%zu",
+              copy->source_path, copy->final, staged, copy->manifest.count);
+  job_set_current(stage);
+  rc = bfpilot_io_mkdir(copy->source, stage, 0700);
+  if (rc) {
+    job_set_error("Could not create the FTP source staging folder. The original folder was left in place.");
+    return rc;
+  }
+  if (job_cancelled()) {
+    (void)bfpilot_io_remove(copy->source, stage, 1);
+    return -ECANCELED;
+  }
+  job_set_current(staged);
+  rc = bfpilot_io_ftp_rename_approved(copy->source, copy->source_path, staged, 0, job_cancelled);
+  if (!rc) rc = remote_check_ftp_move_tree(&copy->manifest, copy->source, staged, 0);
+  if (!rc) rc = bfpilot_io_walk(copy->source, staged, 1, remote_retire_ftp_move_entry,
+                                remote_cancelled, copy);
+  if (rc) {
+    bfpilot_log("FTP folder move source retirement incomplete rc=%d source=%s destination=%s stage=%s",
+                rc, copy->source_path, copy->final, staged);
+    job_set_error("FTP folder cleanup did not finish. Check the destination, original, and staged FTP folder in Results.");
+    return rc;
+  }
+  int cleaned = bfpilot_io_remove(copy->source, stage, 1);
+  bfpilot_log("FTP folder move verified source=%s destination=%s entries=%zu stage=%s cleanup_rc=%d",
+              copy->source_path, copy->final, copy->manifest.count, stage, cleaned);
+  job_set_current(cleaned && cleaned != -ENOENT ? stage : "Moved and verified folder");
+  return 0;
+}
+
+static int remote_transfer_ftp_move_tree(struct remote_copy *copy, const char *parent,
+                                         const struct stat *expected_parent) {
+  char stage[1024], source_stage[1024], source_staged[1024];
+  const int local = !bfpilot_io_remote(copy->destination);
+  if (copy->ftp_collection) {
+    int rc = bfpilot_io_ftp_check_tree_path(copy->destination, parent, job_cancelled);
+    if (rc) return rc;
+    bfpilot_io_enable_ftp_relay(copy->destination, copy->source);
+  }
+  int rc = bfpilot_io_walk(copy->source, copy->source_path, 0, remote_collect_ftp_move_entry,
+                           remote_cancelled, copy);
+  if (rc) return rc;
+  size_t count = copy->manifest.count;
+  struct remote_record *records = copy->manifest.records;
+  if (!count || !S_ISDIR(records[0].st.st_mode)) return -ESTALE;
+  qsort(records, count, sizeof(*records), remote_record_compare);
+  for (size_t i = 1; i < count; ++i)
+    if (!remote_record_compare(records + i - 1, records + i)) return -EPROTO;
+
+  /* A local rename can replace an empty directory. Reserve the final local
+   * directory exclusively, and report any partial contents at that path. */
+  rc = remote_ftp_source_stage_paths(copy->source_path, source_stage, source_staged);
+  if (!rc && !local) rc = remote_collection_stage(parent, stage, sizeof(stage));
+  if (rc || job_cancelled()) return rc ? rc : -ECANCELED;
+  copy->stage = local ? copy->final : stage;
+  if (!remote_ftp_move_tree_path_fits(&copy->manifest, copy->stage) ||
+      !remote_ftp_move_tree_path_fits(&copy->manifest, copy->final) ||
+      !remote_ftp_move_tree_path_fits(&copy->manifest, source_staged))
+    return -ENAMETOOLONG;
+  job_set_current(copy->stage);
+  bfpilot_log("FTP folder move output planned source=%s stage=%s destination=%s entries=%zu",
+              copy->source_path, copy->stage, copy->final, count);
+  rc = bfpilot_io_mkdir(copy->destination, copy->stage, local ? 0777 : 0700);
+  if (rc) {
+    if (rc == -EIO || rc == -ETIMEDOUT || rc == -EINPROGRESS)
+      job_set_error("Folder creation could not be confirmed. Check the path in Results before retrying.");
+    return rc;
+  }
+  records[0].staged = 1;
+
+  for (size_t i = 1; !rc && i < count; ++i) {
+    if (job_cancelled()) {
+      rc = -ECANCELED;
+      break;
+    }
+    struct remote_record *record = records + i;
+    char source[1024], destination[1024];
+    if (join_path_checked(source, sizeof(source), copy->source_path, record->relative) ||
+        join_path_checked(destination, sizeof(destination), copy->stage, record->relative)) {
+      rc = -errno;
+      break;
+    }
+    job_set_current(source);
+    if (S_ISDIR(record->st.st_mode)) {
+      rc = bfpilot_io_mkdir(copy->destination, destination, 0777);
+      if (!rc) record->staged = 1;
+    } else {
+      rc = remote_copy_file(copy, source, destination, &record->st, record);
+    }
+  }
+  if (!rc && job_cancelled()) rc = -ECANCELED;
+  if (!rc && !local) {
+    job_set_current("Publishing the complete folder");
+    rc = copy->ftp_collection
+           ? bfpilot_io_ftp_rename_approved(copy->destination, copy->stage, copy->final, 0, job_cancelled)
+           : bfpilot_io_rename(copy->destination, copy->stage, copy->final, 0);
+  }
+  if (!rc && local) rc = remote_sync_move_directory(parent, expected_parent);
+  if (rc) {
+    bfpilot_log("FTP folder move output retained rc=%d stage=%s destination=%s", rc, copy->stage, copy->final);
+    job_set_current(copy->stage);
+    job_set_error("The FTP source was left in place. Check the destination and staging path in Results.");
+    return rc;
+  }
+  atomic_store(&g_job.total_known, 1);
+  return remote_finish_ftp_tree_move(copy, source_stage, source_staged);
+}
+
 static int remote_local_publish_file(struct remote_copy *copy, int dir, const char *name) {
   if (job_cancelled()) return -ECANCELED;
   if (bfpilot_fs_linkat(AT_FDCWD, copy->stage, dir, name, 0) == 0) return 0;
@@ -991,7 +1207,8 @@ static int remote_guarded_move_to_local(struct remote_copy *copy, const char *pa
     copy->stage = stage;
     job_set_current(stage);
     if (copy->move_ftp_file) rc = remote_record_add(&copy->manifest, "", source);
-    if (!rc) rc = remote_copy_file(copy, copy->source_path, stage, source);
+    if (!rc) rc = remote_copy_file(copy, copy->source_path, stage, source,
+                                   copy->move_ftp_file ? copy->manifest.records : NULL);
   }
   if (!rc && lstat(stage, &named)) rc = -errno;
   if (!rc && !remote_identity(&copy->local_output, &named, 1)) rc = -ESTALE;
@@ -1229,6 +1446,11 @@ static int remote_copy_run(struct copy_arg *arg) {
 #endif
   if (!rc)
     rc = bfpilot_io_lstat(copy.source, arg->src, &source);
+  if (!rc && copy.move_ftp_file && S_ISDIR(source.st_mode)) {
+    copy.move_ftp_tree = 1;
+    copy.move_ftp_file = 0;
+    copy.local_guarded_move = 0;
+  }
   if (!rc && (copy.move_dav_file || copy.move_ftp_file) && !S_ISREG(source.st_mode)) {
     job_set_error("Choose a file to move between connections. Use Copy for folders.");
     rc = -ENOTSUP;
@@ -1261,7 +1483,7 @@ static int remote_copy_run(struct copy_arg *arg) {
     rc = -EPERM;
   if (!rc && !S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode))
     rc = -ENOTSUP;
-  if (!rc && !ftp_copy && !copy.local_guarded_move)
+  if (!rc && !ftp_copy && !copy.local_guarded_move && !copy.move_ftp_tree)
     rc = bfpilot_io_mkdirs(copy.destination, arg->dst, 0777);
   if (!rc)
     rc = bfpilot_io_lstat(copy.destination, arg->dst, &target);
@@ -1337,6 +1559,13 @@ static int remote_copy_run(struct copy_arg *arg) {
     atomic_store(&g_job.total_known, 0);
   }
 #ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && copy.move_ftp_tree) {
+    rc = remote_transfer_ftp_move_tree(&copy, arg->dst, &target);
+    remote_manifest_free(&copy.manifest);
+    bfpilot_io_end(copy.source);
+    bfpilot_io_end(copy.destination);
+    return rc;
+  }
   if (!rc && copy.local_guarded_move) {
     rc = remote_guarded_move_to_local(&copy, arg->dst, &target, &source);
     atomic_store(&g_job.total_known, 1);
@@ -1353,7 +1582,7 @@ static int remote_copy_run(struct copy_arg *arg) {
       if (arg->is_move)
         rc = remote_record_add(&copy.manifest, "", &source);
       if (!rc)
-        rc = remote_copy_file(&copy, arg->src, final, &source);
+        rc = remote_copy_file(&copy, arg->src, final, &source, copy.manifest.records);
     }
     if (!rc && copy.move_ftp_file) {
       rc = remote_finish_ftp_source_move(&copy);
