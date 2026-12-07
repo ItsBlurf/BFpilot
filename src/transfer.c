@@ -1673,24 +1673,36 @@ chmod_request(const http_request_t *req) {
 }
 
 static int
-pkg_info_request(const http_request_t *req) {
+pkg_preview_path(const http_request_t *req, char *resolved, size_t capacity) {
   char path_in[1024];
-  char resolved[1024];
-
-  if(!websrv_get_query_arg(req, "path", path_in, sizeof(path_in)) ||
-     !path_is_safe(path_in)) {
-    return serve_error(req, 400, "missing or unsafe path");
-  }
+  if(!websrv_get_query_arg(req, "path", path_in, sizeof(path_in)))
+    return -EINVAL;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(bfpilot_ntfs_path(path_in)) {
+    if(!bfpilot_ntfs_root_length(path_in, 1))
+      return -EINVAL;
+  } else
+#endif
+  if(!path_is_safe(path_in))
+    return -EINVAL;
   if(bfpilot_io_virtual_path(path_in)) {
-    if(bfpilot_io_validate_virtual_path(path_in))
-      return serve_error(req,400,"unsafe remote package path");
-    snprintf(resolved,sizeof(resolved),"%s",path_in);
-  } else if(path_for_list(path_in, resolved, sizeof(resolved)) != 0) {
-    return serve_error(req, 404, "path not found");
+    if(bfpilot_io_validate_virtual_path(path_in) || strlen(path_in) >= capacity)
+      return -EINVAL;
+    memcpy(resolved, path_in, strlen(path_in) + 1);
+    return 0;
   }
+  return path_for_list(path_in, resolved, capacity) ? -ENOENT : 0;
+}
 
+static int
+pkg_info_request(const http_request_t *req) {
+  char resolved[1024];
+  int rc = pkg_preview_path(req, resolved, sizeof(resolved));
+  if(rc)
+    return serve_error(req, rc == -ENOENT ? 404 : 400,
+                       rc == -ENOENT ? "path not found" : "missing or unsafe path");
   bfpilot_pkg_details_t details;
-  int rc = bfpilot_pkg_parse_details(resolved, &details);
+  rc = bfpilot_pkg_parse_details(resolved, &details);
   if(rc != 0) {
     return serve_error(req, 400, "could not read package information");
   }
@@ -1739,24 +1751,14 @@ pkg_info_request(const http_request_t *req) {
 
 static int
 pkg_icon_request(const http_request_t *req) {
-  char path_in[1024];
   char resolved[1024];
-
-  if(!websrv_get_query_arg(req, "path", path_in, sizeof(path_in)) ||
-     !path_is_safe(path_in)) {
-    return serve_error(req, 400, "missing or unsafe path");
-  }
-  if(bfpilot_io_virtual_path(path_in)) {
-    if(bfpilot_io_validate_virtual_path(path_in))
-      return serve_error(req,400,"unsafe remote package path");
-    snprintf(resolved,sizeof(resolved),"%s",path_in);
-  } else if(path_for_list(path_in, resolved, sizeof(resolved)) != 0) {
-    return serve_error(req, 404, "path not found");
-  }
-
+  int rc = pkg_preview_path(req, resolved, sizeof(resolved));
+  if(rc)
+    return serve_error(req, rc == -ENOENT ? 404 : 400,
+                       rc == -ENOENT ? "path not found" : "missing or unsafe path");
   void *icon_buf = NULL;
   size_t icon_size = 0;
-  int rc = bfpilot_pkg_read_icon(resolved, &icon_buf, &icon_size);
+  rc = bfpilot_pkg_read_icon(resolved, &icon_buf, &icon_size);
   if(rc != 0 || !icon_buf || icon_size == 0) {
     return serve_error(req, 404, "package icon not found");
   }
@@ -3183,7 +3185,7 @@ form_component_decode(const char *input, size_t input_size,
 
 
 static int
-download_collect_paths(const char *body, char ***paths_out,
+download_collect_paths(const char *body, int allow_ntfs, char ***paths_out,
                        size_t *count_out) {
   char **paths = NULL;
   size_t count = 0;
@@ -3215,12 +3217,23 @@ download_collect_paths(const char *body, char ***paths_out,
          errno = count >= BFPILOT_DOWNLOAD_MAX_PATHS ? E2BIG : EINVAL;
          return -1;
        }
-       (void)bfpilot_path_decode_byte_tokens(decoded);
+       int safe;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+       if(bfpilot_ntfs_path(decoded))
+         safe = allow_ntfs && bfpilot_ntfs_root_length(decoded, 1) != 0;
+       else
+#else
+       (void)allow_ntfs;
+#endif
+       {
+         (void)bfpilot_path_decode_byte_tokens(decoded);
+         safe = path_is_safe(decoded);
+       }
        bfpilot_io_t *endpoint = NULL;
        int path_rc = -EINVAL;
        /* Resolve shares and remote connections through their own endpoint. */
        int resolved_rc = -EINVAL;
-       if(path_is_safe(decoded)) {
+       if(safe) {
          if(bfpilot_io_virtual_path(decoded)) {
            resolved_rc = bfpilot_io_validate_virtual_path(decoded);
            if(!resolved_rc) snprintf(resolved, sizeof(resolved), "%s", decoded);
@@ -3290,7 +3303,7 @@ transfer_pkg_install_request(const http_request_t *req,
                        errno == EFBIG ? "PKG request is too large"
                                       : strerror(errno));
   }
-  if(download_collect_paths(body, &paths, &count) != 0) {
+  if(download_collect_paths(body, 0, &paths, &count) != 0) {
     int saved_errno = errno;
     free(body);
     return serve_error(req, saved_errno == E2BIG ? 413 : 400,
@@ -3354,7 +3367,7 @@ transfer_download_prepare_request(const http_request_t *req,
                        errno == EFBIG ? "download request is too large"
                                       : strerror(errno));
   }
-  if(download_collect_paths(body, &paths, &count) != 0) {
+  if(download_collect_paths(body, 1, &paths, &count) != 0) {
     int saved_errno = errno;
     free(body);
     return serve_error(req, saved_errno == E2BIG ? 413 : 400,

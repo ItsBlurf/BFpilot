@@ -2877,7 +2877,7 @@
       const operable = hasSelection && entries.every(entry => !entry.virtual);
       const writable = operable && !state.readOnly;
       const ntfsImage = state.networkProtocol === 'ntfs';
-      const canDownload = operable && (!ntfsImage || Boolean(one && !one.dir && !one.link));
+      const canDownload = operable && (!ntfsImage || entries.every(entry => !entry.link));
       el('new-folder').disabled = state.readOnly && !state.networkActions.mkdir;
       el('new-text').disabled = state.readOnly && !state.networkActions.createText;
       const uploadDisabled = state.readOnly && !state.networkActions.upload;
@@ -2900,7 +2900,7 @@
       setContextAction('install-pkg', allPackages && operable && !ntfsImage);
       el('install-pkg').textContent = pkgCount > 1 ? formatText('Install ') + pkgCount + formatText(' PKGs') : formatText('Install PKG');
       const onePkg = one && !one.dir && isPkgName(one.name);
-      setContextAction('pkg-info', !!onePkg && !ntfsImage);
+      setContextAction('pkg-info', Boolean(onePkg && operable && !one.link));
       el('chmod').disabled = ntfsImage || entries.length === 0 || entries.some(entry => entry.remote);
       setContextAction('extract', writable && entries.every(entry => !entry.dir && isArchiveName(entry.name)));
       setContextAction('delete', writable || (operable && entries.every(entry =>
@@ -3748,18 +3748,6 @@
       const entries = selectedEntries();
       if (!entries.length) {
         toast(formatText('Select files or folders'), 'err');
-        return;
-      }
-      if (state.networkProtocol === 'ntfs') {
-        const entry = entries[0];
-        if (entries.length !== 1 || entry.dir || entry.link) return;
-        const link = document.createElement('a');
-        link.href = fileUrl(entryPath(entry));
-        link.download = entry.name;
-        link.hidden = true;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
         return;
       }
       const individual = entries.length > 1 && el('download-mode').value === 'individual';
@@ -4788,7 +4776,10 @@
       if (!path) return;
       pkgModalCurrentPath = path;
       const request = ++pkgModalRequest;
-      el('pkg-modal-install').disabled = true;
+      const install = el('pkg-modal-install');
+      const installable = !path.startsWith('/@ntfs-image/');
+      install.disabled = true;
+      install.hidden = !installable;
       el('pkg-modal-icon').src = '/icon.png';
       el('pkg-modal-title').textContent = formatText('Loading ') + baseName(path) + '...';
       el('pkg-modal-subtitle').textContent = path;
@@ -4806,7 +4797,7 @@
         .then(data => {
           if (request !== pkgModalRequest) return;
           if (!data || !data.ok) throw new Error(data && data.error ? data.error : formatText('Invalid package'));
-          el('pkg-modal-install').disabled = false;
+          install.disabled = !installable;
           el('pkg-modal-title').textContent = data.title_name || baseName(path);
           el('pkg-modal-subtitle').textContent = (data.title_id ? data.title_id + ' · ' : '') + (data.platform || '');
           el('pkg-badge-platform').textContent = data.platform || 'PS4';
@@ -5142,7 +5133,7 @@
         openPath(next);
       } else if (canLaunchPayload(item)) {
         launchPayloadPath(next);
-      } else if (state.networkProtocol !== 'ntfs' && isPkgName(item.name)) {
+      } else if (isPkgName(item.name)) {
         openPkgModal(entryPath(item));
       } else if (canEdit(item)) {
         openEditor(next);

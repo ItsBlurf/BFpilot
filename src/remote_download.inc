@@ -149,7 +149,11 @@ static int remote_download_request(const http_request_t *req, char **paths,
   struct stat first;
   int rc = bfpilot_io_endpoint(paths[0], &stream.endpoint);
   if (!rc) rc = bfpilot_io_lstat(stream.endpoint, paths[0], &first);
-  if (rc) goto done;
+  if (rc) {
+    int status = rc == -ESTALE ? 409 : rc == -ENOENT ? 404 : 503;
+    serve_error(req, status, strerror(-rc));
+    goto done;
+  }
   websrv_conn_set_keep_alive(0);
   char extra[1200];
   if (count == 1 && S_ISREG(first.st_mode)) {
