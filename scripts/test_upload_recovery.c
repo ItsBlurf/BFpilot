@@ -297,7 +297,8 @@ int main(int argc, char **argv) {
   recv_timeout = 0;
   expect_receipt(3, "failed");
   assert(strstr(response, strerror(ETIMEDOUT)) && !strstr(response, staging_path));
-  assert(g_upload.recv_ms >= 20);
+  assert(g_upload.recv_ms >= 20 && g_upload.error_code == ETIMEDOUT);
+  assert(atomic_load(&g_job.last_errno) == ETIMEDOUT);
   verify_file(data, size);
   puts("PASS idle local receive timeout releases the slot and removes the stage");
 
@@ -306,6 +307,7 @@ int main(int argc, char **argv) {
   recv_timeout = fail_stage_unlink = 0;
   expect_receipt(303, "failed");
   assert(strstr(response, staging_path) && strstr(response, strerror(EACCES)));
+  assert(atomic_load(&g_job.last_errno) == ETIMEDOUT);
   expect_receipt_after_restart(argv[0], 303, "failed", staging_path);
   FILE *retained = fopen(staging_path, "rb");
   char partial_bytes[4];
@@ -321,6 +323,7 @@ int main(int argc, char **argv) {
   expect_receipt(302, "failed");
   assert(g_upload.bytes_received == 3 && g_upload.declared_bytes == 3 && g_upload.bytes == 0);
   assert(g_upload.error_code == ENOSPC && strstr(upload_log, "declared=3 bytes_read=3 bytes_written=0"));
+  assert(atomic_load(&g_job.last_errno) == ENOSPC);
   char diagnostic_id[UPLOAD_ID_LENGTH + 1];
   request_id(302, diagnostic_id, sizeof(diagnostic_id));
   http_request_t diag_request = {.fd = -1};

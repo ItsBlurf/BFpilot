@@ -5742,7 +5742,7 @@ sync_writeback_checkpoint(int fd, unsigned long long *bytes_since_sync,
 
 #include "remote_upload.inc"
 
-static void local_upload_fail(const char *id, const char *stage,
+static void local_upload_fail(const char *id, const char *stage, int failure_errno,
                               char *error, size_t error_size) {
   const char *retained = "";
   if(unlink(stage) != 0 && errno != ENOENT) {
@@ -5756,6 +5756,7 @@ static void local_upload_fail(const char *id, const char *stage,
                 *id ? id : "-", cleanup_error, stage);
   }
   upload_receipt_update(id, UPLOAD_FAILED, error, retained);
+  errno = failure_errno;
   job_end(-1, error);
 }
 
@@ -5914,11 +5915,12 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   }
   /* Record the exclusively created stage before receiving or writing body data.
    * After restart the receipt can name it without assuming it still exists. */
-  if(upload_receipt_update(upload_id, UPLOAD_PENDING, NULL, staging_path)) {
+  int receipt_rc = upload_receipt_update(upload_id, UPLOAD_PENDING, NULL, staging_path);
+  if(receipt_rc) {
     char error[200] = "Upload temporary path could not be recorded";
     close(out);
     websrv_conn_set_keep_alive(0);
-    local_upload_fail(upload_id, staging_path, error, sizeof(error));
+    local_upload_fail(upload_id, staging_path, -receipt_rc, error, sizeof(error));
     return serve_error(req, 503, error);
   }
   apply_fchmod_0777(out);
@@ -5939,7 +5941,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   if(!buf) {
     char error[200] = "out of memory";
     close(out);
-    local_upload_fail(upload_id, staging_path, error, sizeof(error));
+    local_upload_fail(upload_id, staging_path, ENOMEM, error, sizeof(error));
     drain_body(req->fd, initial_size, content_size);
     return serve_error(req, 500, error);
   }
@@ -6118,7 +6120,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   if(failed) {
     if(receive_failed || saved_errno == ECANCELED) websrv_conn_set_keep_alive(0);
     else drain_body(req->fd, 0, remaining);
-    local_upload_fail(upload_id, staging_path, err, sizeof(err));
+    local_upload_fail(upload_id, staging_path, saved_errno, err, sizeof(err));
     errno = saved_errno;
     return serve_error(req, saved_errno == ENOSPC ? 507 : 500, err);
   }
