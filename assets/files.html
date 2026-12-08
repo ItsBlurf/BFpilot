@@ -1831,6 +1831,7 @@
         if (!response.ok || data.ok === false) {
           const error = new Error(data.error || ('HTTP ' + response.status));
           if (typeof data.stage === 'string') error.stage = data.stage;
+          if (typeof data.currentPath === 'string') error.currentPath = data.currentPath;
           throw error;
         }
         return data;
@@ -1965,7 +1966,7 @@
       }
       if (place.protocol === 'ntfs' && place.readOnly) {
         return shortSize(place.freeBytes) + formatText(' free of ') + shortSize(place.totalBytes) +
-          formatText(' (read-only)');
+          formatText(place.canMkdir ? ' (folder creation only)' : ' (read-only)');
       }
       const availableValue = Number(place.availableBytes);
       const free = Number.isFinite(availableValue) ? availableValue : Number(place.freeBytes || 0);
@@ -3700,11 +3701,23 @@
     async function makeFolder() {
       const name = prompt(formatText('Folder name'));
       if (!name) return;
+      const folder = state.path;
+      const ntfs = state.networkProtocol === 'ntfs';
+      const url = '/api/fs/mkdir?path=' + encodeURIComponent(joinPath(folder, name));
       try {
-        await api('/api/fs/mkdir?path=' + encodeURIComponent(joinPath(state.path, name)));
-        await refreshCurrentView();
+        if (ntfs) {
+          if (/[\\/]/.test(name) || name === '.' || name === '..') throw new Error(formatText('Invalid folder name'));
+          const result = await postForm(url, {});
+          if (state.path === folder) await openPath(result.currentPath, { historyMode: 'replace' });
+        } else {
+          await api(url);
+          await refreshCurrentView();
+        }
         toast(formatText('Folder created'), 'ok');
       } catch (err) {
+        if (ntfs && err.currentPath && state.path === folder) {
+          await openPath(err.currentPath, { historyMode: 'replace' });
+        }
         toast('mkdir: ' + err.message, 'err');
       }
     }

@@ -1,4 +1,5 @@
 #include "ntfs_routes.h"
+#include "diag.h"
 #include "mime.h"
 #include "ntfs_mount.h"
 #include "path_ops.h"
@@ -42,6 +43,9 @@ static int image_error(const http_request_t *req, int error) {
     case -ENOTDIR: return route_error(req, 404, "NTFS entry not found");
     case -ENODEV: return route_error(req, 404, "No NTFS image configured");
     case -EINVAL: return route_error(req, 400, "Invalid NTFS image path");
+    case -EROFS: return route_error(req, 403, "NTFS image writes are disabled");
+    case -EACCES: return route_error(req, 403, "NTFS image or folder permissions denied this operation");
+    case -ENOSPC: return route_error(req, 507, "NTFS image has insufficient space");
     case -EBUSY: return route_error(req, 503, "NTFS image is busy");
     case -ENOTSUP:
     case -EISDIR: return route_error(req, 409, "Unsupported NTFS entry");
@@ -134,6 +138,8 @@ static int listing_request(const http_request_t *req, const char *path, const ch
 #ifdef BFPILOT_ENABLE_REMOTE_PKG_INSTALL
     text(&list, "\"canInstallPackage\":true,");
 #endif
+    if (*suffix && strcmp(suffix, "/") && bfpilot_ntfs_folder_creation_enabled())
+        text(&list, "\"canMkdir\":true,");
     text(&list, "\"path\":");
     quoted(&list, path, strlen(path));
     text(&list, ",\"entries\":[");
@@ -176,6 +182,8 @@ static int stat_request(const http_request_t *req, const char *path) {
     struct listing stat = {0};
     text(&stat, "{\"ok\":true,\"readOnly\":true,\"protocol\":\"ntfs\",\"path\":");
     quoted(&stat, path, strlen(path));
+    if (entry.kind == BFNTFS_DIRECTORY && bfpilot_ntfs_folder_creation_enabled())
+        text(&stat, ",\"canMkdir\":true");
     char metadata[180];
     snprintf(metadata, sizeof(metadata),
              ",\"dir\":%s,\"mode\":%u,\"size\":%" PRIu64 ",\"mtime\":%" PRId64,
@@ -256,18 +264,51 @@ static int file_request(const http_request_t *req, const char *path) {
     return result;
 }
 
+static int mkdir_request(const http_request_t *req, const char *path) {
+    char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+    int rc = bfpilot_ntfs_mkdir(path, generation);
+    bfpilot_log("ntfs mkdir rc=%d path=%s generation=%s", rc, path, generation);
+    if (rc == -EBUSY)
+        return route_error(req, 409, "NTFS image is in use by a transfer or package source");
+    if (rc == -EBADMSG)
+        return route_error(req, 409, "NTFS image or retained package record needs inspection");
+    if (rc && (rc != -EEXIST || !generation[0]))
+        return image_error(req, rc);
+    char parent[sizeof(req->path)];
+    size_t length = (size_t)(strrchr(path, '/') - path);
+    memcpy(parent, path, length);
+    memcpy(parent + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, BFPILOT_NTFS_GENERATION_LENGTH);
+    parent[length] = 0;
+    struct listing response = {0};
+    text(&response, rc ? "{\"ok\":false,\"error\":\"A folder or file already has this name\","
+                      : "{\"ok\":true,");
+    text(&response, "\"currentPath\":");
+    quoted(&response, parent, length);
+    text(&response, "}");
+    int result = response.error ? image_error(req, response.error)
+                 : websrv_send(req->fd, rc ? 409 : 200, "application/json", response.data, response.length);
+    free(response.data);
+    return result;
+}
+
 int bfpilot_ntfs_route(const http_request_t *req, int *result) {
     char query_path[sizeof(req->path)];
     int file = bfpilot_ntfs_file_url(req->path);
     int list = !strcmp(req->path, "/api/fs/list");
     int stat = !strcmp(req->path, "/api/fs/stat");
+    int mkdir = !strcmp(req->path, "/api/fs/mkdir");
     const char *path = file ? req->path + 3 : query_path;
-    if (!file && ((!list && !stat) ||
+    if (!file && ((!list && !stat && !mkdir) ||
         !bfpilot_form_arg_raw(req->query, "path", query_path, sizeof(query_path))))
         return 0;
     const char *suffix = after_root(path);
     if (!suffix)
         return 0;
+    if (mkdir) {
+        *result = strcmp(req->method, "POST") ? route_error(req, 405, "NTFS folder creation requires POST")
+                                               : mkdir_request(req, path);
+        return 1;
+    }
     if (strcmp(req->method, "GET") && !is_head(req)) {
         *result = route_error(req, 405, "NTFS image is read-only");
         return 1;

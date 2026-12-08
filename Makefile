@@ -190,7 +190,7 @@ GEN_SRCS := $(patsubst assets/%,gen/assets/%,$(ASSETS:=.c))
 APP_ASSETS := assets-app/param.json assets-app/icon0.png assets-app/pic1.png
 
 ifneq ($(NTFS_LIBRARY),)
-WEB_SRCS += src/ntfs_image.c src/ntfs_mount.c src/ntfs_partitions.c src/ntfs_routes.c
+WEB_SRCS += src/ntfs_image.c src/ntfs_mount.c src/ntfs_partitions.c src/ntfs_routes.c src/pkg_source_journal.c
 PKG_SOURCE_INPUTS += src/ntfs_mount.c src/ntfs_mount.h src/ntfs_image.c src/ntfs_image.h src/ntfs_partitions.c src/ntfs_partitions.h src/ntfs_slate.h $(LZMA_C_DIR)/Sha256.c $(LZMA_C_DIR)/Sha256.h
 PKG_SOURCE_NTFS_ARG := --ntfs-library "$(NTFS_LIBRARY)"
 endif

@@ -1,11 +1,13 @@
 #include "ntfs_mount.h"
 #include "path_ops.h"
+#include "pkg_source_journal.h"
 
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define GENERATION_BYTES BFPILOT_NTFS_GENERATION_LENGTH
@@ -254,6 +256,51 @@ int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *entry) {
     int rc = select_generation(path);
     if (!rc)
         rc = resolve(path + length, entry);
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+int bfpilot_ntfs_folder_creation_enabled(void) {
+    const char *enabled = getenv("BFPILOT_NTFS_IMAGE_WRITABLE");
+    return enabled && !strcmp(enabled, "1");
+}
+
+static int check_package_sources(const void *root) {
+    return bfps_journal_check_image(BFPILOT_PKG_SOURCE_DIRECTORY, root,
+                                    sizeof(BFPILOT_NTFS_IMAGE_ROOT) + GENERATION_BYTES);
+}
+
+int bfpilot_ntfs_mkdir(const char *path, char next_generation[GENERATION_BYTES + 1]) {
+    next_generation[0] = 0;
+    if (!bfpilot_ntfs_folder_creation_enabled())
+        return -EROFS;
+    size_t root = bfpilot_ntfs_root_length(path, 1);
+    if (!root)
+        return -EINVAL;
+    const char *slash = strrchr(path, '/');
+    char parent[1024];
+    size_t length = (size_t)(slash - path);
+    if (length >= sizeof(parent))
+        return -ENAMETOOLONG;
+    memcpy(parent, path, length);
+    parent[length] = 0;
+
+    time_t now = time(NULL);
+    const uint64_t epoch = UINT64_C(11644473600);
+    const uint64_t units = UINT64_C(10000000);
+    if (now < 0 || (uint64_t)now > UINT64_MAX / units - epoch)
+        return -EIO;
+    uint64_t timestamp = ((uint64_t)now + epoch) * units;
+    pthread_mutex_lock(&image_lock);
+    int rc = select_generation(path);
+    struct bfntfs_entry entry;
+    if (!rc)
+        rc = resolve(parent + root, &entry);
+    if (!rc && entry.kind != BFNTFS_DIRECTORY)
+        rc = -ENOTDIR;
+    if (!rc)
+        rc = bfpilot_ntfs_image_mkdir(image, entry.id, slash + 1, strlen(slash + 1), timestamp,
+                                     check_package_sources, parent, next_generation);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }

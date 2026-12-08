@@ -90,13 +90,15 @@ static void test_image_guard(const char *path, unsigned partition) {
     assert(other >= 0 && !flock(other, LOCK_SH | LOCK_NB));
     const char *folder = "Safe Folder";
     uint64_t timestamp = UINT64_C(133485408000000000);
-    assert(bfpilot_ntfs_image_mkdir(reader, BFNTFS_ROOT, folder, strlen(folder), timestamp) == -EBUSY);
+    assert(bfpilot_ntfs_image_mkdir(reader, BFNTFS_ROOT, folder, strlen(folder), timestamp,
+                                  NULL, NULL, NULL) == -EBUSY);
     assert(!flock(other, LOCK_EX | LOCK_NB));
     struct bfntfs_entry entry;
     assert(bfpilot_ntfs_image_stat(reader, BFNTFS_ROOT, &entry) == -EBUSY);
     assert(!close(other));
     assert(bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, folder, strlen(folder), &entry) == -ENOENT);
-    assert(!bfpilot_ntfs_image_mkdir(reader, BFNTFS_ROOT, folder, strlen(folder), timestamp));
+    assert(!bfpilot_ntfs_image_mkdir(reader, BFNTFS_ROOT, folder, strlen(folder), timestamp,
+                                   NULL, NULL, NULL));
     assert(bfpilot_ntfs_image_stat(reader, BFNTFS_ROOT, &entry) == -ESTALE);
     bfpilot_ntfs_image_close(reader);
     assert(!bfpilot_ntfs_image_open(path, 512, partition, &reader));

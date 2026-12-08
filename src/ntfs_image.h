@@ -41,9 +41,13 @@ int bfpilot_ntfs_image_stat(struct bfpilot_ntfs_image *image, uint64_t id,
                            struct bfntfs_entry *out);
 
 /* Require exclusive advisory ownership of the same named regular image.
- * Existing read handles become stale as soon as the image is modified. */
+ * Run the optional check under the lock before the first write. Existing
+ * read handles become stale as soon as the image is modified. */
+typedef int (*bfpilot_ntfs_write_check)(const void *);
 int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
-                            const char *name, size_t length, uint64_t ntfs_timestamp);
+                            const char *name, size_t length, uint64_t ntfs_timestamp,
+                            bfpilot_ntfs_write_check check, const void *context,
+                            char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]);
 
 /* Returns bytes read, zero at EOF, or a negative errno. A transfer call may
  * request up to BFNTFS_MAX_READ bytes. Discard results after any error. */

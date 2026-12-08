@@ -1,10 +1,12 @@
 #include <assert.h>
 #include <sys/file.h>
 #include "ntfs_mount.h"
+#include "pkg_source_journal.h"
 #include "websrv_lite.c"
 
 /* Platform services outside the tested dispatcher fail if reached. */
 int unused_stub(void) { abort(); }
+void bfpilot_log(const char *format, ...) { (void)format; }
 
 void bfpilot_diag_mark_first_http(const char *method, const char *path) {
     (void)method;
@@ -89,8 +91,81 @@ static void test_stream_lease(const char *target, const char *path) {
     assert(!flock(writer, LOCK_EX | LOCK_NB) && !close(writer));
 }
 
+static void mkdir_url(char out[160], const char *generation, const char *name) {
+    snprintf(out, 160, "/api/fs/mkdir?path=/%%40ntfs-image/%s/%s", generation, name);
+}
+
+static void new_generation(char generation[33]) {
+    const char *next = strstr(body, "\"currentPath\":\"/@ntfs-image/");
+    assert(next);
+    next += strlen("\"currentPath\":\"/@ntfs-image/");
+    assert(strspn(next, "0123456789abcdef") == 32 && next[32] == '"');
+    assert(memcmp(generation, next, 32));
+    memcpy(generation, next, 32);
+}
+
+static void test_mkdir(const char *image_path) {
+    const char token[] = "0123456789abcdef0123456789abcdef";
+    const char journal[] = BFPILOT_PKG_SOURCE_DIRECTORY "/0123456789abcdef0123456789abcdef.src";
+    char generation[33], initial[33], target[160], source[96], list[160];
+    struct bfntfs_entry entry;
+    assert(!bfpilot_ntfs_mount_root(generation, &entry));
+    memcpy(initial, generation, sizeof(initial));
+    mkdir_url(target, generation, "New%20folder");
+    request("POST", target, NULL, 403);
+    assert(!setenv("BFPILOT_NTFS_IMAGE_WRITABLE", "1", 1));
+    request("GET", target, NULL, 405);
+
+    int reader = open(image_path, O_RDONLY);
+    assert(reader >= 0 && !flock(reader, LOCK_SH | LOCK_NB));
+    request("POST", target, NULL, 409);
+    assert(strstr(body, "in use") && !close(reader));
+
+    snprintf(source, sizeof(source), "/@ntfs-image/%s/synthetic.pkg", generation);
+    bfpilot_pkg_source_stamp_t stamp = {.size = 8192, .inode = 12, .mtime_sec = 123};
+    memcpy(stamp.header, "\177CNT", 4);
+    memcpy(stamp.header + 0x40, "EP0000-PPSA99991_00-OWNEDPKGTEST0000", 32);
+    bfps_put64(stamp.header + 0x430, 8192);
+    unsigned char data[BFPS_SOURCE_JOURNAL_MAX];
+    size_t size;
+    assert(!bfps_journal_encode(token, (uint64_t)time(NULL), source, &stamp, data, sizeof(data), &size));
+    assert(!mkdir(BFPILOT_PKG_SOURCE_DIRECTORY, 0700));
+    int fd = open(journal, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0 && write(fd, data, size) == (ssize_t)size && !close(fd));
+    request("POST", target, NULL, 409);
+    assert(strstr(body, "package source"));
+    fd = open(journal, O_WRONLY | O_TRUNC);
+    assert(fd >= 0 && write(fd, "bad", 3) == 3 && !close(fd));
+    request("POST", target, NULL, 409);
+    assert(strstr(body, "needs inspection"));
+    assert(!bfpilot_ntfs_mount_root(generation, &entry) && !strcmp(initial, generation));
+
+    assert(!bfps_journal_encode(token, 1, source, &stamp, data, sizeof(data), &size));
+    fd = open(journal, O_WRONLY | O_TRUNC);
+    assert(fd >= 0 && write(fd, data, size) == (ssize_t)size && !close(fd));
+    request("POST", target, NULL, 200);
+    new_generation(generation);
+    snprintf(list, sizeof(list), "/api/fs/list?path=/%%40ntfs-image/%s", initial);
+    request("GET", list, NULL, 409);
+    snprintf(list, sizeof(list), "/api/fs/list?path=/%%40ntfs-image/%s", generation);
+    request("GET", list, NULL, 200);
+    assert(strstr(body, "\"canMkdir\":true") && strstr(body, "New folder"));
+    mkdir_url(target, generation, "new%20folder");
+    request("POST", target, NULL, 409);
+    assert(strstr(body, "already has this name"));
+    new_generation(generation);
+    snprintf(list, sizeof(list), "/api/fs/list?path=/%%40ntfs-image/%s/New%%20folder", generation);
+    request("GET", list, NULL, 200);
+    assert(!unlink(journal) && !rmdir(BFPILOT_PKG_SOURCE_DIRECTORY));
+    puts("PASS folder creation HTTP, durable package exclusion, new generation and duplicate recovery");
+}
+
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
+    if (argc == 3 && !strcmp(argv[1], "mkdir")) {
+        test_mkdir(argv[2]);
+        return 0;
+    }
     assert(argc == 2 || argc == 6);
     const char *root_query = "/api/fs/list?path=%2F%40ntfs-image";
     if (argc == 2) {

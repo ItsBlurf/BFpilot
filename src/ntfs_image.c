@@ -215,8 +215,14 @@ static int volume_flush(void *context) {
     return rc ? (writer->io_error = -errno) : 0;
 }
 
+static void format_generation(const struct bfpilot_ntfs_image *, char *);
+
 int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
-                            const char *name, size_t length, uint64_t timestamp) {
+                            const char *name, size_t length, uint64_t timestamp,
+                            bfpilot_ntfs_write_check check, const void *context,
+                            char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+    if (generation)
+        generation[0] = 0;
     if (!image || image->busy)
         return -EBUSY;
     int rc = bfpilot_ntfs_image_check(image);
@@ -226,12 +232,15 @@ int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
     if (fd < 0)
         return -errno;
     struct bfpilot_ntfs_image writer = {
-        .path = image->path, .identity = image->identity, .extent = image->extent, .fd = fd,
+        .path = image->path, .identity = image->identity, .extent = image->extent,
+        .serial = image->serial, .fd = fd,
     };
     if (flock(fd, LOCK_EX | LOCK_NB)) {
         rc = errno == EWOULDBLOCK ? -EBUSY : -errno;
     } else {
         rc = bfpilot_ntfs_image_check(&writer);
+        if (!rc && check)
+            rc = check(context);
         if (!rc) {
             writer.scratch = malloc(BFNTFS_WRITE_WORKSPACE_BYTES);
             if (!writer.scratch)
@@ -246,8 +255,13 @@ int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
                                        parent, name, length, timestamp));
         if (writer.io_error)
             rc = writer.io_error;
-        if (!rc)
-            rc = bfpilot_ntfs_image_check(&writer);
+        if (!rc || rc == -EEXIST) {
+            int identity = bfpilot_ntfs_image_check(&writer);
+            if (identity)
+                rc = identity;
+            else if (generation)
+                format_generation(&writer, generation);
+        }
     }
     free(writer.scratch);
     close_descriptor(&writer);
@@ -316,14 +330,7 @@ void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image) {
     }
 }
 
-int bfpilot_ntfs_image_generation(struct bfpilot_ntfs_image *image,
-                                 char out[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
-    if (!out)
-        return -EINVAL;
-    out[0] = 0;
-    int rc = begin(image);
-    if (rc)
-        return rc;
+static void format_generation(const struct bfpilot_ntfs_image *image, char *out) {
     const struct stat *st = &image->identity;
     const uint64_t identity[] = {
         (uint64_t)st->st_dev, (uint64_t)st->st_ino, (uint64_t)st->st_size,
@@ -339,16 +346,27 @@ int bfpilot_ntfs_image_generation(struct bfpilot_ntfs_image *image,
     Sha256_Update(&hash, (const uint8_t *)identity, sizeof(identity));
     Sha256_Update(&hash, (const uint8_t *)image->path, strlen(image->path));
     Sha256_Final(&hash, digest);
-    rc = finish(image, BFNTFS_OK);
-    if (rc)
-        return rc;
     static const char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < BFPILOT_NTFS_GENERATION_LENGTH / 2; i++) {
         out[2 * i] = hex[digest[i] >> 4];
         out[2 * i + 1] = hex[digest[i] & 15];
     }
     out[BFPILOT_NTFS_GENERATION_LENGTH] = 0;
-    return 0;
+}
+
+int bfpilot_ntfs_image_generation(struct bfpilot_ntfs_image *image,
+                                 char out[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+    if (!out)
+        return -EINVAL;
+    out[0] = 0;
+    int rc = begin(image);
+    if (rc)
+        return rc;
+    format_generation(image, out);
+    rc = finish(image, BFNTFS_OK);
+    if (rc)
+        out[0] = 0;
+    return rc;
 }
 
 int bfpilot_ntfs_image_info(struct bfpilot_ntfs_image *image, int scan_free,

@@ -12,6 +12,8 @@ struct bfpilot_ntfs_lease;
 /* Pin the current image generation against cooperating writers. */
 int bfpilot_ntfs_lease_acquire(const char *path, struct bfpilot_ntfs_lease **);
 void bfpilot_ntfs_lease_release(struct bfpilot_ntfs_lease *);
+int bfpilot_ntfs_folder_creation_enabled(void);
+int bfpilot_ntfs_mkdir(const char *path, char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]);
 /* Scan once per generation. The path must identify the volume root. */
 int bfpilot_ntfs_mount_space(const char *path, struct bfntfs_info *);
 /* IDs are valid only under the generation from which they were resolved. */

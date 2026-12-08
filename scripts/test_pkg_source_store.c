@@ -37,11 +37,11 @@ int main(void) {
   bfps_store_release(&handle);empty();
   assert(!bfps_store_register(path,&stamp,token));restart();
   assert(!bfps_store_acquire(token,&handle));assert(!strcmp(handle.path,path));assert(!memcmp(&handle.stamp,&stamp,sizeof(stamp)));
-  clock_value+=SOURCE_IDLE_SECONDS+1;bfps_store_expire();bfps_store_stats(&records,&refs);assert(records==1&&refs==1);
+  clock_value+=BFPS_SOURCE_IDLE_SECONDS+1;bfps_store_expire();bfps_store_stats(&records,&refs);assert(records==1&&refs==1);
   bfps_store_touch(&handle);bfps_store_release(&handle);restart();
   assert(!bfps_store_acquire(token,&handle));bfps_store_release(&handle);
   clock_value-=1000000;bfps_store_expire();assert(!bfps_store_acquire(token,&handle));bfps_store_release(&handle);
-  clock_value+=1000000+SOURCE_IDLE_SECONDS+1;bfps_store_expire();empty();
+  clock_value+=1000000+BFPS_SOURCE_IDLE_SECONDS+1;bfps_store_expire();empty();
   for(unsigned i=0;i<BFPILOT_PKG_SOURCE_MAX_RECORDS;i++)assert(!bfps_store_register(path,&stamp,token));
   assert(bfps_store_register(path,&stamp,token)==-ENOSPC);
   bfps_store_stats(&records,&refs);assert(records==4096&&!refs);restart();

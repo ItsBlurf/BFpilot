@@ -4,6 +4,7 @@
 #include "diag.h"
 #include "fs_at.h"
 #include "paths.h"
+#include "pkg_source_journal.h"
 #include "random_bytes.h"
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
 #include "ntfs_mount.h"
@@ -22,11 +23,9 @@
 #include <time.h>
 #include <unistd.h>
 #ifndef SOURCE_DIRECTORY
-#define SOURCE_DIRECTORY BFPILOT_DATA_DIR "/pkg-sources"
+#define SOURCE_DIRECTORY BFPILOT_PKG_SOURCE_DIRECTORY
 #endif
-#define SOURCE_IDLE_SECONDS (24ULL * 60 * 60)
 #define SOURCE_TOUCH_SECONDS (10ULL * 60)
-#define SOURCE_JOURNAL_MAX (56U + BFPILOT_PKG_SOURCE_REGISTER_MAX)
 typedef struct source_entry {
   int used, retired;
   unsigned refs;
@@ -59,18 +58,6 @@ static uint64_t now_seconds(void) {
   time_t value = time(NULL);
   return value < 0 ? 0 : (uint64_t)value;
 }
-static int exact_read(int fd, void *data, size_t size) {
-  size_t done = 0;
-  while (done < size) {
-    ssize_t n = read(fd, (unsigned char *)data + done, size - done);
-    if (n < 0 && errno == EINTR)
-      continue;
-    if (n <= 0)
-      return n < 0 ? -errno : -EIO;
-    done += (size_t)n;
-  }
-  return 0;
-}
 static int exact_write(int fd, const void *data, size_t size) {
   size_t done = 0;
   while (done < size) {
@@ -84,7 +71,7 @@ static int exact_write(int fd, const void *data, size_t size) {
   return 0;
 }
 static int save_entry(source_entry_t *entry) {
-  unsigned char encoded[SOURCE_JOURNAL_MAX];
+  unsigned char encoded[BFPS_SOURCE_JOURNAL_MAX];
   size_t size;
   int rc = bfps_journal_encode(entry->token, entry->seen, entry->path,
                                &entry->stamp, encoded, sizeof(encoded), &size);
@@ -125,7 +112,7 @@ static int delete_entry(source_entry_t *entry) {
 }
 static int expired(const source_entry_t *entry, uint64_t now) {
   return entry->used && !entry->retired && !entry->refs && now >= entry->seen &&
-         now - entry->seen > SOURCE_IDLE_SECONDS;
+         now - entry->seen > BFPS_SOURCE_IDLE_SECONDS;
 }
 static int secure_random(unsigned char data[16]) {
   /* Unlike an unchecked PRNG seed fallback, report entropy-source failure. */
@@ -171,43 +158,21 @@ int bfps_store_init(void) {
         rc = -errno;
       break;
     }
-    if (++scanned > BFPILOT_PKG_SOURCE_MAX_RECORDS * 4U) {
+    if (++scanned > BFPS_SOURCE_SCAN_MAX) {
       rc = -E2BIG;
       break;
     }
-    size_t length = strlen(item->d_name);
-    if (length != 36 || strcmp(item->d_name + 32, ".src") ||
-        !bfps_token_valid(item->d_name, 32))
+    if (!bfps_journal_filename(item->d_name))
       continue;
     if (count == BFPILOT_PKG_SOURCE_MAX_RECORDS) {
       rc = -E2BIG;
       break;
     }
-    int fd =
-        bfpilot_fs_openat(directory, item->d_name, O_RDONLY | O_NOFOLLOW, 0);
-    if (fd < 0) {
-      bfpilot_log("pkg source: cannot read retained record errno=%d", errno);
-      continue;
-    }
-    struct stat file;
-    unsigned char data[SOURCE_JOURNAL_MAX];
     source_entry_t candidate;
     memset(&candidate, 0, sizeof(candidate));
-    int loaded = fstat(fd, &file) ? -errno : 0;
-    if (!loaded && (!S_ISREG(file.st_mode) || (file.st_mode & 077) ||
-                    file.st_size < 0 || (uint64_t)file.st_size > sizeof(data) ||
-                    (file.st_uid != geteuid() && file.st_uid != 0)))
-      loaded = -EINVAL;
-    if (!loaded)
-      loaded = exact_read(fd, data, (size_t)file.st_size);
-    if (close(fd) && !loaded)
-      loaded = -errno;
-    if (!loaded)
-      loaded = bfps_journal_decode(data, (size_t)file.st_size, candidate.token,
-                                   &candidate.seen, candidate.path,
-                                   sizeof(candidate.path), &candidate.stamp);
-    if (!loaded && memcmp(candidate.token, item->d_name, 32))
-      loaded = -EINVAL;
+    int loaded = bfps_journal_read_at(directory, item->d_name, candidate.token,
+                                      &candidate.seen, candidate.path,
+                                      sizeof(candidate.path), &candidate.stamp);
     if (loaded) {
       bfpilot_log(
           "pkg source: invalid retained record kept for inspection rc=%d",

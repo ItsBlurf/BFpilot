@@ -166,6 +166,7 @@ cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-poi
 # Exercise the HTTP request parser and dispatcher over Unix socket pairs.
 # Non-NTFS platform services are linked to an aborting stub.
 flags=(-D_GNU_SOURCE '-Dsin_len=sin_zero[0]' -DBFPILOT_ENABLE_NTFS_IMAGE=1
+    "-DBFPILOT_PKG_SOURCE_DIRECTORY=\"$fixture/pkg-sources\""
     -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections
     -fsanitize=address,undefined -fno-omit-frame-pointer -Isrc)
 cc "${flags[@]}" -c scripts/test_ntfs_routes.c -o "$fixture/http.o"
@@ -178,7 +179,8 @@ while read -r symbol; do
     esac
 done < <(nm -u "$fixture/http.o" | awk '{print $2}')
 cc "${flags[@]}" -no-pie "$fixture/http.o" src/ntfs_routes.c src/ntfs_mount.c src/ntfs_partitions.c src/ntfs_image.c \
-    src/url_codec.c src/path_ops.c src/mime.c "$sha" "$archive" -Wl,--gc-sections "${aliases[@]}" \
+    src/url_codec.c src/path_ops.c src/mime.c src/fs_at.c src/pkg_file.c src/pkg_source_codec.c src/pkg_source_journal.c \
+    "$sha" "$archive" -Wl,--gc-sections "${aliases[@]}" \
     -pthread -o "$fixture/http"
 cp --reflink=auto "$fixture/raw-512.img" "$fixture/http.img"
 cp --reflink=auto "$fixture/raw-512.img" "$fixture/http-replacement.img"
@@ -213,6 +215,11 @@ cp --reflink=auto "$fixture/ebr.img" "$fixture/http-ebr.img"
 cp --reflink=auto "$fixture/ebr.img" "$fixture/http-ebr-replacement.img"
 BFPILOT_NTFS_IMAGE_PATH="$fixture/http-ebr.img" BFPILOT_NTFS_IMAGE_PARTITION=6 \
     "$fixture/http" "$fixture/http-ebr.img" "$fixture/http-ebr-replacement.img" "$total" "$initial_free" "$initial_free"
+cp --reflink=auto "$fixture/raw-512.img" "$fixture/http-writable.img"
+env -u BFPILOT_NTFS_IMAGE_WRITABLE BFPILOT_NTFS_IMAGE_PATH="$fixture/http-writable.img" \
+    "$fixture/http" mkdir "$fixture/http-writable.img"
+ntfsfix -n "$fixture/http-writable.img"
+ntfscat "$fixture/http-writable.img" '/Résumé.txt' | cmp - "$fixture/small.bin"
 
 cc "${flags[@]}" -no-pie scripts/test_ntfs_writer.c src/ntfs_image.c src/ntfs_partitions.c \
     "$sha" "$archive" -Wl,--gc-sections -o "$fixture/writer"
