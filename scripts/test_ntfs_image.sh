@@ -213,3 +213,18 @@ cp --reflink=auto "$fixture/ebr.img" "$fixture/http-ebr.img"
 cp --reflink=auto "$fixture/ebr.img" "$fixture/http-ebr-replacement.img"
 BFPILOT_NTFS_IMAGE_PATH="$fixture/http-ebr.img" BFPILOT_NTFS_IMAGE_PARTITION=6 \
     "$fixture/http" "$fixture/http-ebr.img" "$fixture/http-ebr-replacement.img" "$total" "$initial_free" "$initial_free"
+
+cc "${flags[@]}" -no-pie scripts/test_ntfs_writer.c src/ntfs_image.c src/ntfs_partitions.c \
+    "$sha" "$archive" -Wl,--gc-sections -o "$fixture/writer"
+for kind in writable hibernated failed-flush guarded; do
+    cp --reflink=auto "$fixture/raw-512.img" "$fixture/$kind.img"
+done
+python3 -c 'import sys; sys.stdout.buffer.write(b"HIBR" + bytes(4092))' > "$fixture/hiber"
+ntfscp "$fixture/hibernated.img" "$fixture/hiber" '/HiBeRfIl.SyS'
+sha256sum "$fixture/dirty.img" "$fixture/hibernated.img" > "$fixture/write-refusal.sha"
+cp --reflink=auto "$fixture/ebr.img" "$fixture/guarded-ebr.img"
+"$fixture/writer" "$fixture"/{writable,dirty,hibernated,failed-flush,guarded,guarded-ebr}.img
+sha256sum -c "$fixture/write-refusal.sha"
+ntfsfix -n "$fixture/writable.img"
+ntfscat "$fixture/writable.img" '/Résumé.txt' | cmp - "$fixture/small.bin"
+ntfsls -p '/Équipe' "$fixture/writable.img" | grep -Fx '資料'

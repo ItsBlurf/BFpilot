@@ -6,6 +6,7 @@
 
 #define BFNTFS_ROOT UINT64_C(0)
 #define BFNTFS_WORKSPACE_BYTES (512u * 1024u)
+#define BFNTFS_WRITE_WORKSPACE_BYTES (2u * 1024u * 1024u)
 #define BFNTFS_MAX_READ (2u * 1024u * 1024u)
 
 enum bfntfs_status {
@@ -19,6 +20,9 @@ enum bfntfs_status {
     BFNTFS_NOT_DIRECTORY,
     BFNTFS_IS_DIRECTORY,
     BFNTFS_CANCELLED,
+    BFNTFS_EXISTS,
+    BFNTFS_NO_SPACE,
+    BFNTFS_ACCESS_DENIED,
 };
 
 enum bfntfs_kind { BFNTFS_FILE = 1, BFNTFS_DIRECTORY, BFNTFS_REPARSE };
@@ -35,6 +39,21 @@ struct bfntfs_source {
     bfntfs_read_at read;
     uint64_t length;
 };
+
+typedef int (*bfntfs_write_at)(void *, uint64_t, const void *, size_t);
+typedef int (*bfntfs_flush)(void *);
+
+/* The exclusive owner must keep the volume identity stable through the call.
+ * Callbacks perform complete writes and durable flushes or return nonzero.
+ * Writable admission reads the journal before the first write. */
+struct bfntfs_write_source {
+    struct bfntfs_source source;
+    bfntfs_write_at write;
+    bfntfs_flush flush;
+};
+
+int bfntfs_mkdir(const struct bfntfs_write_source *, void *, size_t, uint64_t parent,
+                 const char *, size_t, uint64_t ntfs_timestamp);
 
 struct bfntfs_info {
     uint64_t serial;

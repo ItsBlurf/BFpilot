@@ -37,6 +37,11 @@ int bfpilot_ntfs_image_lookup(struct bfpilot_ntfs_image *image, uint64_t parent,
 int bfpilot_ntfs_image_stat(struct bfpilot_ntfs_image *image, uint64_t id,
                            struct bfntfs_entry *out);
 
+/* Require exclusive advisory ownership of the same named regular image.
+ * Existing read handles become stale as soon as the image is modified. */
+int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
+                            const char *name, size_t length, uint64_t ntfs_timestamp);
+
 /* Returns bytes read, zero at EOF, or a negative errno. A transfer call may
  * request up to BFNTFS_MAX_READ bytes. Discard results after any error. */
 ssize_t bfpilot_ntfs_image_pread(struct bfpilot_ntfs_image *image, uint64_t id, uint64_t at,

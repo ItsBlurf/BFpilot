@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,12 +23,17 @@ struct bfpilot_ntfs_image {
     int io_error;
     uint64_t serial;
     bool busy;
+    bool read_locked;
 };
 
-static bool same_image(const struct stat *before, const struct stat *after) {
+static bool same_file(const struct stat *before, const struct stat *after) {
     return S_ISREG(after->st_mode) && after->st_nlink &&
            before->st_dev == after->st_dev && before->st_ino == after->st_ino &&
-           before->st_size == after->st_size &&
+           before->st_size == after->st_size;
+}
+
+static bool same_image(const struct stat *before, const struct stat *after) {
+    return same_file(before, after) &&
            before->st_ctim.tv_sec == after->st_ctim.tv_sec &&
            before->st_ctim.tv_nsec == after->st_ctim.tv_nsec &&
            before->st_mtim.tv_sec == after->st_mtim.tv_sec &&
@@ -39,6 +45,7 @@ static void close_descriptor(struct bfpilot_ntfs_image *image) {
         close(image->fd);
         image->fd = -1;
     }
+    image->read_locked = false;
 }
 
 int bfpilot_ntfs_image_check(struct bfpilot_ntfs_image *image) {
@@ -91,6 +98,9 @@ static int slate_status(int status) {
     case BFNTFS_NOT_DIRECTORY: return -ENOTDIR;
     case BFNTFS_IS_DIRECTORY: return -EISDIR;
     case BFNTFS_CANCELLED: return -ECANCELED;
+    case BFNTFS_EXISTS: return -EEXIST;
+    case BFNTFS_NO_SPACE: return -ENOSPC;
+    case BFNTFS_ACCESS_DENIED: return -EACCES;
     default: return -EIO;
     }
 }
@@ -103,6 +113,14 @@ static int begin(struct bfpilot_ntfs_image *image) {
     int rc = bfpilot_ntfs_image_check(image);
     if (rc)
         return rc;
+    if (!flock(image->fd, LOCK_SH | LOCK_NB)) {
+        image->read_locked = true;
+        rc = bfpilot_ntfs_image_check(image);
+        if (rc)
+            return rc;
+    } else if (errno != ENOTSUP && errno != EOPNOTSUPP) {
+        return errno == EWOULDBLOCK ? -EBUSY : -errno;
+    }
     image->busy = true;
     image->io_error = 0;
     return 0;
@@ -111,6 +129,13 @@ static int begin(struct bfpilot_ntfs_image *image) {
 static int finish(struct bfpilot_ntfs_image *image, int status) {
     image->busy = false;
     int rc = bfpilot_ntfs_image_check(image);
+    if (image->read_locked) {
+        image->read_locked = false;
+        if (!rc && flock(image->fd, LOCK_UN)) {
+            rc = -errno;
+            close_descriptor(image);
+        }
+    }
     if (rc)
         return rc;
     if (image->io_error) {
@@ -118,6 +143,86 @@ static int finish(struct bfpilot_ntfs_image *image, int status) {
         return image->io_error;
     }
     return slate_status(status);
+}
+
+static int volume_write(void *context, uint64_t at, const void *data, size_t length) {
+    struct bfpilot_ntfs_image *writer = context;
+    if (writer->io_error)
+        return writer->io_error;
+    int rc = bfpilot_ntfs_image_check(writer);
+    if (rc)
+        return writer->io_error = rc;
+    if (at > writer->extent.length || length > writer->extent.length - at)
+        return writer->io_error = -EINVAL;
+    uint64_t offset = writer->extent.start + at;
+    size_t used = 0;
+    while (used < length) {
+        ssize_t n = pwrite(writer->fd, (const char *)data + used, length - used,
+                           (off_t)(offset + used));
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return writer->io_error = n < 0 ? -errno : -EIO;
+        used += (size_t)n;
+    }
+    struct stat descriptor, named;
+    if (fstat(writer->fd, &descriptor) || lstat(writer->path, &named) ||
+        !same_file(&writer->identity, &descriptor) || !same_image(&descriptor, &named))
+        return writer->io_error = -ESTALE;
+    writer->identity = descriptor;
+    return 0;
+}
+
+static int volume_flush(void *context) {
+    struct bfpilot_ntfs_image *writer = context;
+    if (writer->io_error)
+        return writer->io_error;
+    int rc = bfpilot_ntfs_image_check(writer);
+    if (rc)
+        return writer->io_error = rc;
+    do {
+        rc = fsync(writer->fd);
+    } while (rc && errno == EINTR);
+    return rc ? (writer->io_error = -errno) : 0;
+}
+
+int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
+                            const char *name, size_t length, uint64_t timestamp) {
+    if (!image || image->busy)
+        return -EBUSY;
+    int rc = bfpilot_ntfs_image_check(image);
+    if (rc)
+        return rc;
+    int fd = open(image->path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    struct bfpilot_ntfs_image writer = {
+        .path = image->path, .identity = image->identity, .extent = image->extent, .fd = fd,
+    };
+    if (flock(fd, LOCK_EX | LOCK_NB)) {
+        rc = errno == EWOULDBLOCK ? -EBUSY : -errno;
+    } else {
+        rc = bfpilot_ntfs_image_check(&writer);
+        if (!rc) {
+            writer.scratch = malloc(BFNTFS_WRITE_WORKSPACE_BYTES);
+            if (!writer.scratch)
+                rc = -ENOMEM;
+        }
+    }
+    if (!rc) {
+        struct bfntfs_write_source backing = {
+            {&writer, volume_read, writer.extent.length}, volume_write, volume_flush,
+        };
+        rc = slate_status(bfntfs_mkdir(&backing, writer.scratch, BFNTFS_WRITE_WORKSPACE_BYTES,
+                                       parent, name, length, timestamp));
+        if (writer.io_error)
+            rc = writer.io_error;
+        if (!rc)
+            rc = bfpilot_ntfs_image_check(&writer);
+    }
+    free(writer.scratch);
+    close_descriptor(&writer);
+    return rc;
 }
 
 int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,

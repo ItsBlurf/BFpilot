@@ -1,5 +1,7 @@
 #![no_std]
 
+mod writer;
+
 use core::char::decode_utf16;
 use core::ffi::{c_char, c_int, c_void};
 use core::panic::PanicInfo;
@@ -37,6 +39,9 @@ enum Status {
     NotDirectory,
     IsDirectory,
     Cancelled,
+    Exists,
+    NoSpace,
+    AccessDenied,
 }
 
 impl From<Error> for Status {
@@ -45,6 +50,9 @@ impl From<Error> for Status {
             Error::Io => Status::Io,
             Error::Unsupported => Status::Unsupported,
             Error::NotFound => Status::NoEntry,
+            Error::Exists => Status::Exists,
+            Error::NoSpace => Status::NoSpace,
+            Error::AccessDenied | Error::NotPermitted => Status::AccessDenied,
             _ => Status::InvalidImage,
         }
     }

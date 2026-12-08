@@ -50,7 +50,7 @@ NTFS_RUST_TARGET := x86_64-unknown-freebsd
 NTFS_TARGET_DIR := build/internal/slate-target
 NTFS_MANIFEST := src/ntfs_slate/Cargo.toml
 NTFS_LIBRARY := $(NTFS_TARGET_DIR)/$(NTFS_RUST_TARGET)/release/libbfpilot_slate_ro.a
-NTFS_INPUTS := $(NTFS_MANIFEST) src/ntfs_slate/Cargo.lock src/ntfs_slate/src/lib.rs
+NTFS_INPUTS := $(NTFS_MANIFEST) src/ntfs_slate/Cargo.lock $(wildcard src/ntfs_slate/src/*.rs)
 NTFS_INPUTS += third_party/slate-ntfs/Cargo.toml $(wildcard third_party/slate-ntfs/src/*.rs third_party/slate-ntfs/src/*/*.rs)
 endif
 
