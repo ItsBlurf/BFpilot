@@ -19,6 +19,9 @@ int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partitio
                            struct bfpilot_ntfs_image **out);
 void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image);
 
+/* Recheck descriptor and path identity without reading volume metadata. */
+int bfpilot_ntfs_image_check(struct bfpilot_ntfs_image *image);
+
 /* Stable across independent readers of the same unchanged configured image.
  * Refuses an image whose descriptor or path no longer matches. */
 int bfpilot_ntfs_image_generation(struct bfpilot_ntfs_image *image,

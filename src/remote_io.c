@@ -623,7 +623,8 @@ ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
     return -EINVAL;
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   if (file->endpoint->ntfs_image) {
-    ssize_t count = bfpilot_ntfs_read_entry(file->ntfs_id, (uint64_t)file->ntfs_offset, data, size);
+    ssize_t count = bfpilot_ntfs_read_entry(file->endpoint->prefix, file->ntfs_id,
+                                            (uint64_t)file->ntfs_offset, data, size);
     if (count > 0)
       file->ntfs_offset += count;
     return count;
@@ -679,7 +680,7 @@ int bfpilot_io_fstat(bfpilot_io_file_t *file, struct stat *out) {
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   if (file->endpoint->ntfs_image) {
     struct bfntfs_entry entry;
-    int rc = bfpilot_ntfs_stat_entry(file->ntfs_id, &entry);
+    int rc = bfpilot_ntfs_stat_entry(file->endpoint->prefix, file->ntfs_id, &entry);
     return rc ? rc : ntfs_stat(file->endpoint, &entry, out);
   }
 #endif
@@ -1016,7 +1017,7 @@ int bfpilot_io_opendir(bfpilot_io_t *endpoint, const char *path,
       rc = ntfs_resolve(endpoint, path, &entry);
       if (!rc) {
         dir->ntfs_id = entry.id;
-        rc = bfpilot_ntfs_list_entries(entry.id, ntfs_row, &snapshot);
+        rc = bfpilot_ntfs_list_entries(endpoint->prefix, entry.id, ntfs_row, &snapshot);
       }
       if (rc == -ECANCELED && snapshot.error)
         rc = snapshot.error;
@@ -1135,7 +1136,7 @@ int bfpilot_io_closedir(bfpilot_io_dir_t *dir) {
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
     if (dir->endpoint->ntfs_image) {
       struct bfntfs_entry entry;
-      rc = bfpilot_ntfs_stat_entry(dir->ntfs_id, &entry);
+      rc = bfpilot_ntfs_stat_entry(dir->endpoint->prefix, dir->ntfs_id, &entry);
     }
 #endif
     free(dir->rows);

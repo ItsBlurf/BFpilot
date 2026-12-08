@@ -41,8 +41,8 @@ static void close_descriptor(struct bfpilot_ntfs_image *image) {
     }
 }
 
-static int image_check(struct bfpilot_ntfs_image *image) {
-    if (image->fd < 0)
+int bfpilot_ntfs_image_check(struct bfpilot_ntfs_image *image) {
+    if (!image || image->fd < 0)
         return -ESTALE;
     struct stat descriptor, named;
     if (fstat(image->fd, &descriptor) || lstat(image->path, &named) ||
@@ -100,7 +100,7 @@ static int begin(struct bfpilot_ntfs_image *image) {
         return -EINVAL;
     if (image->busy)
         return -EBUSY;
-    int rc = image_check(image);
+    int rc = bfpilot_ntfs_image_check(image);
     if (rc)
         return rc;
     image->busy = true;
@@ -110,7 +110,7 @@ static int begin(struct bfpilot_ntfs_image *image) {
 
 static int finish(struct bfpilot_ntfs_image *image, int status) {
     image->busy = false;
-    int rc = image_check(image);
+    int rc = bfpilot_ntfs_image_check(image);
     if (rc)
         return rc;
     if (image->io_error) {
@@ -154,7 +154,7 @@ int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partitio
     if (!image->path || !image->scratch)
         rc = -ENOMEM;
     if (!rc)
-        rc = image_check(image);
+        rc = bfpilot_ntfs_image_check(image);
     if (!rc)
         rc = bfpilot_ntfs_partition(image_read, image, (uint64_t)descriptor.st_size,
                                     sector, partition, &image->extent);

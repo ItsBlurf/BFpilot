@@ -9,11 +9,9 @@
 
 #define GENERATION_BYTES BFPILOT_NTFS_GENERATION_LENGTH
 
-static pthread_once_t mount_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t image_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct bfpilot_ntfs_image *image;
 static char generation[GENERATION_BYTES + 1];
-static int mount_error = -ENODEV;
 
 static int number_setting(const char *name, unsigned fallback, unsigned *out) {
     const char *value = getenv(name);
@@ -31,23 +29,25 @@ static int number_setting(const char *name, unsigned fallback, unsigned *out) {
     return 0;
 }
 
-static void init_image(void) {
+/* Caller holds image_lock and has retired the previous image, if any. */
+static int open_image(void) {
     const char *location = getenv("BFPILOT_NTFS_IMAGE_PATH");
     if (!location || !*location)
-        return;
+        return -ENODEV;
     unsigned sector, partition;
-    mount_error = number_setting("BFPILOT_NTFS_IMAGE_SECTOR", 512, &sector);
-    if (!mount_error)
-        mount_error = number_setting("BFPILOT_NTFS_IMAGE_PARTITION", 0, &partition);
-    if (!mount_error)
-        mount_error = bfpilot_ntfs_image_open(location, sector, partition, &image);
-    if (mount_error)
-        return;
-    mount_error = bfpilot_ntfs_image_generation(image, generation);
-    if (mount_error) {
+    int rc = number_setting("BFPILOT_NTFS_IMAGE_SECTOR", 512, &sector);
+    if (!rc)
+        rc = number_setting("BFPILOT_NTFS_IMAGE_PARTITION", 0, &partition);
+    if (!rc)
+        rc = bfpilot_ntfs_image_open(location, sector, partition, &image);
+    if (!rc)
+        rc = bfpilot_ntfs_image_generation(image, generation);
+    if (rc) {
         bfpilot_ntfs_image_close(image);
         image = NULL;
+        return rc == -ENOENT ? -ENODEV : -EIO;
     }
+    return 0;
 }
 
 static const char *after_root(const char *path) {
@@ -81,39 +81,44 @@ size_t bfpilot_ntfs_root_length(const char *path, int member) {
     return (size_t)(root_end - path);
 }
 
-int bfpilot_ntfs_mount_status(void) {
-    pthread_once(&mount_once, init_image);
-    return mount_error;
+/* Caller holds image_lock. Never replace a reachable mounted image. */
+static int refresh_image(void) {
+    if (image && !bfpilot_ntfs_image_check(image))
+        return 0;
+    bfpilot_ntfs_image_close(image);
+    image = NULL;
+    return open_image();
 }
 
 int bfpilot_ntfs_mount_root(char out[GENERATION_BYTES + 1], struct bfntfs_entry *entry) {
-    int rc = bfpilot_ntfs_mount_status();
-    if (rc)
-        return rc;
     pthread_mutex_lock(&image_lock);
-    rc = bfpilot_ntfs_image_stat(image, BFNTFS_ROOT, entry);
+    int rc = refresh_image();
+    if (!rc)
+        rc = bfpilot_ntfs_image_stat(image, BFNTFS_ROOT, entry);
     if (!rc)
         memcpy(out, generation, sizeof(generation));
     pthread_mutex_unlock(&image_lock);
     return rc;
 }
 
-/* Caller holds image_lock. Every intermediate entry is opened by sequence-
- * numbered identity to keep reparse points and stale IDs out of the walk. */
-static int resolve(const char *path, struct bfntfs_entry *out) {
-    if (*path != '/')
+/* Caller holds image_lock. This check never changes the selected image. */
+static int match_generation(const char *path) {
+    const char *suffix = after_root(path);
+    if (!suffix || *suffix++ != '/' ||
+        strspn(suffix, "0123456789abcdef") != GENERATION_BYTES ||
+        (suffix[GENERATION_BYTES] && suffix[GENERATION_BYTES] != '/'))
         return -EINVAL;
-    const char *next = strchr(++path, '/');
-    size_t length = next ? (size_t)(next - path) : strlen(path);
-    if (length != GENERATION_BYTES || strspn(path, "0123456789abcdef") != length)
-        return -EINVAL;
-    if (memcmp(path, generation, GENERATION_BYTES))
-        return -ESTALE;
+    return image && !memcmp(suffix, generation, GENERATION_BYTES) ? 0 : -ESTALE;
+}
+
+/* Every intermediate entry is opened by sequence-numbered identity to keep
+ * reparse points and stale IDs out of the walk. */
+static int resolve(const char *next, struct bfntfs_entry *out) {
     uint64_t id = BFNTFS_ROOT;
-    while (next && next[1]) {
-        path = next + 1;
+    while (next && *next && next[1]) {
+        const char *path = next + 1;
         next = strchr(path, '/');
-        length = next ? (size_t)(next - path) : strlen(path);
+        size_t length = next ? (size_t)(next - path) : strlen(path);
         int rc = bfpilot_ntfs_image_lookup(image, id, path, length, out);
         if (rc)
             return rc;
@@ -123,35 +128,49 @@ static int resolve(const char *path, struct bfntfs_entry *out) {
 }
 
 int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *entry) {
-    if (!bfpilot_ntfs_root_length(path, 0))
+    size_t length = bfpilot_ntfs_root_length(path, 0);
+    if (!length || !entry)
         return -EINVAL;
-    int rc = bfpilot_ntfs_mount_status();
-    if (rc)
-        return rc;
     pthread_mutex_lock(&image_lock);
-    rc = resolve(after_root(path), entry);
+    int rc = match_generation(path);
+    if (rc == -ESTALE) {
+        int had_image = image != NULL;
+        rc = refresh_image();
+        if (!rc)
+            rc = match_generation(path);
+        else if (had_image)
+            rc = -ESTALE;
+    }
+    if (!rc)
+        rc = resolve(path + length, entry);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }
 
-int bfpilot_ntfs_stat_entry(uint64_t id, struct bfntfs_entry *entry) {
+int bfpilot_ntfs_stat_entry(const char *path, uint64_t id, struct bfntfs_entry *entry) {
     pthread_mutex_lock(&image_lock);
-    int rc = bfpilot_ntfs_image_stat(image, id, entry);
+    int rc = match_generation(path);
+    if (!rc)
+        rc = bfpilot_ntfs_image_stat(image, id, entry);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }
 
-int bfpilot_ntfs_list_entries(uint64_t id, bfntfs_visit visit, void *context) {
+int bfpilot_ntfs_list_entries(const char *path, uint64_t id, bfntfs_visit visit, void *context) {
     pthread_mutex_lock(&image_lock);
-    int rc = bfpilot_ntfs_image_list(image, id, visit, context);
+    int rc = match_generation(path);
+    if (!rc)
+        rc = bfpilot_ntfs_image_list(image, id, visit, context);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }
 
-ssize_t bfpilot_ntfs_read_entry(uint64_t id, uint64_t offset, void *buf, size_t size) {
+ssize_t bfpilot_ntfs_read_entry(const char *path, uint64_t id, uint64_t offset, void *buf, size_t size) {
     size_t want = size < BFNTFS_MAX_READ ? size : BFNTFS_MAX_READ;
     pthread_mutex_lock(&image_lock);
-    ssize_t got = bfpilot_ntfs_image_pread(image, id, offset, buf, want);
+    ssize_t got = match_generation(path);
+    if (!got)
+        got = bfpilot_ntfs_image_pread(image, id, offset, buf, want);
     pthread_mutex_unlock(&image_lock);
     return got;
 }

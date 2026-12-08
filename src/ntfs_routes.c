@@ -148,7 +148,7 @@ static int listing_request(const http_request_t *req, const char *path, const ch
     } else {
         rc = bfpilot_ntfs_resolve(path, &target);
         if (!rc)
-            rc = bfpilot_ntfs_list_entries(target.id, add_entry, &list);
+            rc = bfpilot_ntfs_list_entries(path, target.id, add_entry, &list);
     }
     text(&list, "]}");
     if (list.error && (!rc || rc == -ECANCELED))
@@ -178,9 +178,9 @@ static int stat_request(const http_request_t *req, const char *path) {
     return sent;
 }
 
-static ssize_t read_chunk(uint64_t id, char *buf, size_t offset, size_t left) {
+static ssize_t read_chunk(const char *path, uint64_t id, char *buf, size_t offset, size_t left) {
     size_t want = left < STREAM_CHUNK ? left : STREAM_CHUNK;
-    ssize_t got = bfpilot_ntfs_read_entry(id, offset, buf, want);
+    ssize_t got = bfpilot_ntfs_read_entry(path, id, offset, buf, want);
     return got >= 0 && (size_t)got != want ? -EIO : got;
 }
 
@@ -207,7 +207,7 @@ static int file_request(const http_request_t *req, const char *path) {
     char *buffer = malloc(left < STREAM_CHUNK ? left : STREAM_CHUNK);
     if (!buffer)
         return image_error(req, -ENOMEM);
-    ssize_t got = read_chunk(entry.id, buffer, offset, left);
+    ssize_t got = read_chunk(path, entry.id, buffer, offset, left);
     if (got < 0) {
         free(buffer);
         return image_error(req, (int)got);
@@ -222,7 +222,7 @@ static int file_request(const http_request_t *req, const char *path) {
         left -= (size_t)got;
         if (!left)
             break;
-        got = read_chunk(entry.id, buffer, offset, left);
+        got = read_chunk(path, entry.id, buffer, offset, left);
     }
     free(buffer);
     return rc;
@@ -250,10 +250,7 @@ int bfpilot_ntfs_route(const http_request_t *req, int *result) {
         *result = route_error(req, 503, "NTFS image reader is busy");
         return 1;
     }
-    int mount_error = bfpilot_ntfs_mount_status();
-    if (mount_error)
-        *result = image_error(req, mount_error == -ENODEV ? -ENODEV : -EIO);
-    else if (file)
+    if (file)
         *result = file_request(req, path);
     else if (list)
         *result = listing_request(req, path, suffix);

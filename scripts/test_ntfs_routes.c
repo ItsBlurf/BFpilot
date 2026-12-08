@@ -70,6 +70,13 @@ int main(int argc, char **argv) {
         request("GET", root_query, NULL, atoi(argv[1]));
         return 0;
     }
+    /* The first browse can happen while the configured image is absent. */
+    char offline[4096];
+    int offline_size = snprintf(offline, sizeof(offline), "%s.offline", argv[1]);
+    assert(offline_size > 0 && (size_t)offline_size < sizeof(offline));
+    assert(!rename(argv[1], offline));
+    request("GET", root_query, NULL, 404);
+    assert(!rename(offline, argv[1]));
     request("GET", root_query, NULL, 200);
     assert(strstr(body, "\"readOnly\":true") && strstr(body, "\"protocol\":\"ntfs\""));
     assert(strstr(body, "\"displayName\":\"NTFS image\""));
@@ -134,9 +141,20 @@ int main(int argc, char **argv) {
 
     /* Ensure the old generation never silently rebinds to a new regular image. */
     assert(!rename(argv[2], argv[1]));
-    assert(bfpilot_ntfs_stat_entry(source.id, &source) == -ESTALE);
+    assert(bfpilot_ntfs_stat_entry(copy_source, source.id, &source) == -ESTALE);
     request("GET", list, NULL, 409);
     request("GET", stat, NULL, 409);
-    request("GET", root_query, NULL, 409);
-    puts("PASS actual HTTP dispatch, read-only browsing and stat, HEAD, exact ranges and bytes, reserved path and stale generation");
+    request("GET", root_query, NULL, 200);
+    name = strstr(body, "\"name\":\"");
+    assert(name);
+    name += strlen("\"name\":\"");
+    assert(memcmp(generation, name, 32));
+    unsigned char wrong = 0;
+    assert(bfpilot_ntfs_read_entry(copy_source, source.id, 0, &wrong, 1) == -ESTALE);
+    assert(bfpilot_ntfs_stat_entry(copy_source, source.id, &source) == -ESTALE);
+    snprintf(file, sizeof(file), "/fs/%%40ntfs-image/%.32s/R%%C3%%A9sum%%C3%%A9.txt", name);
+    request("GET", file, NULL, 200);
+    assert(body_size == 15 && !memcmp(body, "abc fixture xyz", 15));
+    request("GET", list, NULL, 409);
+    puts("PASS actual HTTP dispatch, read-only browsing, exact ranges, stale generation and reconnect");
 }
