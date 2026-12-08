@@ -146,8 +146,20 @@ static int remote_download_request(const http_request_t *req, char **paths,
   stream.buffer = buffer;
   stream.capacity = BFPILOT_DOWNLOAD_BUF_SIZE;
   stream.counted = 1;
+  int rc = 0;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  /* Only one image generation can be mounted in this build. Keep it
+   * pinned between TAR roots as well as inside each individual stream. */
+  struct bfpilot_ntfs_lease *ntfs_lease = NULL;
+  for (size_t i = 0; i < count; i++) {
+    if (bfpilot_ntfs_path(paths[i])) {
+      rc = bfpilot_ntfs_lease_acquire(paths[i], &ntfs_lease);
+      break;
+    }
+  }
+#endif
   struct stat first;
-  int rc = bfpilot_io_endpoint(paths[0], &stream.endpoint);
+  if (!rc) rc = bfpilot_io_endpoint(paths[0], &stream.endpoint);
   if (!rc) rc = bfpilot_io_lstat(stream.endpoint, paths[0], &first);
   if (rc) {
     int status = rc == -ESTALE ? 409 : rc == -ENOENT ? 404 : 503;
@@ -193,6 +205,9 @@ static int remote_download_request(const http_request_t *req, char **paths,
   download_free_paths(names, count);
 done:
   bfpilot_io_end(stream.endpoint);
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  bfpilot_ntfs_lease_release(ntfs_lease);
+#endif
   if (rc) errno = -rc;
   return rc ? -1 : 0;
 }

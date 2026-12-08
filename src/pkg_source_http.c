@@ -93,7 +93,11 @@ void bfps_http_serve(int fd) {
   if (!strcmp(version, "HTTP/1.1") && !seen_host) { error_reply(fd, 400, "Bad Request", 0); return; }
   bfps_source_handle_t handle;
   rc = bfps_store_acquire(token, &handle);
-  if (rc) { error_reply(fd, 404, "Not Found", 0); return; }
+  if (rc) {
+    int status = rc == -ESTALE ? 409 : rc == -ENOENT ? 404 : 503;
+    error_reply(fd, status, status == 404 ? "Not Found" : "Source Unavailable", 0);
+    return;
+  }
   bfpilot_pkg_source_range_t selected;
   if (head || if_range || (range && (strncmp(range, "bytes=", 6) || strchr(range, ',')))) range = NULL;
   rc = bfps_range_parse(range, handle.stamp.size, &selected);

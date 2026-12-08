@@ -60,6 +60,35 @@ int bfpilot_ntfs_image_check(struct bfpilot_ntfs_image *image) {
     return 0;
 }
 
+int bfpilot_ntfs_image_read_lease(struct bfpilot_ntfs_image *image, int *lease) {
+    if (!lease)
+        return -EINVAL;
+    *lease = -1;
+    int rc = bfpilot_ntfs_image_check(image);
+    if (rc)
+        return rc;
+    int fd = open(image->path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    int locked = flock(fd, LOCK_SH | LOCK_NB);
+    if (locked && errno != ENOTSUP && errno != EOPNOTSUPP) {
+        rc = errno == EWOULDBLOCK ? -EBUSY : -errno;
+    } else {
+        struct stat descriptor;
+        if (fstat(fd, &descriptor))
+            rc = -errno;
+        else if (!same_image(&image->identity, &descriptor))
+            rc = -ESTALE;
+        else
+            rc = bfpilot_ntfs_image_check(image);
+    }
+    if (rc || locked)
+        close(fd);
+    else
+        *lease = fd;
+    return rc;
+}
+
 static int image_read(void *context, uint64_t at, void *out, size_t length) {
     struct bfpilot_ntfs_image *image = context;
     uint64_t size = (uint64_t)image->identity.st_size;

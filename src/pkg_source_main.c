@@ -53,7 +53,7 @@ static void control_serve(int fd) {
     capabilities |= BFPILOT_PKG_SOURCE_NET_CAPABILITY;
 #endif
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
-    capabilities |= BFPILOT_PKG_SOURCE_NTFS_CAPABILITY;
+    capabilities |= BFPILOT_PKG_SOURCE_NTFS_CAPABILITY | BFPILOT_PKG_SOURCE_NTFS_LEASE_CAPABILITY;
 #endif
     bfps_put32(flags, capabilities);
     (void)bfps_send_frame(fd, BFPS_CAPABILITIES, flags, sizeof(flags));

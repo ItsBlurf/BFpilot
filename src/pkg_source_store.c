@@ -5,6 +5,10 @@
 #include "fs_at.h"
 #include "paths.h"
 #include "random_bytes.h"
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+#include "ntfs_mount.h"
+#include "path_ops.h"
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -29,10 +33,28 @@ typedef struct source_entry {
   uint64_t seen, persisted;
   char token[33], path[BFPILOT_PKG_SOURCE_PATH_SIZE];
   bfpilot_pkg_source_stamp_t stamp;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  struct bfpilot_ntfs_lease *lease;
+#endif
 } source_entry_t;
 static source_entry_t entries[BFPILOT_PKG_SOURCE_MAX_RECORDS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int directory = -1;
+static int hold_entry(source_entry_t *entry) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (!entry->lease && bfpilot_ntfs_path(entry->path))
+    return bfpilot_ntfs_lease_acquire(entry->path, &entry->lease);
+#else
+  (void)entry;
+#endif
+  return 0;
+}
+static void clear_entry(source_entry_t *entry) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  bfpilot_ntfs_lease_release(entry->lease);
+#endif
+  memset(entry, 0, sizeof(*entry));
+}
 static uint64_t now_seconds(void) {
   time_t value = time(NULL);
   return value < 0 ? 0 : (uint64_t)value;
@@ -98,7 +120,7 @@ static int delete_entry(source_entry_t *entry) {
     return -errno;
   entry->retired = 1;
   if (!entry->refs)
-    memset(entry, 0, sizeof(*entry));
+    clear_entry(entry);
   return 0;
 }
 static int expired(const source_entry_t *entry, uint64_t now) {
@@ -207,6 +229,11 @@ int bfps_store_init(void) {
       bfpilot_log("pkg source: expired retained record cleanup failed rc=%d",
                   removed);
     }
+    /* Keep the record even if its medium is offline. A later request can
+     * take the lease if the same generation becomes available. */
+    int held = hold_entry(&candidate);
+    if (held)
+      bfpilot_log("pkg source: retained image lease unavailable rc=%d", held);
     entries[count++] = candidate;
   }
   if (closedir(dir) && !rc)
@@ -234,7 +261,13 @@ int bfps_store_register(const char *path,
     return -ENOSPC;
   }
   source_entry_t *entry = &entries[slot];
-  memset(entry, 0, sizeof(*entry));
+  snprintf(entry->path, sizeof(entry->path), "%s", path);
+  rc = hold_entry(entry);
+  if (rc) {
+    clear_entry(entry);
+    pthread_mutex_unlock(&lock);
+    return rc;
+  }
   for (unsigned attempt = 0; attempt < 8; attempt++) {
     unsigned char random[16];
     rc = secure_random(random);
@@ -262,7 +295,6 @@ int bfps_store_register(const char *path,
       continue;
     }
     entry->stamp = *stamp;
-    snprintf(entry->path, sizeof(entry->path), "%s", path);
     entry->seen = now_seconds();
     rc = save_entry(entry);
     if (rc)
@@ -272,7 +304,7 @@ int bfps_store_register(const char *path,
     break;
   }
   if (rc)
-    memset(entry, 0, sizeof(*entry));
+    clear_entry(entry);
   pthread_mutex_unlock(&lock);
   return rc;
 }
@@ -308,6 +340,9 @@ int bfps_store_acquire(const char *token, bfps_source_handle_t *handle) {
       rc = -EBUSY;
       break;
     }
+    rc = hold_entry(entry);
+    if (rc)
+      break;
     entry->refs++;
     entry->seen = now_seconds();
     handle->slot = i;
@@ -328,7 +363,7 @@ void bfps_store_release(const bfps_source_handle_t *handle) {
   if (entry->used && entry->refs && !strcmp(entry->token, handle->token)) {
     entry->refs--;
     if (entry->retired && !entry->refs)
-      memset(entry, 0, sizeof(*entry));
+      clear_entry(entry);
   }
   pthread_mutex_unlock(&lock);
 }

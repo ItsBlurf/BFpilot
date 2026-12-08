@@ -21,6 +21,9 @@ void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image);
 
 /* Recheck descriptor and path identity without reading volume metadata. */
 int bfpilot_ntfs_image_check(struct bfpilot_ntfs_image *image);
+/* Open a separate shared lock descriptor for an operation's full lifetime.
+ * On filesystems without advisory locks, read-only access returns *fd == -1. */
+int bfpilot_ntfs_image_read_lease(struct bfpilot_ntfs_image *image, int *fd);
 
 /* Stable across independent readers of the same unchanged configured image.
  * Refuses an image whose descriptor or path no longer matches. */

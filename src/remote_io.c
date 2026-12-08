@@ -33,6 +33,9 @@ struct bfpilot_io {
   char prefix[1024];
   dev_t device;
   int ntfs_image;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  struct bfpilot_ntfs_lease *ntfs_lease;
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   bfpilot_net_t *network;
 #endif
@@ -184,6 +187,11 @@ int bfpilot_io_endpoint(const char *path, bfpilot_io_t **out) {
     bfpilot_io_t *endpoint = calloc(1, sizeof(*endpoint));
     if (!endpoint)
       return -ENOMEM;
+    int rc = bfpilot_ntfs_lease_acquire(path, &endpoint->ntfs_lease);
+    if (rc) {
+      free(endpoint);
+      return rc;
+    }
     endpoint->ntfs_image = 1;
     endpoint->device = (dev_t)0x80000000u;
     memcpy(endpoint->prefix, path, root_length);
@@ -240,6 +248,9 @@ void bfpilot_io_end(bfpilot_io_t *endpoint) {
   if (!endpoint)
     return;
   bfpilot_smb_disconnect(endpoint->session);
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  bfpilot_ntfs_lease_release(endpoint->ntfs_lease);
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   bfpilot_net_close(endpoint->network);
 #endif

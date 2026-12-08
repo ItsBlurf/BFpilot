@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <sys/file.h>
 #include "ntfs_mount.h"
 #include "websrv_lite.c"
 
@@ -62,6 +63,30 @@ static void expect_space(const char *total, const char *free_bytes) {
     snprintf(capacity, sizeof(capacity), "\"statvfs\":true,\"totalBytes\":%s,\"freeBytes\":%s,\"availableBytes\":0}",
              total, free_bytes);
     assert(strstr(body, capacity) && strstr(body, "\"readOnly\":true"));
+}
+
+static void test_stream_lease(const char *target, const char *path) {
+    int fds[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+    int capacity = 4096;
+    struct timeval timeout = {.tv_sec = 5};
+    assert(!setsockopt(fds[1], SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity)));
+    assert(!setsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)));
+    client_arg_t *arg = malloc(sizeof(*arg));
+    assert(arg);
+    arg->fd = fds[1];
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, client_thread, arg));
+    char wire[512];
+    int size = snprintf(wire, sizeof(wire),
+                        "GET %s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", target);
+    assert(size > 0 && (size_t)size < sizeof(wire) && write(fds[0], wire, (size_t)size) == size);
+    assert(read(fds[0], wire, 1) == 1 && wire[0] == 'H');
+    int writer = open(path, O_RDWR);
+    assert(writer >= 0);
+    assert(flock(writer, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK);
+    assert(!close(fds[0]) && !pthread_join(worker, NULL));
+    assert(!flock(writer, LOCK_EX | LOCK_NB) && !close(writer));
 }
 
 int main(int argc, char **argv) {
@@ -143,6 +168,7 @@ int main(int argc, char **argv) {
     assert(body_size == 1048576);
     for (size_t i = 0; i < body_size; ++i)
         assert((unsigned char)body[i] == (unsigned char)i);
+    test_stream_lease(file, argv[1]);
 
     int index = snprintf(file, sizeof(file), "/fs/@ntfs-image/%s/../escaped", generation);
     assert(index > 0 && (size_t)index < sizeof(file));

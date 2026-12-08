@@ -8,6 +8,10 @@ int bfpilot_ntfs_mount_root(char out[BFPILOT_NTFS_GENERATION_LENGTH + 1], struct
  * With member required, the generation root itself is excluded. */
 size_t bfpilot_ntfs_root_length(const char *path, int member);
 int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *);
+struct bfpilot_ntfs_lease;
+/* Pin the current image generation against cooperating writers. */
+int bfpilot_ntfs_lease_acquire(const char *path, struct bfpilot_ntfs_lease **);
+void bfpilot_ntfs_lease_release(struct bfpilot_ntfs_lease *);
 /* Scan once per generation. The path must identify the volume root. */
 int bfpilot_ntfs_mount_space(const char *path, struct bfntfs_info *);
 /* IDs are valid only under the generation from which they were resolved. */

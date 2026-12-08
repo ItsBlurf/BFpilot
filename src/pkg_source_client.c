@@ -126,7 +126,8 @@ int bfpilot_pkg_source_register(const char *path, const bfpilot_pkg_source_stamp
   int rc = bfps_register_encode(path, stamp, encoded, sizeof(encoded), &size);
   uint32_t capability = bfps_net_path(path) ? BFPILOT_PKG_SOURCE_NET_CAPABILITY : 0;
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
-  if (bfpilot_ntfs_path(path)) capability = BFPILOT_PKG_SOURCE_NTFS_CAPABILITY;
+  if (bfpilot_ntfs_path(path))
+    capability = BFPILOT_PKG_SOURCE_NTFS_CAPABILITY | BFPILOT_PKG_SOURCE_NTFS_LEASE_CAPABILITY;
 #endif
   if (!rc) rc = ensure_source(capability);
   char token[33];

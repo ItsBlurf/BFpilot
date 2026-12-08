@@ -42,6 +42,7 @@ static int image_error(const http_request_t *req, int error) {
     case -ENOTDIR: return route_error(req, 404, "NTFS entry not found");
     case -ENODEV: return route_error(req, 404, "No NTFS image configured");
     case -EINVAL: return route_error(req, 400, "Invalid NTFS image path");
+    case -EBUSY: return route_error(req, 503, "NTFS image is busy");
     case -ENOTSUP:
     case -EISDIR: return route_error(req, 409, "Unsupported NTFS entry");
     case -EFBIG: return route_error(req, 413, "NTFS listing exceeds the response size limit");
@@ -201,7 +202,7 @@ static ssize_t read_chunk(const char *path, uint64_t id, char *buf, size_t offse
     return got >= 0 && (size_t)got != want ? -EIO : got;
 }
 
-static int file_request(const http_request_t *req, const char *path) {
+static int stream_file(const http_request_t *req, const char *path) {
     struct bfntfs_entry entry;
     int rc = bfpilot_ntfs_resolve(path, &entry);
     if (rc)
@@ -243,6 +244,16 @@ static int file_request(const http_request_t *req, const char *path) {
     }
     free(buffer);
     return rc;
+}
+
+static int file_request(const http_request_t *req, const char *path) {
+    struct bfpilot_ntfs_lease *lease;
+    int rc = bfpilot_ntfs_lease_acquire(path, &lease);
+    if (rc)
+        return image_error(req, rc);
+    int result = stream_file(req, path);
+    bfpilot_ntfs_lease_release(lease);
+    return result;
 }
 
 int bfpilot_ntfs_route(const http_request_t *req, int *result) {

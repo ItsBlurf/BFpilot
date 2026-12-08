@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define GENERATION_BYTES BFPILOT_NTFS_GENERATION_LENGTH
 
@@ -15,6 +16,13 @@ static char generation[GENERATION_BYTES + 1];
 static struct bfntfs_info cached_space;
 static int space_cached;
 static int space_scanning;
+struct bfpilot_ntfs_lease {
+    struct bfpilot_ntfs_lease *next;
+    char generation[GENERATION_BYTES + 1];
+    size_t readers;
+    int fd;
+};
+static struct bfpilot_ntfs_lease *leases;
 
 static int number_setting(const char *name, unsigned fallback, unsigned *out) {
     const char *value = getenv(name);
@@ -115,6 +123,75 @@ static int match_generation(const char *path) {
     return image && !memcmp(suffix, generation, GENERATION_BYTES) ? 0 : -ESTALE;
 }
 
+/* An independent reader may need to open the requested generation first. */
+static int select_generation(const char *path) {
+    int rc = match_generation(path);
+    if (rc == -ESTALE) {
+        int had_image = image != NULL;
+        rc = refresh_image();
+        if (!rc)
+            rc = match_generation(path);
+        else if (had_image)
+            rc = -ESTALE;
+    }
+    return rc;
+}
+
+int bfpilot_ntfs_lease_acquire(const char *path, struct bfpilot_ntfs_lease **out) {
+    if (!out)
+        return -EINVAL;
+    *out = NULL;
+    if (!bfpilot_ntfs_root_length(path, 0))
+        return -EINVAL;
+    pthread_mutex_lock(&image_lock);
+    int rc = select_generation(path);
+    if (!rc)
+        rc = bfpilot_ntfs_image_check(image);
+    struct bfpilot_ntfs_lease *lease = NULL;
+    if (!rc) {
+        lease = leases;
+        while (lease && strcmp(lease->generation, generation))
+            lease = lease->next;
+        if (!lease) {
+            lease = calloc(1, sizeof(*lease));
+            if (!lease) {
+                rc = -ENOMEM;
+            } else {
+                rc = bfpilot_ntfs_image_read_lease(image, &lease->fd);
+                if (rc) {
+                    free(lease);
+                } else {
+                    memcpy(lease->generation, generation, sizeof(generation));
+                    lease->next = leases;
+                    leases = lease;
+                }
+            }
+        }
+    }
+    if (!rc) {
+        lease->readers++;
+        *out = lease;
+    }
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+void bfpilot_ntfs_lease_release(struct bfpilot_ntfs_lease *lease) {
+    if (!lease)
+        return;
+    pthread_mutex_lock(&image_lock);
+    if (!--lease->readers) {
+        struct bfpilot_ntfs_lease **link = &leases;
+        while (*link != lease)
+            link = &(*link)->next;
+        *link = lease->next;
+        if (lease->fd >= 0)
+            close(lease->fd);
+        free(lease);
+    }
+    pthread_mutex_unlock(&image_lock);
+}
+
 int bfpilot_ntfs_mount_space(const char *path, struct bfntfs_info *out) {
     pthread_mutex_lock(&image_lock);
     int rc = match_generation(path);
@@ -174,15 +251,7 @@ int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *entry) {
     if (!length || !entry)
         return -EINVAL;
     pthread_mutex_lock(&image_lock);
-    int rc = match_generation(path);
-    if (rc == -ESTALE) {
-        int had_image = image != NULL;
-        rc = refresh_image();
-        if (!rc)
-            rc = match_generation(path);
-        else if (had_image)
-            rc = -ESTALE;
-    }
+    int rc = select_generation(path);
     if (!rc)
         rc = resolve(path + length, entry);
     pthread_mutex_unlock(&image_lock);
