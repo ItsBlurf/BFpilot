@@ -57,9 +57,16 @@ static void request(const char *method, const char *target, const char *extra, i
     body_size = used - (size_t)(body - response);
 }
 
+static void expect_space(const char *total, const char *free_bytes) {
+    char capacity[100];
+    snprintf(capacity, sizeof(capacity), "\"statvfs\":true,\"totalBytes\":%s,\"freeBytes\":%s,\"availableBytes\":0}",
+             total, free_bytes);
+    assert(strstr(body, capacity) && strstr(body, "\"readOnly\":true"));
+}
+
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
-    assert(argc == 2 || argc == 3);
+    assert(argc == 2 || argc == 6);
     const char *root_query = "/api/fs/list?path=%2F%40ntfs-image";
     if (argc == 2) {
         if (!strcmp(argv[1], "generation")) {
@@ -105,9 +112,16 @@ int main(int argc, char **argv) {
     snprintf(list, sizeof(list), "%s%%2F%s", root_query, generation);
     request("GET", list, NULL, 200);
     assert(strstr(body, "Résumé.txt") && strstr(body, "Music-🎵.bin"));
+    char root_stat[180];
+    snprintf(root_stat, sizeof(root_stat), "/api/fs/stat?path=%%2F%%40ntfs-image%%2F%s%%2F", generation);
+    request("GET", root_stat, NULL, 200);
+    expect_space(argv[3], argv[4]);
+    request("GET", root_stat, NULL, 200);
+    expect_space(argv[3], argv[4]);
     snprintf(stat, sizeof(stat), "/api/fs/stat?path=%%2F%%40ntfs-image%%2F%s%%2FR%%C3%%A9sum%%C3%%A9.txt", generation);
     request("GET", stat, NULL, 200);
     assert(strstr(body, "\"size\":15") && strstr(body, "\"readOnly\":true"));
+    assert(strstr(body, "\"statvfs\":false") && !strstr(body, "\"freeBytes\""));
     request("HEAD", stat, NULL, 200);
     assert(!body_size);
 
@@ -144,6 +158,7 @@ int main(int argc, char **argv) {
     assert(bfpilot_ntfs_stat_entry(copy_source, source.id, &source) == -ESTALE);
     request("GET", list, NULL, 409);
     request("GET", stat, NULL, 409);
+    request("GET", root_stat, NULL, 409);
     request("GET", root_query, NULL, 200);
     name = strstr(body, "\"name\":\"");
     assert(name);
@@ -152,9 +167,12 @@ int main(int argc, char **argv) {
     unsigned char wrong = 0;
     assert(bfpilot_ntfs_read_entry(copy_source, source.id, 0, &wrong, 1) == -ESTALE);
     assert(bfpilot_ntfs_stat_entry(copy_source, source.id, &source) == -ESTALE);
+    snprintf(root_stat, sizeof(root_stat), "/api/fs/stat?path=%%2F%%40ntfs-image%%2F%.32s", name);
     snprintf(file, sizeof(file), "/fs/%%40ntfs-image/%.32s/R%%C3%%A9sum%%C3%%A9.txt", name);
+    request("GET", root_stat, NULL, 200);
+    expect_space(argv[3], argv[5]);
     request("GET", file, NULL, 200);
     assert(body_size == 15 && !memcmp(body, "abc fixture xyz", 15));
     request("GET", list, NULL, 409);
-    puts("PASS actual HTTP dispatch, read-only browsing, exact ranges, stale generation and reconnect");
+    puts("PASS HTTP browse, ranges, reconnect and exact generation-scoped read-only capacity");
 }

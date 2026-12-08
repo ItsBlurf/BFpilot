@@ -12,6 +12,9 @@
 static pthread_mutex_t image_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct bfpilot_ntfs_image *image;
 static char generation[GENERATION_BYTES + 1];
+static struct bfntfs_info cached_space;
+static int space_cached;
+static int space_scanning;
 
 static int number_setting(const char *name, unsigned fallback, unsigned *out) {
     const char *value = getenv(name);
@@ -29,8 +32,7 @@ static int number_setting(const char *name, unsigned fallback, unsigned *out) {
     return 0;
 }
 
-/* Caller holds image_lock and has retired the previous image, if any. */
-static int open_image(void) {
+static int open_image(struct bfpilot_ntfs_image **out, char identity[GENERATION_BYTES + 1]) {
     const char *location = getenv("BFPILOT_NTFS_IMAGE_PATH");
     if (!location || !*location)
         return -ENODEV;
@@ -38,15 +40,16 @@ static int open_image(void) {
     int rc = number_setting("BFPILOT_NTFS_IMAGE_SECTOR", 512, &sector);
     if (!rc)
         rc = number_setting("BFPILOT_NTFS_IMAGE_PARTITION", 0, &partition);
+    struct bfpilot_ntfs_image *opened = NULL;
     if (!rc)
-        rc = bfpilot_ntfs_image_open(location, sector, partition, &image);
+        rc = bfpilot_ntfs_image_open(location, sector, partition, &opened);
     if (!rc)
-        rc = bfpilot_ntfs_image_generation(image, generation);
+        rc = bfpilot_ntfs_image_generation(opened, identity);
     if (rc) {
-        bfpilot_ntfs_image_close(image);
-        image = NULL;
+        bfpilot_ntfs_image_close(opened);
         return rc == -ENOENT ? -ENODEV : -EIO;
     }
+    *out = opened;
     return 0;
 }
 
@@ -87,7 +90,8 @@ static int refresh_image(void) {
         return 0;
     bfpilot_ntfs_image_close(image);
     image = NULL;
-    return open_image();
+    space_cached = 0;
+    return open_image(&image, generation);
 }
 
 int bfpilot_ntfs_mount_root(char out[GENERATION_BYTES + 1], struct bfntfs_entry *entry) {
@@ -109,6 +113,44 @@ static int match_generation(const char *path) {
         (suffix[GENERATION_BYTES] && suffix[GENERATION_BYTES] != '/'))
         return -EINVAL;
     return image && !memcmp(suffix, generation, GENERATION_BYTES) ? 0 : -ESTALE;
+}
+
+int bfpilot_ntfs_mount_space(const char *path, struct bfntfs_info *out) {
+    pthread_mutex_lock(&image_lock);
+    int rc = match_generation(path);
+    if (!rc)
+        rc = bfpilot_ntfs_image_check(image);
+    if (rc || space_cached || space_scanning) {
+        if (!rc && space_cached)
+            *out = cached_space;
+        else if (!rc)
+            rc = -EAGAIN;
+        pthread_mutex_unlock(&image_lock);
+        return rc;
+    }
+    space_scanning = 1;
+    pthread_mutex_unlock(&image_lock);
+
+    /* Scan through a separate reader so browsing and downloads can continue. */
+    struct bfpilot_ntfs_image *reader = NULL;
+    char identity[GENERATION_BYTES + 1];
+    rc = open_image(&reader, identity);
+    if (!rc && memcmp(identity, path + sizeof(BFPILOT_NTFS_IMAGE_ROOT), GENERATION_BYTES))
+        rc = -ESTALE;
+    if (!rc)
+        rc = bfpilot_ntfs_image_info(reader, 1, out);
+    bfpilot_ntfs_image_close(reader);
+
+    pthread_mutex_lock(&image_lock);
+    if (match_generation(path) || bfpilot_ntfs_image_check(image))
+        rc = -ESTALE;
+    if (!rc) {
+        cached_space = *out;
+        space_cached = 1;
+    }
+    space_scanning = 0;
+    pthread_mutex_unlock(&image_lock);
+    return rc;
 }
 
 /* Every intermediate entry is opened by sequence-numbered identity to keep

@@ -193,10 +193,23 @@ cp --reflink=auto "$fixture/http-replacement.img" "$fixture/http.img"
 cmp "$fixture/http.img" "$fixture/http-original.img"
 test "$(ntfs_generation "$fixture/http.img")" != "$first_generation"
 echo "PASS independent processes share the unchanged image generation and reject byte-identical replacement identity"
+capacity() {
+    ntfsinfo -m "$1" | awk -F ': +' '
+        /Cluster Size:/ { size = $2 }
+        /Volume Size in Clusters:/ { total = $2 }
+        /Free Clusters:/ { free = $2 }
+        END { if (!size || !total || !free) exit 1; printf "%.0f %.0f\n", size * total, size * free }'
+}
+read -r total initial_free < <(capacity "$fixture/http.img")
+ntfscp "$fixture/http-replacement.img" "$fixture/large.bin" '/Additional.bin'
+read -r replacement_total replacement_free < <(capacity "$fixture/http-replacement.img")
+test "$replacement_total" -eq "$total"
+test "$replacement_free" -lt "$initial_free"
 env -u BFPILOT_NTFS_IMAGE_PATH "$fixture/http" 404
 BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" BFPILOT_NTFS_IMAGE_SECTOR=bad "$fixture/http" 503
-BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" "$fixture/http" "$fixture/http.img" "$fixture/http-replacement.img"
+BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" "$fixture/http" "$fixture/http.img" "$fixture/http-replacement.img" \
+    "$total" "$initial_free" "$replacement_free"
 cp --reflink=auto "$fixture/ebr.img" "$fixture/http-ebr.img"
 cp --reflink=auto "$fixture/ebr.img" "$fixture/http-ebr-replacement.img"
 BFPILOT_NTFS_IMAGE_PATH="$fixture/http-ebr.img" BFPILOT_NTFS_IMAGE_PARTITION=6 \
-    "$fixture/http" "$fixture/http-ebr.img" "$fixture/http-ebr-replacement.img"
+    "$fixture/http" "$fixture/http-ebr.img" "$fixture/http-ebr-replacement.img" "$total" "$initial_free" "$initial_free"

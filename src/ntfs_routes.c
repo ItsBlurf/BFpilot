@@ -163,16 +163,33 @@ static int stat_request(const http_request_t *req, const char *path) {
     int rc = bfpilot_ntfs_resolve(path, &entry);
     if (rc)
         return image_error(req, rc);
+    struct bfntfs_info space;
+    int has_space = 0;
+    size_t root = bfpilot_ntfs_root_length(path, 0);
+    if (root && (!path[root] || !strcmp(path + root, "/"))) {
+        rc = bfpilot_ntfs_mount_space(path, &space);
+        if (rc == -ESTALE)
+            return image_error(req, rc);
+        has_space = !rc;
+    }
     struct listing stat = {0};
     text(&stat, "{\"ok\":true,\"readOnly\":true,\"protocol\":\"ntfs\",\"path\":");
     quoted(&stat, path, strlen(path));
     char metadata[180];
     snprintf(metadata, sizeof(metadata),
-             ",\"dir\":%s,\"mode\":%u,\"size\":%" PRIu64 ",\"mtime\":%" PRId64
-             ",\"statvfs\":false}",
+             ",\"dir\":%s,\"mode\":%u,\"size\":%" PRIu64 ",\"mtime\":%" PRId64,
              entry.kind == BFNTFS_DIRECTORY ? "true" : "false",
              entry.kind == BFNTFS_DIRECTORY ? 0555u : 0444u, entry.size, entry.modified);
     text(&stat, metadata);
+    if (has_space) {
+        uint64_t total = space.volume_bytes - space.volume_bytes % space.cluster_bytes;
+        snprintf(metadata, sizeof(metadata),
+                 ",\"statvfs\":true,\"totalBytes\":%" PRIu64 ",\"freeBytes\":%" PRIu64
+                 ",\"availableBytes\":0}", total, space.free_bytes);
+        text(&stat, metadata);
+    } else {
+        text(&stat, ",\"statvfs\":false}");
+    }
     int sent = stat.error ? image_error(req, stat.error) : send_json(req, stat.data, stat.length);
     free(stat.data);
     return sent;
