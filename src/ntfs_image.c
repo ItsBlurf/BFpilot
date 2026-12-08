@@ -1,5 +1,6 @@
 #include "ntfs_image.h"
 #include "ntfs_partitions.h"
+#include "../third_party/unrar-ps5/lzma2601/C/Sha256.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -19,6 +20,7 @@ struct bfpilot_ntfs_image {
     struct bfntfs_source source;
     int fd;
     int io_error;
+    uint64_t serial;
     bool busy;
 };
 
@@ -160,6 +162,8 @@ int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partitio
         struct bfntfs_info info;
         image->source = (struct bfntfs_source){image, volume_read, image->extent.length};
         rc = bfpilot_ntfs_image_info(image, 0, &info);
+        if (!rc)
+            image->serial = info.serial;
     }
     if (rc) {
         bfpilot_ntfs_image_close(image);
@@ -176,6 +180,41 @@ void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image) {
         free(image->path);
         free(image);
     }
+}
+
+int bfpilot_ntfs_image_generation(struct bfpilot_ntfs_image *image,
+                                 char out[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+    if (!out)
+        return -EINVAL;
+    out[0] = 0;
+    int rc = begin(image);
+    if (rc)
+        return rc;
+    const struct stat *st = &image->identity;
+    const uint64_t identity[] = {
+        (uint64_t)st->st_dev, (uint64_t)st->st_ino, (uint64_t)st->st_size,
+        (uint64_t)st->st_mtim.tv_sec, (uint64_t)st->st_mtim.tv_nsec,
+        (uint64_t)st->st_ctim.tv_sec, (uint64_t)st->st_ctim.tv_nsec,
+        image->extent.start, image->extent.length, image->serial,
+    };
+    const char domain[] = "BFpilot NTFS image generation 1";
+    uint8_t digest[32];
+    CSha256 hash;
+    Sha256_Init(&hash);
+    Sha256_Update(&hash, (const uint8_t *)domain, sizeof(domain));
+    Sha256_Update(&hash, (const uint8_t *)identity, sizeof(identity));
+    Sha256_Update(&hash, (const uint8_t *)image->path, strlen(image->path));
+    Sha256_Final(&hash, digest);
+    rc = finish(image, BFNTFS_OK);
+    if (rc)
+        return rc;
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < BFPILOT_NTFS_GENERATION_LENGTH / 2; i++) {
+        out[2 * i] = hex[digest[i] >> 4];
+        out[2 * i + 1] = hex[digest[i] & 15];
+    }
+    out[BFPILOT_NTFS_GENERATION_LENGTH] = 0;
+    return 0;
 }
 
 int bfpilot_ntfs_image_info(struct bfpilot_ntfs_image *image, int scan_free,

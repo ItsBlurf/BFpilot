@@ -2,6 +2,10 @@
 #include "pkg_source_http.h"
 #include "pkg_source_store.h"
 #include "diag.h"
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+#include "path_ops.h"
+#include "pkg_source_stream.h"
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -44,11 +48,14 @@ static void control_serve(int fd) {
     (void)bfps_send_frame(fd, BFPS_PONG, BFPILOT_PKG_SOURCE_VERSION, sizeof(BFPILOT_PKG_SOURCE_VERSION) - 1);
   } else if (type == BFPS_CAPS && !size) {
     unsigned char flags[4];
+    uint32_t capabilities = 0;
 #ifdef BFPILOT_ENABLE_NET_READ
-    bfps_put32(flags, BFPILOT_PKG_SOURCE_NET_CAPABILITY);
-#else
-    bfps_put32(flags, 0);
+    capabilities |= BFPILOT_PKG_SOURCE_NET_CAPABILITY;
 #endif
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+    capabilities |= BFPILOT_PKG_SOURCE_NTFS_CAPABILITY;
+#endif
+    bfps_put32(flags, capabilities);
     (void)bfps_send_frame(fd, BFPS_CAPABILITIES, flags, sizeof(flags));
   } else if (type == BFPS_REGISTER) {
     char path[BFPILOT_PKG_SOURCE_PATH_SIZE], token[33];
@@ -56,6 +63,17 @@ static void control_serve(int fd) {
     rc = bfps_register_decode(data, size, path, sizeof(path), &stamp);
 #ifndef BFPILOT_ENABLE_NET_READ
     if (!rc && bfps_net_path(path)) rc = -ENOTSUP;
+#endif
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+    /* The independent helper must see the same configured image, generation
+     * and package header before it commits a durable URL. */
+    if (!rc && bfpilot_ntfs_path(path)) {
+      bfps_source_handle_t handle = {.stamp = stamp};
+      memcpy(handle.path, path, strlen(path) + 1);
+      bfps_stream_t stream;
+      rc = bfps_stream_open(&handle, &stream);
+      if (!rc) rc = bfps_stream_close(&stream, 0);
+    }
 #endif
     if (!rc) rc = bfps_store_register(path, &stamp, token);
     if (rc) send_error(fd, rc);

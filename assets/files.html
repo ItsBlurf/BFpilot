@@ -2897,7 +2897,8 @@
       setContextAction('load-payload', !!(one && canLaunchPayload(one)));
       const pkgCount = entries.filter((entry) => !entry.dir && isPkgName(entry.name)).length;
       const allPackages = hasSelection && pkgCount === entries.length;
-      setContextAction('install-pkg', allPackages && operable && !ntfsImage);
+      const canInstall = !ntfsImage || (state.networkActions.installPackage && entries.every(entry => !entry.link));
+      setContextAction('install-pkg', allPackages && operable && canInstall);
       el('install-pkg').textContent = pkgCount > 1 ? formatText('Install ') + pkgCount + formatText(' PKGs') : formatText('Install PKG');
       const onePkg = one && !one.dir && isPkgName(one.name);
       setContextAction('pkg-info', Boolean(onePkg && operable && !one.link));
@@ -3397,7 +3398,8 @@
           upload: data.canUpload === true,
           uniqueUpload: data.canUploadUnique === true,
           copyFolder: data.canCopyFolder === true,
-          createText: data.canCreateText === true
+          createText: data.canCreateText === true,
+          installPackage: data.canInstallPackage === true
         };
         savePath(state.path);
         if (state.path !== previousPath) {
@@ -4777,7 +4779,7 @@
       pkgModalCurrentPath = path;
       const request = ++pkgModalRequest;
       const install = el('pkg-modal-install');
-      const installable = !path.startsWith('/@ntfs-image/');
+      const installable = !path.startsWith('/@ntfs-image/') || state.networkActions.installPackage;
       install.disabled = true;
       install.hidden = !installable;
       el('pkg-modal-icon').src = '/icon.png';

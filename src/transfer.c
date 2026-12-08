@@ -34,7 +34,7 @@
 #include "smb.h"
 #include "remote_io.h"
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
-#include "ntfs_routes.h"
+#include "ntfs_mount.h"
 #endif
 #include "random_bytes.h"
 #ifdef BFPILOT_ENABLE_NET_READ
@@ -3185,7 +3185,7 @@ form_component_decode(const char *input, size_t input_size,
 
 
 static int
-download_collect_paths(const char *body, int allow_ntfs, char ***paths_out,
+download_collect_paths(const char *body, char ***paths_out,
                        size_t *count_out) {
   char **paths = NULL;
   size_t count = 0;
@@ -3220,10 +3220,8 @@ download_collect_paths(const char *body, int allow_ntfs, char ***paths_out,
        int safe;
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
        if(bfpilot_ntfs_path(decoded))
-         safe = allow_ntfs && bfpilot_ntfs_root_length(decoded, 1) != 0;
+         safe = bfpilot_ntfs_root_length(decoded, 1) != 0;
        else
-#else
-       (void)allow_ntfs;
 #endif
        {
          (void)bfpilot_path_decode_byte_tokens(decoded);
@@ -3303,7 +3301,7 @@ transfer_pkg_install_request(const http_request_t *req,
                        errno == EFBIG ? "PKG request is too large"
                                       : strerror(errno));
   }
-  if(download_collect_paths(body, 0, &paths, &count) != 0) {
+  if(download_collect_paths(body, &paths, &count) != 0) {
     int saved_errno = errno;
     free(body);
     return serve_error(req, saved_errno == E2BIG ? 413 : 400,
@@ -3367,7 +3365,7 @@ transfer_download_prepare_request(const http_request_t *req,
                        errno == EFBIG ? "download request is too large"
                                       : strerror(errno));
   }
-  if(download_collect_paths(body, 1, &paths, &count) != 0) {
+  if(download_collect_paths(body, &paths, &count) != 0) {
     int saved_errno = errno;
     free(body);
     return serve_error(req, saved_errno == E2BIG ? 413 : 400,

@@ -8,6 +8,7 @@ p.add_argument('--out', type=Path, default=Path('build/internal/bf-pkg-source.el
 p.add_argument('--library', type=Path, default=Path('build/internal/libsmb2.a'))
 p.add_argument('--build', type=Path, default=Path('build/pkg-source'))
 p.add_argument('--curl-prefix', type=Path)
+p.add_argument('--ntfs-library', type=Path)
 a = p.parse_args()
 sdk = Path(os.environ['PS5_PAYLOAD_SDK'])
 cc = str(sdk/'win/prospero-clang.cmd') if os.name == 'nt' else str(sdk/'bin/prospero-clang')
@@ -22,22 +23,30 @@ names = ['pkg_source_main', 'pkg_source_store', 'pkg_source_codec', 'pkg_source_
          'pkg_source_http', 'pkg_source_stream', 'pkg_file', 'remote_io', 'smb', 'path_ops', 'fs_at']
 sources = [f'src/{name}.c' for name in names]
 libraries = [Path(os.path.relpath(library, root)).as_posix()]
-network_flags = []
+feature_flags = []
 if a.curl_prefix is not None:
     curl = a.curl_prefix.resolve()
     curl_library = curl/'lib/libcurl.a'
     if not curl_library.is_file() or not (curl/'include/curl/curl.h').is_file():
         p.error('--curl-prefix must contain the configured static curl library and headers')
     libraries.append(str(curl_library))
-    network_flags = ['-DBFPILOT_ENABLE_NET_READ=1', '-DCURL_STATICLIB',
+    feature_flags += ['-DBFPILOT_ENABLE_NET_READ=1', '-DCURL_STATICLIB',
                      '-I'+str(curl/'include'), '-Ithird_party/yxml']
     sources += ['src/net_io.c', 'src/net_records.c', 'third_party/yxml/yxml.c']
+if a.ntfs_library is not None:
+    ntfs = a.ntfs_library if a.ntfs_library.is_absolute() else root / a.ntfs_library
+    if not ntfs.is_file():
+        p.error('--ntfs-library must contain the configured Slate NTFS reader archive')
+    libraries.append(str(ntfs))
+    feature_flags.append('-DBFPILOT_ENABLE_NTFS_IMAGE=1')
+    sources += ['src/ntfs_mount.c', 'src/ntfs_image.c', 'src/ntfs_partitions.c',
+                'third_party/unrar-ps5/lzma2601/C/Sha256.c']
 objects = []
 for source in sources:
     obj = build/(Path(source).stem+'.o'); relative = Path(os.path.relpath(obj, root)).as_posix(); objects.append(relative)
     subprocess.run([*compile_command, '-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                     '-ffunction-sections', '-fdata-sections', '-Isrc', '-Ithird_party/libsmb2/include',
-                    *network_flags, '-c', source, '-o', relative], cwd=root, check=True)
+                    *feature_flags, '-c', source, '-o', relative], cwd=root, check=True)
 # Invoke the selected LLVM linker directly to preserve Windows argument boundaries.
 if os.name == 'nt':
     # The SDK batch driver can add startup objects twice with newer Clang.

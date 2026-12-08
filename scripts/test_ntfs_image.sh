@@ -148,8 +148,10 @@ for fault in ('cycle', 'inside-data', 'outside', 'extra', 'oversized'):
     extended_image(f'ebr-{fault}.img', fault=fault)
 PY
 
+sha=third_party/unrar-ps5/lzma2601/C/Sha256.c
 cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie \
-    -Isrc scripts/test_ntfs_image.c src/ntfs_image.c src/ntfs_partitions.c "$archive" -o "$fixture/test"
+    -ffunction-sections -fdata-sections -Isrc scripts/test_ntfs_image.c src/ntfs_image.c \
+    src/ntfs_partitions.c "$sha" "$archive" -Wl,--gc-sections -o "$fixture/test"
 (
     cd -- "$fixture"
     sha256sum raw-512.img raw-4096.img mbr.img gpt.img dirty.img ebr*.img > before.sha256
@@ -175,11 +177,22 @@ while read -r symbol; do
             ;;
     esac
 done < <(nm -u "$fixture/http.o" | awk '{print $2}')
-cc "${flags[@]}" -no-pie "$fixture/http.o" src/ntfs_routes.c src/ntfs_partitions.c src/ntfs_image.c \
-    src/url_codec.c src/path_ops.c src/mime.c "$archive" -Wl,--gc-sections "${aliases[@]}" \
+cc "${flags[@]}" -no-pie "$fixture/http.o" src/ntfs_routes.c src/ntfs_mount.c src/ntfs_partitions.c src/ntfs_image.c \
+    src/url_codec.c src/path_ops.c src/mime.c "$sha" "$archive" -Wl,--gc-sections "${aliases[@]}" \
     -pthread -o "$fixture/http"
 cp --reflink=auto "$fixture/raw-512.img" "$fixture/http.img"
 cp --reflink=auto "$fixture/raw-512.img" "$fixture/http-replacement.img"
+ntfs_generation() {
+    BFPILOT_NTFS_IMAGE_PATH="$1" "$fixture/http" generation |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["entries"][0]["name"])'
+}
+first_generation=$(ntfs_generation "$fixture/http.img")
+test "$(ntfs_generation "$fixture/http.img")" = "$first_generation"
+mv -- "$fixture/http.img" "$fixture/http-original.img"
+cp --reflink=auto "$fixture/http-replacement.img" "$fixture/http.img"
+cmp "$fixture/http.img" "$fixture/http-original.img"
+test "$(ntfs_generation "$fixture/http.img")" != "$first_generation"
+echo "PASS independent processes share the unchanged image generation and reject byte-identical replacement identity"
 env -u BFPILOT_NTFS_IMAGE_PATH "$fixture/http" 404
 BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" BFPILOT_NTFS_IMAGE_SECTOR=bad "$fixture/http" 503
 BFPILOT_NTFS_IMAGE_PATH="$fixture/http.img" "$fixture/http" "$fixture/http.img" "$fixture/http-replacement.img"

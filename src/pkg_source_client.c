@@ -1,4 +1,7 @@
 #include "pkg_source_client.h"
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+#include "path_ops.h"
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -50,9 +53,9 @@ int bfpilot_pkg_source_ping(void) {
   return rc ? rc : size == sizeof(BFPILOT_PKG_SOURCE_VERSION) - 1 &&
       !memcmp(version, BFPILOT_PKG_SOURCE_VERSION, size) ? 0 : -EPROTO;
 }
-static int source_ready(int require_network) {
+static int source_ready(uint32_t capability) {
   int rc = bfpilot_pkg_source_ping();
-  if (rc || !require_network)
+  if (rc || !capability)
     return rc;
   unsigned char data[4];
   size_t size;
@@ -61,9 +64,9 @@ static int source_ready(int require_network) {
     return rc;
   if (size != sizeof(data))
     return -EPROTO;
-  return bfps_get32(data) & BFPILOT_PKG_SOURCE_NET_CAPABILITY ? 0 : -ENOTSUP;
+  return (bfps_get32(data) & capability) == capability ? 0 : -ENOTSUP;
 }
-#if defined(BFPILOT_PKG_SOURCE_EMBED) && defined(BFPILOT_ENABLE_NET_READ)
+#if defined(BFPILOT_PKG_SOURCE_EMBED) && (defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE))
 static int stop_idle_legacy_source(void) {
   for (unsigned attempt = 0; attempt < 10; attempt++) {
     int rc = bfpilot_pkg_source_stop();
@@ -81,19 +84,19 @@ static int stop_idle_legacy_source(void) {
   return -EBUSY;
 }
 #endif
-static int ensure_source(int require_network) {
+static int ensure_source(uint32_t capability) {
   pthread_mutex_lock(&startup_lock);
-  int rc = source_ready(require_network);
+  int rc = source_ready(capability);
 #ifdef BFPILOT_PKG_SOURCE_EMBED
-#ifdef BFPILOT_ENABLE_NET_READ
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
   /* The verified legacy source accepts STOP only after all records and
    * streams retire. Never replace a service still serving a package. */
-  if (rc == -ENOTSUP && require_network) {
+  if (rc == -ENOTSUP && capability) {
     rc = stop_idle_legacy_source();
     if (!rc) {
       for (unsigned attempt = 0; attempt < 50; attempt++) {
         usleep(100000);
-        rc = source_ready(require_network);
+        rc = source_ready(capability);
         if (rc != -ENOTSUP && rc != -EBUSY && rc != -ECONNRESET) break;
       }
     }
@@ -105,7 +108,7 @@ static int ensure_source(int require_network) {
     rc = bfpilot_launch_payload_memory(bfpilot_pkg_source_elf,
          (size_t)(bfpilot_pkg_source_elf_end - bfpilot_pkg_source_elf), "BFpilot package source");
     if (!rc) for (unsigned attempt = 0; attempt < 50; attempt++) {
-      usleep(100000); rc = source_ready(require_network);
+      usleep(100000); rc = source_ready(capability);
       if (rc != -ECONNREFUSED) break;
     }
   }
@@ -121,7 +124,11 @@ int bfpilot_pkg_source_register(const char *path, const bfpilot_pkg_source_stamp
   uri[0] = 0;
   unsigned char encoded[BFPILOT_PKG_SOURCE_REGISTER_MAX]; size_t size, reply_size;
   int rc = bfps_register_encode(path, stamp, encoded, sizeof(encoded), &size);
-  if (!rc) rc = ensure_source(bfps_net_path(path));
+  uint32_t capability = bfps_net_path(path) ? BFPILOT_PKG_SOURCE_NET_CAPABILITY : 0;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (bfpilot_ntfs_path(path)) capability = BFPILOT_PKG_SOURCE_NTFS_CAPABILITY;
+#endif
+  if (!rc) rc = ensure_source(capability);
   char token[33];
   if (!rc) rc = request(BFPS_REGISTER, encoded, size, BFPS_REGISTERED, token, 32, &reply_size);
   if (!rc && !bfps_token_valid(token, reply_size)) rc = -EPROTO;

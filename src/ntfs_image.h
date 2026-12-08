@@ -6,6 +6,7 @@
 #include <sys/types.h>
 
 struct bfpilot_ntfs_image;
+#define BFPILOT_NTFS_GENERATION_LENGTH 32
 
 /* Open an explicitly supplied absolute path to a regular image read-only.
  * Sector size is the image's logical sector size. Partition 0 opens a bare
@@ -17,6 +18,11 @@ struct bfpilot_ntfs_image;
 int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,
                            struct bfpilot_ntfs_image **out);
 void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image);
+
+/* Stable across independent readers of the same unchanged configured image.
+ * Refuses an image whose descriptor or path no longer matches. */
+int bfpilot_ntfs_image_generation(struct bfpilot_ntfs_image *image,
+                                 char out[BFPILOT_NTFS_GENERATION_LENGTH + 1]);
 
 /* With scan_free unset, free_bytes is zero. Scanning reads the volume bitmap. */
 int bfpilot_ntfs_image_info(struct bfpilot_ntfs_image *image, int scan_free,

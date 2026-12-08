@@ -22,6 +22,9 @@
 #include "pkg_file.h"
 #include "pkg_install.h"
 #include "pkg_queue_store.h"
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+#include "ntfs_mount.h"
+#endif
 
 #define BFPILOT_PKG_STATUS_MAX (16U * 1024U)
 #define BFPILOT_PKG_RESULTS_PAGE 16U
@@ -395,7 +398,12 @@ prepare_pkg_items(const char *const *paths, size_t count, bfpilot_pkg_item_t *it
                   char *error, size_t error_size) {
   for(size_t i = 0; i < count; i++) {
     const char *extension = paths[i] ? strrchr(paths[i], '.') : NULL;
-    if(!paths[i] || !bfpilot_path_is_safe(paths[i]) || !extension ||
+    int safe = bfpilot_path_is_safe(paths[i]);
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+    if(!safe)
+      safe = bfpilot_ntfs_root_length(paths[i], 1) != 0;
+#endif
+    if(!safe || !extension ||
        strcasecmp(extension, ".pkg") || strlen(paths[i]) >= sizeof(items[i].path)) {
       snprintf(error, error_size, "selection %lu is not a valid .pkg path",
                (unsigned long)(i + 1));

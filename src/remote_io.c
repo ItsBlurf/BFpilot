@@ -5,7 +5,7 @@
 #include "net_records.h"
 #endif
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
-#include "ntfs_routes.h"
+#include "ntfs_mount.h"
 #endif
 #include "fs_at.h"
 #include "path_ops.h"
@@ -694,11 +694,19 @@ int bfpilot_io_fstat(bfpilot_io_file_t *file, struct stat *out) {
   }
   return fstat(file->fd, out) == 0 ? 0 : -errno;
 }
-#ifdef BFPILOT_ENABLE_NET_READ
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
 int bfpilot_io_source_fstat(bfpilot_io_file_t *file, struct stat *out,
                             uint64_t *identity) {
   if (!file || !identity)
     return -EINVAL;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if (file->endpoint->ntfs_image) {
+    int rc = bfpilot_io_fstat(file, out);
+    if (!rc) *identity = file->ntfs_id;
+    return rc;
+  }
+#endif
+#ifdef BFPILOT_ENABLE_NET_READ
   if (file->network_path) {
     char etag[BFPILOT_NET_ETAG_MAX];
     int rc = bfpilot_net_source_stat(file->endpoint->network, file->network_path,
@@ -709,6 +717,7 @@ int bfpilot_io_source_fstat(bfpilot_io_file_t *file, struct stat *out,
       strcpy(file->source_etag, etag);
     return rc;
   }
+#endif
   int rc = bfpilot_io_fstat(file, out);
   if (!rc) *identity = (uint64_t)out->st_ino;
   return rc;

@@ -77,7 +77,7 @@ ssize_t bfpilot_io_read(bfpilot_io_file_t *, void *, size_t);
 ssize_t bfpilot_io_write(bfpilot_io_file_t *, const void *, size_t);
 int bfpilot_io_seek(bfpilot_io_file_t *, off_t offset);
 int bfpilot_io_fstat(bfpilot_io_file_t *, struct stat *);
-#ifdef BFPILOT_ENABLE_NET_READ
+#if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
 int bfpilot_io_source_fstat(bfpilot_io_file_t *, struct stat *, uint64_t *);
 #else
 static inline int bfpilot_io_source_fstat(bfpilot_io_file_t *file,

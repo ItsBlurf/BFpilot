@@ -1,4 +1,5 @@
 #include <assert.h>
+#include "ntfs_mount.h"
 #include "websrv_lite.c"
 
 /* Platform services outside the tested dispatcher fail if reached. */
@@ -61,6 +62,11 @@ int main(int argc, char **argv) {
     assert(argc == 2 || argc == 3);
     const char *root_query = "/api/fs/list?path=%2F%40ntfs-image";
     if (argc == 2) {
+        if (!strcmp(argv[1], "generation")) {
+            request("GET", root_query, NULL, 200);
+            puts(body);
+            return 0;
+        }
         request("GET", root_query, NULL, atoi(argv[1]));
         return 0;
     }

@@ -190,7 +190,9 @@ GEN_SRCS := $(patsubst assets/%,gen/assets/%,$(ASSETS:=.c))
 APP_ASSETS := assets-app/param.json assets-app/icon0.png assets-app/pic1.png
 
 ifneq ($(NTFS_LIBRARY),)
-WEB_SRCS += src/ntfs_image.c src/ntfs_partitions.c src/ntfs_routes.c
+WEB_SRCS += src/ntfs_image.c src/ntfs_mount.c src/ntfs_partitions.c src/ntfs_routes.c
+PKG_SOURCE_INPUTS += src/ntfs_mount.c src/ntfs_mount.h src/ntfs_image.c src/ntfs_image.h src/ntfs_partitions.c src/ntfs_partitions.h src/ntfs_slate.h $(LZMA_C_DIR)/Sha256.c $(LZMA_C_DIR)/Sha256.h
+PKG_SOURCE_NTFS_ARG := --ntfs-library "$(NTFS_LIBRARY)"
 endif
 BFPILOT_OBJS := $(patsubst %.c,build/bfpilot/%.o,$(WEB_SRCS) $(GEN_SRCS))
 BFPILOT_ARCHIVE_OBJS := $(patsubst %.cpp,build/bfpilot-archive/%.o,$(ARCHIVE_WORKER_SRCS) $(ARCHIVE_UNRAR_SRCS) $(ARCHIVE_SEVENZ_CPP_SRCS))
@@ -338,8 +340,8 @@ endif
 
 build/bfpilot/src/pkg_worker_client.o: $(PKG_WORKER_BIN)
 
-$(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(APP_BUILD_STAMP) $(SMB_LIBRARY) scripts/build_pkg_source.py compile_wrapper.py Makefile
-	$(call run,$(PYTHON) scripts/build_pkg_source.py $(PKG_SOURCE_CURL_ARG))
+$(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(APP_BUILD_STAMP) $(SMB_LIBRARY) $(NTFS_LIBRARY) scripts/build_pkg_source.py compile_wrapper.py Makefile
+	$(call run,$(PYTHON) scripts/build_pkg_source.py $(PKG_SOURCE_CURL_ARG) $(PKG_SOURCE_NTFS_ARG))
 
 build/bfpilot/src/pkg_source_client.o: $(PKG_SOURCE_BIN)
 

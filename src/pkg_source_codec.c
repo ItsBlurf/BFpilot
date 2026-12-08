@@ -3,26 +3,35 @@
 #include "path_ops.h"
 #include "pkg_file.h"
 #include "pkg_source_wire.h"
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+#include "ntfs_mount.h"
+#endif
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
 static int source_path_valid(const char *path) {
+  if (!path || strlen(path) >= BFPILOT_PKG_SOURCE_PATH_SIZE)
+    return 0;
   int network = bfps_net_path(path);
-  if (!path || (!network && strncmp(path, "/smb/", 5)) ||
-      strlen(path) >= BFPILOT_PKG_SOURCE_PATH_SIZE ||
-      !bfpilot_path_is_safe(path))
-    return 0;
+  int ntfs = 0;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  ntfs = bfpilot_ntfs_root_length(path, 1) != 0;
+#endif
   size_t length = strlen(path);
-  size_t min_length = network ? 5 + 16 + 1 + 5 : 5 + 16 + 1 + 1 + 1 + 5;
-  if (length < min_length || path[21] != '/')
-    return 0;
-  if (!network && !strchr(path + 22, '/'))
-    return 0;
-  for (size_t i = 5; i < 21; i++)
-    if (!((path[i] >= '0' && path[i] <= '9') ||
-          (path[i] >= 'a' && path[i] <= 'f')))
+  if (!ntfs) {
+    if ((!network && strncmp(path, "/smb/", 5)) || !bfpilot_path_is_safe(path))
       return 0;
+    size_t min_length = network ? 5 + 16 + 1 + 5 : 5 + 16 + 1 + 1 + 1 + 5;
+    if (length < min_length || path[21] != '/')
+      return 0;
+    if (!network && !strchr(path + 22, '/'))
+      return 0;
+    for (size_t i = 5; i < 21; i++)
+      if (!((path[i] >= '0' && path[i] <= '9') ||
+            (path[i] >= 'a' && path[i] <= 'f')))
+        return 0;
+  }
   const unsigned char *p = (const unsigned char *)path;
   for (size_t i = 0; i < length;) {
     if (p[i] < 32 || p[i] == 127 || p[i] == '\\')
