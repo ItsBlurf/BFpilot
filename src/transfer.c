@@ -5818,6 +5818,42 @@ static ptrdiff_t ntfs_upload_fill(void *context, void *data, size_t size) {
   return (ptrdiff_t)n;
 }
 
+/* Move a path onto a new image generation. */
+static void ntfs_rebase(char *path, const char *generation) {
+  if(generation[0])
+    memcpy(path + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, BFPILOT_NTFS_GENERATION_LENGTH);
+}
+
+/* Create the missing folders of a folder upload below dest. dir receives
+ * the deepest folder under the newest generation. */
+static int ntfs_upload_folders(const char *dest, const char *relpath, char *dir, size_t size) {
+  int written = snprintf(dir, size, "%s", dest);
+  if(written < 0 || (size_t)written >= size) return -ENAMETOOLONG;
+  size_t length = strlen(dir);
+  while(length > 1 && dir[length - 1] == '/') dir[--length] = 0;
+  char segments[768];
+  snprintf(segments, sizeof(segments), "%s", relpath);
+  char *cursor = NULL;
+  for(char *seg = strtok_r(segments, "/", &cursor); seg; seg = strtok_r(NULL, "/", &cursor)) {
+    if(!upload_segment_safe(seg)) return -EINVAL;
+    size_t used = strlen(dir);
+    if(used + strlen(seg) + 2 >= size) return -ENAMETOOLONG;
+    snprintf(dir + used, size - used, "/%s", seg);
+    struct bfntfs_entry entry;
+    int rc = bfpilot_ntfs_resolve(dir, &entry);
+    if(!rc && entry.kind != BFNTFS_DIRECTORY) return -ENOTDIR;
+    if(rc == -ENOENT) {
+      char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+      struct bfpilot_ntfs_mkdir_detail detail;
+      rc = bfpilot_ntfs_mkdir(dir, generation, &detail);
+      ntfs_rebase(dir, generation);
+      if(rc == -EEXIST) rc = 0;
+    }
+    if(rc) return rc;
+  }
+  return 0;
+}
+
 static int
 ntfs_upload_request(const http_request_t *req, const char *upload_id, const char *final_path,
                     const char *initial_data, size_t initial_size, size_t content_size) {
@@ -5901,11 +5937,16 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     int ntfs_relpath = websrv_get_query_arg(req, "relpath", relpath, sizeof(relpath));
     if(!bfpilot_ntfs_root_length(dest, 0) ||
        !websrv_get_query_arg(req, "filename", fname, sizeof(fname)) || !upload_segment_safe(fname) ||
-       (ntfs_relpath && relpath[0]) || (!ntfs_relpath && errno) ||
-       join_path_checked(final_path, sizeof(final_path), dest, fname) != 0) {
+       (!ntfs_relpath && errno)) {
       drain_body(req->fd, initial_size, content_size);
-      return serve_error(req, 400, ntfs_relpath && relpath[0] ?
-                         "Folder uploads to NTFS images are not supported yet" : "bad upload target");
+      return serve_error(req, 400, "bad upload target");
+    }
+    int folders = ntfs_upload_folders(dest, ntfs_relpath ? relpath : "", dir, sizeof(dir));
+    if(folders || join_path_checked(final_path, sizeof(final_path), dir, fname) != 0) {
+      drain_body(req->fd, initial_size, content_size);
+      if(folders)
+        return bfpilot_ntfs_write_status(req, folders, dir, "");
+      return serve_error(req, 400, "upload path too long");
     }
     int receipt = upload_receipt_begin(upload_id, content_size, final_path);
     if(receipt != 0) {

@@ -2902,7 +2902,7 @@
       el('new-text').disabled = state.readOnly && !state.networkActions.createText;
       const uploadDisabled = state.readOnly && !state.networkActions.upload;
       el('upload-files').disabled = uploadDisabled;
-      el('upload-folder').disabled = uploadDisabled || ntfsImage;
+      el('upload-folder').disabled = uploadDisabled;
       el('upload-ftp-unique').hidden = !state.networkActions.uniqueUpload;
       el('upload-ftp-unique').disabled = state.uploadBusy;
       el('selection').textContent = hasSelection
@@ -4485,10 +4485,6 @@
       let destination = uniqueDestination || state.path;
       const folder = state.path;
       const ntfsUpload = !uniqueDestination && state.networkProtocol === 'ntfs';
-      if (ntfsUpload && uploads.some(item => item.relPath)) {
-        toast(formatText('Folder uploads to NTFS images are not supported yet'), 'err');
-        return;
-      }
       const reviewWebDAV = !uniqueDestination && state.networkProtocol === 'webdav';
       const ftpPublish = !uniqueDestination && state.networkProtocol === 'ftp';
       if (ftpPublish && !confirm(formatText(
