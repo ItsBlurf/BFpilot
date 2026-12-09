@@ -5763,20 +5763,21 @@ struct ntfs_upload_body {
   const http_request_t *req;
   const char *initial;
   size_t initial_left, remaining, received;
-  long started_ms;
+  long waited_ms;
   int receive_errno;
 };
 
 /* The image stays exclusively locked while the body arrives, so a client
- * that trickles data must not hold it indefinitely. After a short grace
- * period the average rate must stay above this floor; the per-receive
- * timeout covers a client that stops sending entirely. Users can also
- * cancel the job from the browser. */
+ * that trickles data must not hold it indefinitely. Only time spent
+ * waiting in recv counts: the image writes between receives are the
+ * console's own storage time. After a grace period of waiting, the
+ * client's rate must stay above this floor; the per-receive timeout
+ * covers a client that stops sending. Users can also cancel the job. */
 #define NTFS_UPLOAD_GRACE_MS 20000L
 #define NTFS_UPLOAD_MIN_BYTES_PER_SEC (128L * 1024L)
 
 static int ntfs_upload_too_slow(const struct ntfs_upload_body *body) {
-  long elapsed = monotonic_ms() - body->started_ms;
+  long elapsed = body->waited_ms;
   if(elapsed <= NTFS_UPLOAD_GRACE_MS) return 0;
   return (double)body->received * 1000.0 <
          (double)(elapsed - NTFS_UPLOAD_GRACE_MS) * (double)NTFS_UPLOAD_MIN_BYTES_PER_SEC;
@@ -5800,7 +5801,9 @@ static ptrdiff_t ntfs_upload_fill(void *context, void *data, size_t size) {
     body->initial += n;
     body->initial_left -= (size_t)n;
   } else {
+    long wait_started = monotonic_ms();
     do n = recv(body->req->fd, data, size, 0); while(n < 0 && errno == EINTR);
+    body->waited_ms += monotonic_ms() - wait_started;
     if(n < 0) {
       body->receive_errno = errno == EAGAIN || errno == EWOULDBLOCK ? ETIMEDOUT : errno;
       return -2;
@@ -5869,7 +5872,7 @@ ntfs_upload_request(const http_request_t *req, const char *upload_id, const char
   (void)setsockopt(req->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   struct ntfs_upload_body body = {req, initial_data,
                                   initial_size < content_size ? initial_size : content_size,
-                                  content_size, 0, monotonic_ms(), 0};
+                                  content_size, 0, 0, 0};
   struct bfpilot_ntfs_file_source source = {content_size, ntfs_upload_fill, &body};
   char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
   const char *stage = "";
