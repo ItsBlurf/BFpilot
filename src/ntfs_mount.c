@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -270,8 +271,23 @@ static int check_package_sources(const void *root) {
                                     sizeof(BFPILOT_NTFS_IMAGE_ROOT) + GENERATION_BYTES);
 }
 
-int bfpilot_ntfs_mkdir(const char *path, char next_generation[GENERATION_BYTES + 1]) {
+static void describe_mkdir(struct bfpilot_ntfs_mkdir_detail *detail) {
+    struct stat st;
+    detail->euid = (long)geteuid();
+    detail->image_uid = -1;
+    detail->image_mode = 0;
+    if (image)
+        bfpilot_ntfs_image_owner(image, &detail->image_uid, &detail->image_mode);
+    detail->registry_errno = lstat(BFPILOT_PKG_SOURCE_DIRECTORY, &st) ? errno : 0;
+    detail->registry_uid = detail->registry_errno ? -1 : (long)st.st_uid;
+    detail->registry_mode = detail->registry_errno ? 0 : (unsigned)st.st_mode;
+}
+
+int bfpilot_ntfs_mkdir(const char *path, char next_generation[GENERATION_BYTES + 1],
+                       struct bfpilot_ntfs_mkdir_detail *detail) {
     next_generation[0] = 0;
+    memset(detail, 0, sizeof(*detail));
+    detail->stage = "request";
     if (!bfpilot_ntfs_folder_creation_enabled())
         return -EROFS;
     size_t root = bfpilot_ntfs_root_length(path, 1);
@@ -298,9 +314,13 @@ int bfpilot_ntfs_mkdir(const char *path, char next_generation[GENERATION_BYTES +
         rc = resolve(parent + root, &entry);
     if (!rc && entry.kind != BFNTFS_DIRECTORY)
         rc = -ENOTDIR;
-    if (!rc)
+    detail->stage = rc ? "resolve-parent" : "";
+    if (!rc) {
         rc = bfpilot_ntfs_image_mkdir(image, entry.id, slash + 1, strlen(slash + 1), timestamp,
                                      check_package_sources, parent, next_generation);
+        detail->stage = bfpilot_ntfs_image_mkdir_stage();
+    }
+    describe_mkdir(detail);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }

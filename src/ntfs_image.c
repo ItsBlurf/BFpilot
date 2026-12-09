@@ -217,17 +217,32 @@ static int volume_flush(void *context) {
 
 static void format_generation(const struct bfpilot_ntfs_image *, char *);
 
+/* Callers serialize writers on one image, so a plain static is sufficient. */
+static const char *mkdir_stage = "";
+
+const char *bfpilot_ntfs_image_mkdir_stage(void) {
+    return mkdir_stage;
+}
+
+void bfpilot_ntfs_image_owner(const struct bfpilot_ntfs_image *image, long *uid, unsigned *mode) {
+    *uid = (long)image->identity.st_uid;
+    *mode = (unsigned)image->identity.st_mode;
+}
+
 int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
                             const char *name, size_t length, uint64_t timestamp,
                             bfpilot_ntfs_write_check check, const void *context,
                             char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
     if (generation)
         generation[0] = 0;
+    mkdir_stage = "reader-busy";
     if (!image || image->busy)
         return -EBUSY;
+    mkdir_stage = "reader-identity";
     int rc = bfpilot_ntfs_image_check(image);
     if (rc)
         return rc;
+    mkdir_stage = "image-open";
     int fd = open(image->path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -errno;
@@ -235,13 +250,18 @@ int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
         .path = image->path, .identity = image->identity, .extent = image->extent,
         .serial = image->serial, .fd = fd,
     };
+    mkdir_stage = "image-lock";
     if (flock(fd, LOCK_EX | LOCK_NB)) {
         rc = errno == EWOULDBLOCK ? -EBUSY : -errno;
     } else {
+        mkdir_stage = "writer-identity";
         rc = bfpilot_ntfs_image_check(&writer);
-        if (!rc && check)
+        if (!rc && check) {
+            mkdir_stage = "write-check";
             rc = check(context);
+        }
         if (!rc) {
+            mkdir_stage = "workspace";
             writer.scratch = malloc(BFNTFS_WRITE_WORKSPACE_BYTES);
             if (!writer.scratch)
                 rc = -ENOMEM;
@@ -251,11 +271,15 @@ int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
         struct bfntfs_write_source backing = {
             {&writer, volume_read, writer.extent.length}, volume_write, volume_flush,
         };
+        mkdir_stage = "ntfs-mkdir";
         rc = slate_status(bfntfs_mkdir(&backing, writer.scratch, BFNTFS_WRITE_WORKSPACE_BYTES,
                                        parent, name, length, timestamp));
-        if (writer.io_error)
+        if (writer.io_error) {
+            mkdir_stage = "image-io";
             rc = writer.io_error;
+        }
         if (!rc || rc == -EEXIST) {
+            mkdir_stage = rc ? "exists-identity" : "published-identity";
             int identity = bfpilot_ntfs_image_check(&writer);
             if (identity)
                 rc = identity;

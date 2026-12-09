@@ -266,8 +266,13 @@ static int file_request(const http_request_t *req, const char *path) {
 
 static int mkdir_request(const http_request_t *req, const char *path) {
     char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
-    int rc = bfpilot_ntfs_mkdir(path, generation);
-    bfpilot_log("ntfs mkdir rc=%d path=%s generation=%s", rc, path, generation);
+    struct bfpilot_ntfs_mkdir_detail detail;
+    int rc = bfpilot_ntfs_mkdir(path, generation, &detail);
+    bfpilot_log("ntfs mkdir rc=%d stage=%s euid=%ld image_uid=%ld image_mode=%o "
+                "registry_errno=%d registry_uid=%ld registry_mode=%o path=%s generation=%s",
+                rc, detail.stage ? detail.stage : "", detail.euid, detail.image_uid,
+                detail.image_mode, detail.registry_errno, detail.registry_uid,
+                detail.registry_mode, path, generation);
     if (rc == -EBUSY)
         return route_error(req, 409, "NTFS image is in use by a transfer or package source");
     if (rc == -EBADMSG)

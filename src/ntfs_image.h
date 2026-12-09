@@ -48,6 +48,10 @@ int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
                             const char *name, size_t length, uint64_t ntfs_timestamp,
                             bfpilot_ntfs_write_check check, const void *context,
                             char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]);
+/* Name of the step the most recent mkdir call reached, for diagnostics. */
+const char *bfpilot_ntfs_image_mkdir_stage(void);
+/* Owner and mode of the opened image descriptor. */
+void bfpilot_ntfs_image_owner(const struct bfpilot_ntfs_image *image, long *uid, unsigned *mode);
 
 /* Returns bytes read, zero at EOF, or a negative errno. A transfer call may
  * request up to BFNTFS_MAX_READ bytes. Discard results after any error. */
