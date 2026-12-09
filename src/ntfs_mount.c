@@ -374,7 +374,7 @@ int bfpilot_ntfs_upload(const char *path, const struct bfpilot_ntfs_file_source 
         return -EIO;
     pthread_mutex_lock(&image_lock);
     struct bfntfs_entry dir, existing;
-    uint64_t victim = 0, created = 0;
+    uint64_t victim = 0, victim_bytes = 0, created = 0;
     rc = select_generation(path);
     if (!rc)
         rc = resolve_directory(parent + root, &dir);
@@ -382,12 +382,21 @@ int bfpilot_ntfs_upload(const char *path, const struct bfpilot_ntfs_file_source 
         rc = bfpilot_ntfs_image_lookup(image, dir.id, name, strlen(name), &existing);
         if (!rc && existing.kind != BFNTFS_FILE)
             rc = -EISDIR;
-        else if (!rc)
+        else if (!rc) {
             victim = existing.id;
-        else if (rc == -ENOENT)
+            victim_bytes = existing.size;
+        } else if (rc == -ENOENT)
             rc = 0;
     }
     *stage = rc ? "resolve-target" : "";
+    /* Refuse before receiving a body that cannot fit. Uses the free space
+     * already measured for this exact image (the cache is cleared on every
+     * change); otherwise the writer's own allocation check decides. */
+    if (!rc && space_cached && source->total > cached_space.free_bytes &&
+        source->total - cached_space.free_bytes > victim_bytes) {
+        rc = -ENOSPC;
+        *stage = "space";
+    }
     if (!rc) {
         char staged[64];
         snprintf(staged, sizeof(staged), ".bfpilot-upload-%08lx%04x.part",

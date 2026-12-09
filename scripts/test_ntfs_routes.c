@@ -134,6 +134,27 @@ static int upload_text(char generation[33], const char *name, const char *text) 
     return rc;
 }
 
+static ptrdiff_t unread_fill(void *context, void *out, size_t size) {
+    (void)context; (void)out; (void)size;
+    assert(!"an upload refused for space must not read its body");
+    return -1;
+}
+
+/* With free space measured for this image, an upload that cannot fit is
+ * refused before its body is read; replacing a large enough file is not. */
+static void test_space_refusal(char generation[33]) {
+    char path[256], root[64], next[33];
+    const char *stage;
+    struct bfntfs_info space;
+    snprintf(root, sizeof(root), "/@ntfs-image/%s", generation);
+    assert(!bfpilot_ntfs_mount_space(root, &space) && space.free_bytes);
+    struct bfpilot_ntfs_file_source big = {space.free_bytes + 1024 * 1024, unread_fill, NULL};
+    member(path, generation, "too big.bin");
+    assert(bfpilot_ntfs_upload(path, &big, next, &stage) == -ENOSPC && !strcmp(stage, "space") && !next[0]);
+    struct bfntfs_entry entry;
+    assert(bfpilot_ntfs_resolve(path, &entry) == -ENOENT);
+}
+
 static void expect_text(const char *generation, const char *name, const char *text) {
     char path[256];
     struct bfntfs_entry entry;
@@ -182,6 +203,7 @@ static void test_file_writes(char generation[33], const char *journal) {
     assert(!upload_text(generation, "note.txt", "second"));
     expect_text(generation, "note.txt", "second");
     assert(upload_text(generation, "New folder", "x") == -EISDIR);
+    test_space_refusal(generation);
 
     make_folder(generation, "Tree");
     make_folder(generation, "Tree/Inner 収");

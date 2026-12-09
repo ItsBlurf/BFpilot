@@ -36,23 +36,30 @@ static int route_error(const http_request_t *req, int status, const char *messag
     return websrv_send_error_json(req->fd, status, message);
 }
 
-static int image_error(const http_request_t *req, int error) {
+/* One table for NTFS failures: HTTP status and user message. */
+static int error_status(int error, const char **message) {
     switch (error) {
-    case -ESTALE: return route_error(req, 409, "NTFS image generation is stale");
+    case -ESTALE: *message = "NTFS image generation is stale"; return 409;
     case -ENOENT:
-    case -ENOTDIR: return route_error(req, 404, "NTFS entry not found");
-    case -ENODEV: return route_error(req, 404, "No NTFS image configured");
+    case -ENOTDIR: *message = "NTFS entry not found"; return 404;
+    case -ENODEV: *message = "No NTFS image configured"; return 404;
     case -EINVAL:
-    case -ENAMETOOLONG: return route_error(req, 400, "Invalid NTFS image path");
-    case -EROFS: return route_error(req, 403, "NTFS image writes are disabled");
-    case -EACCES: return route_error(req, 403, "NTFS image or folder permissions denied this operation");
-    case -ENOSPC: return route_error(req, 507, "NTFS image has insufficient space");
-    case -EBUSY: return route_error(req, 503, "NTFS image is busy");
+    case -ENAMETOOLONG: *message = "Invalid NTFS image path"; return 400;
+    case -EROFS: *message = "NTFS image writes are disabled"; return 403;
+    case -EACCES: *message = "NTFS image or folder permissions denied this operation"; return 403;
+    case -ENOSPC: *message = "NTFS image has insufficient space"; return 507;
+    case -EBUSY: *message = "NTFS image is busy"; return 503;
     case -ENOTSUP:
-    case -EISDIR: return route_error(req, 409, "Unsupported NTFS entry");
-    case -EFBIG: return route_error(req, 413, "NTFS listing exceeds the response size limit");
-    default: return route_error(req, 503, "NTFS image is unavailable");
+    case -EISDIR: *message = "Unsupported NTFS entry"; return 409;
+    case -EFBIG: *message = "NTFS listing exceeds the response size limit"; return 413;
+    default: *message = "NTFS image is unavailable"; return 503;
     }
+}
+
+static int image_error(const http_request_t *req, int error) {
+    const char *message;
+    int status = error_status(error, &message);
+    return route_error(req, status, message);
 }
 
 struct listing {
@@ -313,10 +320,15 @@ static int refused_write(const http_request_t *req, int rc, const char *member, 
             return route_error(req, 409, message);
         return image_error(req, rc);
     }
+    int status = 409;
+    if (!message) {
+        status = error_status(rc, &message);
+        if (status == 503)
+            message = "NTFS write failed; the folder was refreshed";
+    }
     char head[192];
-    snprintf(head, sizeof(head), "{\"ok\":false,\"error\":\"%s\",",
-             message ? message : "NTFS write failed; the folder was refreshed");
-    return write_reply(req, message ? 409 : 503, head, member, generation, NULL);
+    snprintf(head, sizeof(head), "{\"ok\":false,\"error\":\"%s\",", message);
+    return write_reply(req, status, head, member, generation, NULL);
 }
 
 static int mkdir_request(const http_request_t *req, const char *path) {
