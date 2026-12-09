@@ -48,7 +48,32 @@ int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
                             const char *name, size_t length, uint64_t ntfs_timestamp,
                             bfpilot_ntfs_write_check check, const void *context,
                             char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]);
-/* Name of the step the most recent mkdir call reached, for diagnostics. */
+/* Data for a new file: fill returns bytes copied, 0 at a premature end, -1
+ * when cancelled or another negative value on failure. */
+struct bfpilot_ntfs_file_source {
+    uint64_t total;
+    bfntfs_fill fill;
+    void *context;
+};
+/* Write the file under staged, then publish it as name in one transaction,
+ * replacing the entry victim when nonzero. A refusal leaves name unchanged. */
+int bfpilot_ntfs_image_create_file(struct bfpilot_ntfs_image *image, uint64_t parent,
+                                  const char *staged, size_t staged_length,
+                                  const char *name, size_t length, uint64_t ntfs_timestamp,
+                                  const struct bfpilot_ntfs_file_source *source, uint64_t victim,
+                                  bfpilot_ntfs_write_check check, const void *context,
+                                  uint64_t *created,
+                                  char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]);
+int bfpilot_ntfs_image_remove(struct bfpilot_ntfs_image *image, uint64_t parent,
+                             const char *name, size_t length, uint64_t id,
+                             bfpilot_ntfs_write_check check, const void *context,
+                             char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]);
+int bfpilot_ntfs_image_rename(struct bfpilot_ntfs_image *image, uint64_t old_parent, uint64_t id,
+                             const char *old_name, size_t old_length, uint64_t new_parent,
+                             const char *new_name, size_t new_length,
+                             bfpilot_ntfs_write_check check, const void *context,
+                             char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]);
+/* Name of the step the most recent write call reached, for diagnostics. */
 const char *bfpilot_ntfs_image_mkdir_stage(void);
 /* Owner and mode of the opened image descriptor. */
 void bfpilot_ntfs_image_owner(const struct bfpilot_ntfs_image *image, long *uid, unsigned *mode);

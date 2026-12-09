@@ -35,6 +35,7 @@
 #include "remote_io.h"
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
 #include "ntfs_mount.h"
+#include "ntfs_routes.h"
 #endif
 #include "random_bytes.h"
 #ifdef BFPILOT_ENABLE_NET_READ
@@ -2715,6 +2716,13 @@ spawn_copy_or_move(const http_request_t *req, int is_move) {
 static int
 delete_handler_values(const http_request_t *req, const char *path,
                       int recursive) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(bfpilot_ntfs_path(path)) {
+    int rc = bfpilot_ntfs_delete_request(req, path, recursive);
+    bfpilot_search_mark_stale("delete");
+    return rc;
+  }
+#endif
   if(!path_is_safe(path)) {
     return serve_error(req, 400, "bad path");
   }
@@ -2822,8 +2830,18 @@ static int
 rename_handler(const http_request_t *req) {
   char src[1024], dst[1024];
   if(!websrv_get_query_arg(req, "src", src, sizeof(src)) ||
-     !websrv_get_query_arg(req, "dst", dst, sizeof(dst)) ||
-     !path_is_safe(src) || !path_is_safe(dst)) {
+     !websrv_get_query_arg(req, "dst", dst, sizeof(dst)))
+    return serve_error(req, 400, "bad src/dst");
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(bfpilot_ntfs_path(src) || bfpilot_ntfs_path(dst)) {
+    if(!bfpilot_ntfs_path(src) || !bfpilot_ntfs_path(dst))
+      return serve_error(req, 400, "use Copy for transfers between filesystems");
+    int rc = bfpilot_ntfs_rename_request(req, src, dst);
+    bfpilot_search_mark_stale("rename");
+    return rc;
+  }
+#endif
+  if(!path_is_safe(src) || !path_is_safe(dst)) {
     return serve_error(req, 400, "bad src/dst");
   }
   if(bfpilot_io_virtual_path(src) || bfpilot_io_virtual_path(dst)) {
@@ -5740,6 +5758,107 @@ static void local_upload_fail(const char *id, const char *stage, int failure_err
   job_end(-1, error);
 }
 
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+struct ntfs_upload_body {
+  const http_request_t *req;
+  const char *initial;
+  size_t initial_left, remaining;
+  int receive_errno;
+};
+
+/* Feed the request body to the NTFS writer. A short or failed receive ends
+ * the write so the staged file is discarded. */
+static ptrdiff_t ntfs_upload_fill(void *context, void *data, size_t size) {
+  struct ntfs_upload_body *body = context;
+  if(job_cancelled()) return -1;
+  if(size > body->remaining) size = body->remaining;
+  if(!size) return 0;
+  ssize_t n;
+  if(body->initial_left) {
+    n = (ssize_t)(size < body->initial_left ? size : body->initial_left);
+    memcpy(data, body->initial, (size_t)n);
+    body->initial += n;
+    body->initial_left -= (size_t)n;
+  } else {
+    do n = recv(body->req->fd, data, size, 0); while(n < 0 && errno == EINTR);
+    if(n < 0) {
+      body->receive_errno = errno == EAGAIN || errno == EWOULDBLOCK ? ETIMEDOUT : errno;
+      return -2;
+    }
+    if(n == 0) {
+      body->receive_errno = ECONNRESET;
+      return 0;
+    }
+  }
+  body->remaining -= (size_t)n;
+  atomic_fetch_add(&g_job.read_bytes, (long)n);
+  atomic_fetch_add(&g_job.written_bytes, (long)n);
+  atomic_fetch_add(&g_job.copied_bytes, (long)n);
+  return (ptrdiff_t)n;
+}
+
+static int
+ntfs_upload_request(const http_request_t *req, const char *upload_id, const char *final_path,
+                    const char *initial_data, size_t initial_size, size_t content_size) {
+  if(!job_begin("upload")) {
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
+    drain_body(req->fd, initial_size, content_size);
+    return serve_error(req, 409, "another file-manager job is running");
+  }
+  atomic_store(&g_job.total_files, 1);
+  atomic_store(&g_job.total_bytes, (long)content_size);
+  job_set_current(final_path);
+  struct timeval tv = {8, 0};
+  (void)setsockopt(req->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  struct ntfs_upload_body body = {req, initial_data,
+                                  initial_size < content_size ? initial_size : content_size,
+                                  content_size, 0};
+  struct bfpilot_ntfs_file_source source = {content_size, ntfs_upload_fill, &body};
+  char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+  const char *stage = "";
+  long started_ms = monotonic_ms();
+  int rc = bfpilot_ntfs_upload(final_path, &source, generation, &stage);
+  long elapsed_ms = monotonic_ms() - started_ms;
+  if(rc == -EINVAL && body.receive_errno) rc = -body.receive_errno;
+  bfpilot_log("ntfs upload id=%s rc=%d stage=%s declared=%lu received=%lu elapsed_ms=%ld path=%s generation=%s",
+              *upload_id ? upload_id : "-", rc, stage, (unsigned long)content_size,
+              (unsigned long)(content_size - body.remaining), elapsed_ms, final_path, generation);
+  if(rc) {
+    /* Unread body bytes cannot be resynchronized on this connection. */
+    if(body.remaining) websrv_conn_set_keep_alive(0);
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, strerror(-rc));
+    job_end(-1, strerror(-rc));
+    if(rc == -ETIMEDOUT || rc == -ECONNRESET)
+      return serve_error(req, 400, "upload body ended early");
+    return bfpilot_ntfs_write_status(req, rc, final_path, generation);
+  }
+  atomic_store(&g_job.done_files, 1);
+  bfpilot_search_mark_stale("upload");
+  int saved_receipt = upload_receipt_update(upload_id, UPLOAD_COMPLETE, NULL, "");
+  job_end(0, NULL);
+  if(saved_receipt)
+    return serve_error(req, 502, "Upload was published. Its receipt could not be saved. Check the destination before retrying.");
+  char published[1024];
+  snprintf(published, sizeof(published), "%s", final_path);
+  memcpy(published + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, BFPILOT_NTFS_GENERATION_LENGTH);
+  char *slash = strrchr(published, '/');
+  json_buf_t b = {0};
+  if(json_append(&b, "{\"ok\":true,\"path\":") != 0 || json_string(&b, published) != 0 ||
+     json_append(&b, ",\"currentPath\":") != 0) {
+    free(b.data);
+    return -1;
+  }
+  *slash = 0;
+  if(json_string(&b, published) != 0 ||
+     json_appendf(&b, ",\"uploadId\":\"%s\",\"size\":%lu,\"elapsedMs\":%ld,\"keepAliveHint\":true}",
+                  upload_id, (unsigned long)content_size, elapsed_ms) != 0) {
+    free(b.data);
+    return -1;
+  }
+  return serve_owned(req, 200, b.data, b.len);
+}
+#endif
+
 int
 transfer_upload_request(const http_request_t *req, const char *initial_data,
                         size_t initial_size, size_t content_size) {
@@ -5753,6 +5872,27 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     drain_body(req->fd, initial_size, content_size);
     return serve_error(req, 400, "invalid upload ID");
   }
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(websrv_get_query_arg(req, "path", dest, sizeof(dest)) && bfpilot_ntfs_path(dest)) {
+    errno = 0;
+    int ntfs_relpath = websrv_get_query_arg(req, "relpath", relpath, sizeof(relpath));
+    if(!bfpilot_ntfs_root_length(dest, 0) ||
+       !websrv_get_query_arg(req, "filename", fname, sizeof(fname)) || !upload_segment_safe(fname) ||
+       (ntfs_relpath && relpath[0]) || (!ntfs_relpath && errno) ||
+       join_path_checked(final_path, sizeof(final_path), dest, fname) != 0) {
+      drain_body(req->fd, initial_size, content_size);
+      return serve_error(req, 400, ntfs_relpath && relpath[0] ?
+                         "Folder uploads to NTFS images are not supported yet" : "bad upload target");
+    }
+    int receipt = upload_receipt_begin(upload_id, content_size, final_path);
+    if(receipt != 0) {
+      websrv_conn_set_keep_alive(0);
+      return serve_error(req, receipt == -EEXIST ? 409 : 503,
+                         receipt == -EEXIST ? "upload ID already used" : "upload receipt storage is unavailable");
+    }
+    return ntfs_upload_request(req, upload_id, final_path, initial_data, initial_size, content_size);
+  }
+#endif
   if(!websrv_get_query_arg(req, "path", dest, sizeof(dest)) ||
      !path_is_safe(dest) ||
      !websrv_get_query_arg(req, "filename", fname, sizeof(fname)) ||

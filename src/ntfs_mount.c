@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -283,6 +284,39 @@ static void describe_mkdir(struct bfpilot_ntfs_mkdir_detail *detail) {
     detail->registry_mode = detail->registry_errno ? 0 : (unsigned)st.st_mode;
 }
 
+static int ntfs_now(uint64_t *out) {
+    time_t now = time(NULL);
+    const uint64_t epoch = UINT64_C(11644473600);
+    const uint64_t units = UINT64_C(10000000);
+    if (now < 0 || (uint64_t)now > UINT64_MAX / units - epoch)
+        return -EIO;
+    *out = ((uint64_t)now + epoch) * units;
+    return 0;
+}
+
+/* Split a generation-qualified member path into its parent path and name. */
+static int split_member(const char *path, size_t *root, char parent[1024], const char **name) {
+    *root = bfpilot_ntfs_root_length(path, 1);
+    if (!*root)
+        return -EINVAL;
+    const char *slash = strrchr(path, '/');
+    size_t length = (size_t)(slash - path);
+    if (length >= 1024)
+        return -ENAMETOOLONG;
+    memcpy(parent, path, length);
+    parent[length] = 0;
+    *name = slash + 1;
+    return **name ? 0 : -EINVAL;
+}
+
+/* Caller holds image_lock. Resolve a folder below the volume root. */
+static int resolve_directory(const char *suffix, struct bfntfs_entry *entry) {
+    int rc = resolve(suffix, entry);
+    if (!rc && entry->kind != BFNTFS_DIRECTORY)
+        rc = -ENOTDIR;
+    return rc;
+}
+
 int bfpilot_ntfs_mkdir(const char *path, char next_generation[GENERATION_BYTES + 1],
                        struct bfpilot_ntfs_mkdir_detail *detail) {
     next_generation[0] = 0;
@@ -301,12 +335,9 @@ int bfpilot_ntfs_mkdir(const char *path, char next_generation[GENERATION_BYTES +
     memcpy(parent, path, length);
     parent[length] = 0;
 
-    time_t now = time(NULL);
-    const uint64_t epoch = UINT64_C(11644473600);
-    const uint64_t units = UINT64_C(10000000);
-    if (now < 0 || (uint64_t)now > UINT64_MAX / units - epoch)
+    uint64_t timestamp;
+    if (ntfs_now(&timestamp))
         return -EIO;
-    uint64_t timestamp = ((uint64_t)now + epoch) * units;
     pthread_mutex_lock(&image_lock);
     int rc = select_generation(path);
     struct bfntfs_entry entry;
@@ -321,6 +352,191 @@ int bfpilot_ntfs_mkdir(const char *path, char next_generation[GENERATION_BYTES +
         detail->stage = bfpilot_ntfs_image_mkdir_stage();
     }
     describe_mkdir(detail);
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+int bfpilot_ntfs_upload(const char *path, const struct bfpilot_ntfs_file_source *source,
+                        char next_generation[GENERATION_BYTES + 1], const char **stage) {
+    static unsigned counter;
+    next_generation[0] = 0;
+    *stage = "request";
+    if (!bfpilot_ntfs_folder_creation_enabled())
+        return -EROFS;
+    size_t root;
+    char parent[1024];
+    const char *name;
+    uint64_t timestamp;
+    int rc = split_member(path, &root, parent, &name);
+    if (rc)
+        return rc;
+    if (ntfs_now(&timestamp))
+        return -EIO;
+    pthread_mutex_lock(&image_lock);
+    struct bfntfs_entry dir, existing;
+    uint64_t victim = 0, created = 0;
+    rc = select_generation(path);
+    if (!rc)
+        rc = resolve_directory(parent + root, &dir);
+    if (!rc) {
+        rc = bfpilot_ntfs_image_lookup(image, dir.id, name, strlen(name), &existing);
+        if (!rc && existing.kind != BFNTFS_FILE)
+            rc = -EISDIR;
+        else if (!rc)
+            victim = existing.id;
+        else if (rc == -ENOENT)
+            rc = 0;
+    }
+    *stage = rc ? "resolve-target" : "";
+    if (!rc) {
+        char staged[64];
+        snprintf(staged, sizeof(staged), ".bfpilot-upload-%08lx%04x.part",
+                 (unsigned long)time(NULL), ++counter & 0xffffu);
+        rc = bfpilot_ntfs_image_create_file(image, dir.id, staged, strlen(staged), name, strlen(name),
+                                           timestamp, source, victim, check_package_sources, parent,
+                                           &created, next_generation);
+        *stage = bfpilot_ntfs_image_mkdir_stage();
+    }
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+struct first_child {
+    char name[766];
+    size_t length;
+};
+
+static int take_first(void *context, const char *name, size_t length, const struct bfntfs_entry *entry) {
+    (void)entry;
+    struct first_child *child = context;
+    if (length >= sizeof(child->name))
+        return 1;
+    memcpy(child->name, name, length);
+    child->name[length] = 0;
+    child->length = length;
+    return 1;
+}
+
+/* Caller holds image_lock. Returns 1 with the first child name, 0 when the
+ * folder is empty, or a negative errno. */
+static int first_child(uint64_t id, struct first_child *child) {
+    child->length = 0;
+    int rc = bfpilot_ntfs_image_list(image, id, take_first, child);
+    if (child->length)
+        return 1;
+    return rc == -ECANCELED ? -ENAMETOOLONG : rc;
+}
+
+int bfpilot_ntfs_remove(const char *path, int recursive, char next_generation[GENERATION_BYTES + 1],
+                        const char **stage) {
+    next_generation[0] = 0;
+    *stage = "request";
+    if (!bfpilot_ntfs_folder_creation_enabled())
+        return -EROFS;
+    size_t root, base = strlen(path);
+    char parent[1024], current[1024];
+    const char *name;
+    int rc = split_member(path, &root, parent, &name);
+    if (rc)
+        return rc;
+    if (base >= sizeof(current))
+        return -ENAMETOOLONG;
+    memcpy(current, path, base + 1);
+    char last[GENERATION_BYTES + 1] = "";
+    pthread_mutex_lock(&image_lock);
+    rc = select_generation(path);
+    /* Depth-first: descend to a file or empty folder, remove it, then return
+     * to its parent. Every step re-resolves by path on the refreshed image. */
+    while (!rc) {
+        struct bfntfs_entry entry, dir;
+        struct first_child child;
+        *stage = "resolve-target";
+        rc = resolve(current + root, &entry);
+        if (rc)
+            break;
+        if (entry.kind == BFNTFS_DIRECTORY) {
+            rc = first_child(entry.id, &child);
+            if (rc < 0)
+                break;
+            if (rc == 1) {
+                if (!recursive) {
+                    rc = -ENOTEMPTY;
+                    break;
+                }
+                size_t used = strlen(current);
+                if (used + 1 + child.length >= sizeof(current)) {
+                    rc = -ENAMETOOLONG;
+                    break;
+                }
+                current[used] = '/';
+                memcpy(current + used + 1, child.name, child.length + 1);
+                rc = 0;
+                continue;
+            }
+        } else if (entry.kind != BFNTFS_FILE) {
+            rc = -ENOTSUP;
+            break;
+        }
+        int target = strlen(current) == base;
+        char *slash = strrchr(current, '/');
+        *slash = 0;
+        rc = resolve_directory(current + root, &dir);
+        if (!rc) {
+            /* Guard against package records for the generation now open. */
+            memcpy(parent + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, GENERATION_BYTES);
+            rc = bfpilot_ntfs_image_remove(image, dir.id, slash + 1, strlen(slash + 1), entry.id,
+                                          check_package_sources, parent, next_generation);
+            *stage = bfpilot_ntfs_image_mkdir_stage();
+        }
+        if (next_generation[0])
+            memcpy(last, next_generation, sizeof(last));
+        if (rc || target)
+            break;
+        /* The write replaced the image identity; reopen before continuing
+         * with the parent folder. */
+        rc = refresh_image();
+    }
+    /* Earlier steps changed the image even when a later one was refused. */
+    if (!next_generation[0] && last[0])
+        memcpy(next_generation, last, sizeof(last));
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+int bfpilot_ntfs_rename(const char *path, const char *target, char next_generation[GENERATION_BYTES + 1],
+                        const char **stage) {
+    next_generation[0] = 0;
+    *stage = "request";
+    if (!bfpilot_ntfs_folder_creation_enabled())
+        return -EROFS;
+    size_t root, target_root;
+    char parent[1024], target_parent[1024];
+    const char *name, *target_name;
+    int rc = split_member(path, &root, parent, &name);
+    if (!rc)
+        rc = split_member(target, &target_root, target_parent, &target_name);
+    if (rc)
+        return rc;
+    size_t length = strlen(path);
+    if (root != target_root || memcmp(path, target, root) ||
+        (!strncmp(target, path, length) && (target[length] == '/' || !target[length])))
+        return -EINVAL;
+    pthread_mutex_lock(&image_lock);
+    struct bfntfs_entry entry, from, to;
+    rc = select_generation(path);
+    *stage = "resolve-target";
+    if (!rc)
+        rc = resolve(path + root, &entry);
+    if (!rc)
+        rc = resolve_directory(parent + root, &from);
+    if (!rc)
+        rc = resolve_directory(target_parent + root, &to);
+    if (!rc) {
+        rc = bfpilot_ntfs_image_rename(image, from.id, entry.id, name, strlen(name), to.id,
+                                      target_name, strlen(target_name), check_package_sources,
+                                      parent, next_generation);
+        *stage = bfpilot_ntfs_image_mkdir_stage();
+    }
     pthread_mutex_unlock(&image_lock);
     return rc;
 }

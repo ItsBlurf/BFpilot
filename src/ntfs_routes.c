@@ -42,7 +42,8 @@ static int image_error(const http_request_t *req, int error) {
     case -ENOENT:
     case -ENOTDIR: return route_error(req, 404, "NTFS entry not found");
     case -ENODEV: return route_error(req, 404, "No NTFS image configured");
-    case -EINVAL: return route_error(req, 400, "Invalid NTFS image path");
+    case -EINVAL:
+    case -ENAMETOOLONG: return route_error(req, 400, "Invalid NTFS image path");
     case -EROFS: return route_error(req, 403, "NTFS image writes are disabled");
     case -EACCES: return route_error(req, 403, "NTFS image or folder permissions denied this operation");
     case -ENOSPC: return route_error(req, 507, "NTFS image has insufficient space");
@@ -139,7 +140,8 @@ static int listing_request(const http_request_t *req, const char *path, const ch
     text(&list, "\"canInstallPackage\":true,");
 #endif
     if (*suffix && strcmp(suffix, "/") && bfpilot_ntfs_folder_creation_enabled())
-        text(&list, "\"canMkdir\":true,");
+        text(&list, "\"canMkdir\":true,\"canUpload\":true,\"canRename\":true,"
+                    "\"canDeleteFile\":true,\"canDeleteFolder\":true,");
     text(&list, "\"path\":");
     quoted(&list, path, strlen(path));
     text(&list, ",\"entries\":[");
@@ -264,6 +266,58 @@ static int file_request(const http_request_t *req, const char *path) {
     return result;
 }
 
+/* Reply to a completed write with the parent folder of member under the
+ * new generation, plus any extra JSON members. */
+static int write_reply(const http_request_t *req, int status, const char *head, const char *member,
+                       const char *generation, const char *extra) {
+    char parent[sizeof(req->path)];
+    const char *slash = strrchr(member, '/');
+    size_t length = slash ? (size_t)(slash - member) : 0;
+    size_t root = sizeof(BFPILOT_NTFS_IMAGE_ROOT) + BFPILOT_NTFS_GENERATION_LENGTH;
+    if (length < root || length >= sizeof(parent))
+        return image_error(req, -EINVAL);
+    memcpy(parent, member, length);
+    memcpy(parent + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, BFPILOT_NTFS_GENERATION_LENGTH);
+    parent[length] = 0;
+    struct listing response = {0};
+    text(&response, head);
+    text(&response, "\"currentPath\":");
+    quoted(&response, parent, length);
+    if (extra)
+        text(&response, extra);
+    text(&response, "}");
+    int result = response.error ? image_error(req, response.error)
+                 : websrv_send(req->fd, status, "application/json", response.data, response.length);
+    free(response.data);
+    return result;
+}
+
+static const char *refusal_message(int rc) {
+    switch (rc) {
+    case -EBUSY: return "NTFS image is in use by a transfer or package source";
+    case -EBADMSG: return "NTFS image or retained package record needs inspection";
+    case -ENOTEMPTY: return "NTFS folder is not empty";
+    case -EEXIST: return "A folder or file already has this name";
+    case -ECANCELED: return "NTFS write was cancelled";
+    default: return NULL;
+    }
+}
+
+/* Send a refusal. When the attempt produced a new generation, include it
+ * so the browser can continue without reopening the image. */
+static int refused_write(const http_request_t *req, int rc, const char *member, const char *generation) {
+    const char *message = refusal_message(rc);
+    if (!generation[0]) {
+        if (message)
+            return route_error(req, 409, message);
+        return image_error(req, rc);
+    }
+    char head[192];
+    snprintf(head, sizeof(head), "{\"ok\":false,\"error\":\"%s\",",
+             message ? message : "NTFS write failed; the folder was refreshed");
+    return write_reply(req, message ? 409 : 503, head, member, generation, NULL);
+}
+
 static int mkdir_request(const http_request_t *req, const char *path) {
     char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
     struct bfpilot_ntfs_mkdir_detail detail;
@@ -273,27 +327,49 @@ static int mkdir_request(const http_request_t *req, const char *path) {
                 rc, detail.stage ? detail.stage : "", detail.euid, detail.image_uid,
                 detail.image_mode, detail.registry_errno, detail.registry_uid,
                 detail.registry_mode, path, generation);
-    if (rc == -EBUSY)
-        return route_error(req, 409, "NTFS image is in use by a transfer or package source");
-    if (rc == -EBADMSG)
-        return route_error(req, 409, "NTFS image or retained package record needs inspection");
-    if (rc && (rc != -EEXIST || !generation[0]))
-        return image_error(req, rc);
-    char parent[sizeof(req->path)];
-    size_t length = (size_t)(strrchr(path, '/') - path);
-    memcpy(parent, path, length);
-    memcpy(parent + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, BFPILOT_NTFS_GENERATION_LENGTH);
-    parent[length] = 0;
-    struct listing response = {0};
-    text(&response, rc ? "{\"ok\":false,\"error\":\"A folder or file already has this name\","
-                      : "{\"ok\":true,");
-    text(&response, "\"currentPath\":");
-    quoted(&response, parent, length);
-    text(&response, "}");
-    int result = response.error ? image_error(req, response.error)
-                 : websrv_send(req->fd, rc ? 409 : 200, "application/json", response.data, response.length);
-    free(response.data);
-    return result;
+    if (rc)
+        return refused_write(req, rc, path, generation);
+    return write_reply(req, 200, "{\"ok\":true,", path, generation, NULL);
+}
+
+int bfpilot_ntfs_delete_request(const http_request_t *req, const char *path, int recursive) {
+    char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+    const char *stage = "";
+    int rc = bfpilot_ntfs_remove(path, recursive, generation, &stage);
+    bfpilot_log("ntfs delete rc=%d stage=%s recursive=%d path=%s generation=%s",
+                rc, stage, recursive, path, generation);
+    if (rc)
+        return refused_write(req, rc, path, generation);
+    return write_reply(req, 200, "{\"ok\":true,\"verb\":\"delete\",", path, generation, NULL);
+}
+
+int bfpilot_ntfs_rename_request(const http_request_t *req, const char *path, const char *target) {
+    char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+    const char *stage = "";
+    int rc = bfpilot_ntfs_rename(path, target, generation, &stage);
+    bfpilot_log("ntfs rename rc=%d stage=%s path=%s target=%s generation=%s",
+                rc, stage, path, target, generation);
+    if (rc)
+        return refused_write(req, rc, path, generation);
+    /* Report the destination under the new generation too. */
+    char moved[sizeof(req->path)];
+    size_t length = strlen(target);
+    if (length >= sizeof(moved))
+        return image_error(req, -ENAMETOOLONG);
+    memcpy(moved, target, length + 1);
+    memcpy(moved + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, BFPILOT_NTFS_GENERATION_LENGTH);
+    struct listing extra = {0};
+    text(&extra, ",\"dst\":");
+    quoted(&extra, moved, length);
+    append(&extra, "", 1);
+    int reply = extra.error ? image_error(req, extra.error)
+                : write_reply(req, 200, "{\"ok\":true,", target, generation, extra.data);
+    free(extra.data);
+    return reply;
+}
+
+int bfpilot_ntfs_write_status(const http_request_t *req, int rc, const char *member, const char *generation) {
+    return refused_write(req, rc, member, generation);
 }
 
 int bfpilot_ntfs_route(const http_request_t *req, int *result) {

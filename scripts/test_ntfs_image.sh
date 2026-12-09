@@ -223,15 +223,20 @@ ntfscat "$fixture/http-writable.img" '/Résumé.txt' | cmp - "$fixture/small.bin
 
 cc "${flags[@]}" -no-pie scripts/test_ntfs_writer.c src/ntfs_image.c src/ntfs_partitions.c \
     "$sha" "$archive" -Wl,--gc-sections -o "$fixture/writer"
-for kind in writable hibernated failed-flush guarded; do
+for kind in writable hibernated failed-flush guarded files; do
     cp --reflink=auto "$fixture/raw-512.img" "$fixture/$kind.img"
 done
 python3 -c 'import sys; sys.stdout.buffer.write(b"HIBR" + bytes(4092))' > "$fixture/hiber"
 ntfscp "$fixture/hibernated.img" "$fixture/hiber" '/HiBeRfIl.SyS'
 sha256sum "$fixture/dirty.img" "$fixture/hibernated.img" > "$fixture/write-refusal.sha"
 cp --reflink=auto "$fixture/ebr.img" "$fixture/guarded-ebr.img"
-"$fixture/writer" "$fixture"/{writable,dirty,hibernated,failed-flush,guarded,guarded-ebr}.img
+"$fixture/writer" "$fixture"/{writable,dirty,hibernated,failed-flush,guarded,guarded-ebr,files}.img
 sha256sum -c "$fixture/write-refusal.sha"
 ntfsfix -n "$fixture/writable.img"
 ntfscat "$fixture/writable.img" '/Résumé.txt' | cmp - "$fixture/small.bin"
 ntfsls -p '/Équipe' "$fixture/writable.img" | grep -Fx '資料'
+ntfsfix -n "$fixture/files.img"
+python3 -c 'import sys; sys.stdout.buffer.write(bytes((i * 7 + i // 4093) % 251 for i in range(1234567)))' > "$fixture/kept.expected"
+ntfscat "$fixture/files.img" /kept.bin | cmp - "$fixture/kept.expected"
+test "$(ntfsls -p / "$fixture/files.img" | grep -vxF -e '.' -e '..' | LC_ALL=C sort | tr '\n' ' ')" = "Music-🎵.bin Résumé.txt kept.bin "
+echo "PASS NTFS-3G reads the file written by the Slate writer and sees no leftovers"

@@ -22,6 +22,16 @@ struct bfpilot_ntfs_mkdir_detail {
 };
 int bfpilot_ntfs_mkdir(const char *path, char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1],
                        struct bfpilot_ntfs_mkdir_detail *detail);
+/* Write a file from source, replacing an existing file of that name.
+ * Stage names the step reached, for diagnostics. */
+int bfpilot_ntfs_upload(const char *path, const struct bfpilot_ntfs_file_source *source,
+                        char next_generation[BFPILOT_NTFS_GENERATION_LENGTH + 1], const char **stage);
+/* Remove a file or folder. Without recursive a folder must be empty. */
+int bfpilot_ntfs_remove(const char *path, int recursive,
+                        char next_generation[BFPILOT_NTFS_GENERATION_LENGTH + 1], const char **stage);
+/* Rename or move within the same image generation; the target must not exist. */
+int bfpilot_ntfs_rename(const char *path, const char *target,
+                        char next_generation[BFPILOT_NTFS_GENERATION_LENGTH + 1], const char **stage);
 /* Scan once per generation. The path must identify the volume root. */
 int bfpilot_ntfs_mount_space(const char *path, struct bfntfs_info *);
 /* IDs are valid only under the generation from which they were resolved. */

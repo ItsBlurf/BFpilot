@@ -8,6 +8,8 @@
 #define BFNTFS_WORKSPACE_BYTES (512u * 1024u)
 #define BFNTFS_WRITE_WORKSPACE_BYTES (2u * 1024u * 1024u)
 #define BFNTFS_MAX_READ (2u * 1024u * 1024u)
+/* Largest single data write the writer accepts. */
+#define BFNTFS_MAX_WRITE (1u * 1024u * 1024u)
 
 enum bfntfs_status {
     BFNTFS_OK = 0,
@@ -54,6 +56,25 @@ struct bfntfs_write_source {
 
 int bfntfs_mkdir(const struct bfntfs_write_source *, void *, size_t, uint64_t parent,
                  const char *, size_t, uint64_t ntfs_timestamp);
+
+/* Fill up to the requested bytes into the buffer. Return the count, 0 at a
+ * premature end, -1 when cancelled, or another negative value on failure. */
+typedef ptrdiff_t (*bfntfs_fill)(void *, void *, size_t);
+/* Write total bytes from fill under the staged name, then rename it to name
+ * in one transaction, replacing victim (an existing entry ID) when nonzero.
+ * Any refusal removes the staged file and leaves name untouched. */
+int bfntfs_create_file(const struct bfntfs_write_source *, void *scratch, size_t scratch_size,
+                       void *data, size_t data_size, uint64_t parent,
+                       const char *staged, size_t staged_length, const char *name, size_t length,
+                       uint64_t ntfs_timestamp, uint64_t total, bfntfs_fill fill, void *context,
+                       uint64_t victim, uint64_t *created);
+/* Remove one file or empty directory name identified by its entry ID. */
+int bfntfs_remove(const struct bfntfs_write_source *, void *, size_t, uint64_t parent,
+                  const char *, size_t, uint64_t id);
+/* Rename or move one entry; the destination name must not exist. */
+int bfntfs_rename(const struct bfntfs_write_source *, void *, size_t, uint64_t old_parent, uint64_t id,
+                  const char *old_name, size_t old_length, uint64_t new_parent,
+                  const char *new_name, size_t new_length);
 
 struct bfntfs_info {
     uint64_t serial;

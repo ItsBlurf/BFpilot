@@ -229,10 +229,13 @@ void bfpilot_ntfs_image_owner(const struct bfpilot_ntfs_image *image, long *uid,
     *mode = (unsigned)image->identity.st_mode;
 }
 
-int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
-                            const char *name, size_t length, uint64_t timestamp,
-                            bfpilot_ntfs_write_check check, const void *context,
-                            char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+/* One guarded write: exclusive lock, identity recheck, caller check, then
+ * the Slate operation. Callers serialize writers on one image. */
+typedef int (*write_operation)(const struct bfntfs_write_source *, void *scratch, void *context);
+
+static int guarded_write(struct bfpilot_ntfs_image *image, bfpilot_ntfs_write_check check,
+                         const void *check_context, write_operation operation, void *context,
+                         char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
     if (generation)
         generation[0] = 0;
     mkdir_stage = "reader-busy";
@@ -258,7 +261,7 @@ int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
         rc = bfpilot_ntfs_image_check(&writer);
         if (!rc && check) {
             mkdir_stage = "write-check";
-            rc = check(context);
+            rc = check(check_context);
         }
         if (!rc) {
             mkdir_stage = "workspace";
@@ -271,25 +274,126 @@ int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
         struct bfntfs_write_source backing = {
             {&writer, volume_read, writer.extent.length}, volume_write, volume_flush,
         };
-        mkdir_stage = "ntfs-mkdir";
-        rc = slate_status(bfntfs_mkdir(&backing, writer.scratch, BFNTFS_WRITE_WORKSPACE_BYTES,
-                                       parent, name, length, timestamp));
+        mkdir_stage = "ntfs-write";
+        rc = operation(&backing, writer.scratch, context);
         if (writer.io_error) {
             mkdir_stage = "image-io";
             rc = writer.io_error;
         }
-        if (!rc || rc == -EEXIST) {
-            mkdir_stage = rc ? "exists-identity" : "published-identity";
+        /* A refused operation may still have rewritten journal metadata, so
+         * report the resulting generation whenever the image is intact. */
+        if (!writer.io_error) {
+            const char *failed_stage = mkdir_stage;
+            mkdir_stage = rc ? "refused-identity" : "published-identity";
             int identity = bfpilot_ntfs_image_check(&writer);
-            if (identity)
+            if (identity && !rc)
                 rc = identity;
-            else if (generation)
+            else if (!identity && generation)
                 format_generation(&writer, generation);
+            if (rc && rc != -EEXIST)
+                mkdir_stage = failed_stage;
         }
     }
     free(writer.scratch);
     close_descriptor(&writer);
     return rc;
+}
+
+struct mkdir_args {
+    uint64_t parent, timestamp;
+    const char *name;
+    size_t length;
+};
+
+static int mkdir_operation(const struct bfntfs_write_source *backing, void *scratch, void *context) {
+    const struct mkdir_args *a = context;
+    return slate_status(bfntfs_mkdir(backing, scratch, BFNTFS_WRITE_WORKSPACE_BYTES,
+                                     a->parent, a->name, a->length, a->timestamp));
+}
+
+int bfpilot_ntfs_image_mkdir(struct bfpilot_ntfs_image *image, uint64_t parent,
+                            const char *name, size_t length, uint64_t timestamp,
+                            bfpilot_ntfs_write_check check, const void *context,
+                            char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+    struct mkdir_args args = {parent, timestamp, name, length};
+    return guarded_write(image, check, context, mkdir_operation, &args, generation);
+}
+
+struct create_args {
+    const struct bfpilot_ntfs_file_source *source;
+    uint64_t parent, timestamp, victim, *created;
+    const char *staged, *name;
+    size_t staged_length, length;
+};
+
+static int create_operation(const struct bfntfs_write_source *backing, void *scratch, void *context) {
+    const struct create_args *a = context;
+    void *data = malloc(BFNTFS_MAX_WRITE);
+    if (!data)
+        return -ENOMEM;
+    int rc = slate_status(bfntfs_create_file(backing, scratch, BFNTFS_WRITE_WORKSPACE_BYTES,
+                                             data, BFNTFS_MAX_WRITE, a->parent,
+                                             a->staged, a->staged_length, a->name, a->length,
+                                             a->timestamp, a->source->total, a->source->fill,
+                                             a->source->context, a->victim, a->created));
+    free(data);
+    return rc;
+}
+
+int bfpilot_ntfs_image_create_file(struct bfpilot_ntfs_image *image, uint64_t parent,
+                                  const char *staged, size_t staged_length,
+                                  const char *name, size_t length, uint64_t timestamp,
+                                  const struct bfpilot_ntfs_file_source *source, uint64_t victim,
+                                  bfpilot_ntfs_write_check check, const void *context,
+                                  uint64_t *created,
+                                  char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+    if (!source || !source->fill || !created)
+        return -EINVAL;
+    struct create_args args = {source, parent, timestamp, victim, created,
+                               staged, name, staged_length, length};
+    return guarded_write(image, check, context, create_operation, &args, generation);
+}
+
+struct remove_args {
+    uint64_t parent, id;
+    const char *name;
+    size_t length;
+};
+
+static int remove_operation(const struct bfntfs_write_source *backing, void *scratch, void *context) {
+    const struct remove_args *a = context;
+    return slate_status(bfntfs_remove(backing, scratch, BFNTFS_WRITE_WORKSPACE_BYTES,
+                                      a->parent, a->name, a->length, a->id));
+}
+
+int bfpilot_ntfs_image_remove(struct bfpilot_ntfs_image *image, uint64_t parent,
+                             const char *name, size_t length, uint64_t id,
+                             bfpilot_ntfs_write_check check, const void *context,
+                             char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+    struct remove_args args = {parent, id, name, length};
+    return guarded_write(image, check, context, remove_operation, &args, generation);
+}
+
+struct rename_args {
+    uint64_t old_parent, id, new_parent;
+    const char *old_name, *new_name;
+    size_t old_length, new_length;
+};
+
+static int rename_operation(const struct bfntfs_write_source *backing, void *scratch, void *context) {
+    const struct rename_args *a = context;
+    return slate_status(bfntfs_rename(backing, scratch, BFNTFS_WRITE_WORKSPACE_BYTES,
+                                      a->old_parent, a->id, a->old_name, a->old_length,
+                                      a->new_parent, a->new_name, a->new_length));
+}
+
+int bfpilot_ntfs_image_rename(struct bfpilot_ntfs_image *image, uint64_t old_parent, uint64_t id,
+                             const char *old_name, size_t old_length, uint64_t new_parent,
+                             const char *new_name, size_t new_length,
+                             bfpilot_ntfs_write_check check, const void *context,
+                             char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+    struct rename_args args = {old_parent, id, new_parent, old_name, new_name, old_length, new_length};
+    return guarded_write(image, check, context, rename_operation, &args, generation);
 }
 
 int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,

@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,8 +108,169 @@ static void test_image_guard(const char *path, unsigned partition) {
     bfpilot_ntfs_image_close(reader);
 }
 
+struct pattern {
+    uint64_t offset, cancel_at;
+    int fail;
+};
+
+/* Deterministic content: byte i is (i * 7 + i / 4093) mod 251. */
+static unsigned char pattern_byte(uint64_t i) {
+    return (unsigned char)((i * 7 + i / 4093) % 251);
+}
+
+static ptrdiff_t fill_pattern(void *ctx, void *data, size_t size) {
+    struct pattern *p = ctx;
+    if (p->cancel_at && p->offset >= p->cancel_at)
+        return -1;
+    if (p->fail && p->offset >= (uint64_t)p->fail)
+        return -2;
+    /* Short, uneven chunks exercise partial fills. */
+    size_t n = size > 300001 ? 300001 : size;
+    for (size_t i = 0; i < n; i++)
+        ((unsigned char *)data)[i] = pattern_byte(p->offset + i);
+    p->offset += n;
+    return (ptrdiff_t)n;
+}
+
+static void expect_pattern(struct bfpilot_ntfs_image *reader, uint64_t id, uint64_t total) {
+    static unsigned char buffer[BFNTFS_MAX_READ];
+    uint64_t at = 0;
+    while (at < total) {
+        ssize_t got = bfpilot_ntfs_image_pread(reader, id, at, buffer, sizeof(buffer));
+        assert(got > 0);
+        for (ssize_t i = 0; i < got; i++)
+            assert(buffer[i] == pattern_byte(at + (uint64_t)i));
+        at += (uint64_t)got;
+    }
+    assert(at == total && bfpilot_ntfs_image_pread(reader, id, at, buffer, 1) == 0);
+}
+
+static struct bfpilot_ntfs_image *reopen(struct bfpilot_ntfs_image *reader, const char *path) {
+    bfpilot_ntfs_image_close(reader);
+    assert(!bfpilot_ntfs_image_open(path, 512, 0, &reader));
+    return reader;
+}
+
+static int refuse(const void *ctx) {
+    (void)ctx;
+    return -EBUSY;
+}
+
+static int create(struct bfpilot_ntfs_image *reader, uint64_t parent, const char *name,
+                  uint64_t total, struct pattern *p, uint64_t victim, uint64_t *id) {
+    const char *staged = ".bfpilot-upload.part";
+    struct bfpilot_ntfs_file_source source = {total, fill_pattern, p};
+    return bfpilot_ntfs_image_create_file(reader, parent, staged, strlen(staged), name, strlen(name),
+                                         UINT64_C(133485408000000000), &source, victim,
+                                         NULL, NULL, id, NULL);
+}
+
+static void test_file_ops(const char *path) {
+    struct bfpilot_ntfs_image *reader;
+    struct bfntfs_entry entry, folder;
+    struct bfntfs_info before, after;
+    uint64_t id = 0;
+    assert(!bfpilot_ntfs_image_open(path, 512, 0, &reader));
+    assert(!bfpilot_ntfs_image_info(reader, 1, &before));
+
+    /* Empty, small and multi-megabyte files with uneven fills. */
+    const uint64_t sizes[] = {0, 1, 4093, 5u * 1024u * 1024u + 17u};
+    const char *names[] = {"empty.bin", "one.bin", "small.bin", "Grand fichier 収.bin"};
+    for (unsigned i = 0; i < 4; i++) {
+        struct pattern p = {0};
+        assert(!create(reader, BFNTFS_ROOT, names[i], sizes[i], &p, 0, &id));
+        reader = reopen(reader, path);
+        assert(!bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, names[i], strlen(names[i]), &entry));
+        assert(entry.kind == BFNTFS_FILE && entry.size == sizes[i] && entry.id == id);
+        expect_pattern(reader, entry.id, sizes[i]);
+    }
+    const char *big = names[3];
+    assert(!bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, big, strlen(big), &entry));
+    uint64_t big_id = entry.id;
+
+    /* Existing names, cancellation, source failure and a refusing guard
+     * leave the target and staging name absent or unchanged. */
+    struct pattern p = {0};
+    assert(create(reader, BFNTFS_ROOT, "SMALL.BIN", 10, &p, 0, &id) == -EEXIST);
+    reader = reopen(reader, path);
+    p = (struct pattern){.cancel_at = 2u * 1024u * 1024u};
+    assert(create(reader, BFNTFS_ROOT, "cancelled.bin", 4u * 1024u * 1024u, &p, 0, &id) == -ECANCELED);
+    reader = reopen(reader, path);
+    p = (struct pattern){.fail = 700000};
+    assert(create(reader, BFNTFS_ROOT, "failed.bin", 2u * 1024u * 1024u, &p, 0, &id) == -EINVAL);
+    reader = reopen(reader, path);
+    p = (struct pattern){0};
+    {
+        const char *staged = ".bfpilot-upload.part";
+        struct bfpilot_ntfs_file_source source = {10, fill_pattern, &p};
+        assert(bfpilot_ntfs_image_create_file(reader, BFNTFS_ROOT, staged, strlen(staged), "guard.bin", 9,
+                                             1, &source, 0, refuse, NULL, &id, NULL) == -EBUSY);
+        assert(p.offset == 0);
+    }
+    const char *absent[] = {"cancelled.bin", "failed.bin", "guard.bin", ".bfpilot-upload.part"};
+    for (unsigned i = 0; i < 4; i++)
+        assert(bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, absent[i], strlen(absent[i]), &entry) == -ENOENT);
+    assert(!bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, "small.bin", 9, &entry) && entry.size == 4093);
+
+    /* Overwrite replaces the old entry atomically. */
+    assert(!bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, "small.bin", 9, &entry));
+    p = (struct pattern){0};
+    assert(!create(reader, BFNTFS_ROOT, "small.bin", 3u * 1024u * 1024u, &p, entry.id, &id));
+    reader = reopen(reader, path);
+    assert(!bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, "small.bin", 9, &entry));
+    assert(entry.id == id && entry.size == 3u * 1024u * 1024u);
+    expect_pattern(reader, entry.id, entry.size);
+
+    /* Rename within the root and move into a folder. */
+    const char *folder_name = "Dossier";
+    assert(!bfpilot_ntfs_image_mkdir(reader, BFNTFS_ROOT, folder_name, strlen(folder_name), 1, NULL, NULL, NULL));
+    reader = reopen(reader, path);
+    assert(!bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, folder_name, strlen(folder_name), &folder));
+    const char *renamed = "renamed.bin";
+    int collision = bfpilot_ntfs_image_rename(reader, BFNTFS_ROOT, big_id, big, strlen(big), BFNTFS_ROOT,
+                                              "one.bin", 7, NULL, NULL, NULL);
+    if (collision != -EEXIST) fprintf(stderr, "rename collision returned %d (%s)\n", collision, strerror(-collision));
+    assert(collision == -EEXIST);
+    reader = reopen(reader, path);
+    assert(!bfpilot_ntfs_image_rename(reader, BFNTFS_ROOT, big_id, big, strlen(big), BFNTFS_ROOT,
+                                     renamed, strlen(renamed), NULL, NULL, NULL));
+    reader = reopen(reader, path);
+    assert(bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, big, strlen(big), &entry) == -ENOENT);
+    assert(!bfpilot_ntfs_image_rename(reader, BFNTFS_ROOT, big_id, renamed, strlen(renamed), folder.id,
+                                     renamed, strlen(renamed), NULL, NULL, NULL));
+    reader = reopen(reader, path);
+    assert(!bfpilot_ntfs_image_lookup(reader, folder.id, renamed, strlen(renamed), &entry));
+    assert(entry.id == big_id);
+    expect_pattern(reader, entry.id, sizes[3]);
+
+    /* A folder with content cannot be removed; files and then the empty
+     * folder can, and their space returns. */
+    assert(bfpilot_ntfs_image_remove(reader, BFNTFS_ROOT, folder_name, strlen(folder_name), folder.id,
+                                    NULL, NULL, NULL) != 0);
+    reader = reopen(reader, path);
+    assert(!bfpilot_ntfs_image_remove(reader, folder.id, renamed, strlen(renamed), big_id, NULL, NULL, NULL));
+    reader = reopen(reader, path);
+    assert(!bfpilot_ntfs_image_remove(reader, BFNTFS_ROOT, folder_name, strlen(folder_name), folder.id,
+                                     NULL, NULL, NULL));
+    reader = reopen(reader, path);
+    const char *rest[] = {"empty.bin", "one.bin", "small.bin"};
+    for (unsigned i = 0; i < 3; i++) {
+        assert(!bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, rest[i], strlen(rest[i]), &entry));
+        assert(!bfpilot_ntfs_image_remove(reader, BFNTFS_ROOT, rest[i], strlen(rest[i]), entry.id,
+                                         NULL, NULL, NULL));
+        reader = reopen(reader, path);
+    }
+    assert(bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, folder_name, strlen(folder_name), &entry) == -ENOENT);
+    assert(!bfpilot_ntfs_image_info(reader, 1, &after));
+    assert(after.free_bytes == before.free_bytes && !after.dirty);
+    /* Leave one known file for the independent NTFS-3G readback. */
+    p = (struct pattern){0};
+    assert(!create(reader, BFNTFS_ROOT, "kept.bin", 1234567, &p, 0, &id));
+    bfpilot_ntfs_image_close(reader);
+}
+
 int main(int argc, char **argv) {
-    assert(argc == 7);
+    assert(argc == 8);
     void *work = malloc(BFNTFS_WRITE_WORKSPACE_BYTES);
     assert(work);
     run(argv[1], 1, 0, work);
@@ -117,6 +279,8 @@ int main(int argc, char **argv) {
     run(argv[4], 0, 1, work);
     test_image_guard(argv[5], 0);
     test_image_guard(argv[6], 6);
+    test_file_ops(argv[7]);
     free(work);
     puts("PASS NTFS folder creation, ACL inheritance path, dirty and hibernated refusal, and interrupted flush");
+    puts("PASS NTFS file create/overwrite/cancel/failure/guard, rename, move, remove and space return");
 }

@@ -1812,10 +1812,20 @@
       return fetch(url, { cache: 'no-store', signal }).then(async (response) => {
         const body = await response.json().catch(() => ({}));
         if (!response.ok || body.ok === false) {
-          throw new Error(body.error || ('HTTP ' + response.status));
+          const error = new Error(body.error || ('HTTP ' + response.status));
+          if (typeof body.currentPath === 'string') error.currentPath = body.currentPath;
+          throw error;
         }
         return body;
       });
+    }
+
+    /* Each NTFS image write publishes a new generation. Move a path from an
+     * earlier generation onto the one in current. */
+    function ntfsRebase(path, current) {
+      const pattern = /^\/@ntfs-image\/[0-9a-f]{32}(?=\/|$)/;
+      const root = pattern.exec(current || '');
+      return root && pattern.test(path) ? path.replace(pattern, root[0]) : path;
     }
 
     function postForm(url, fields) {
@@ -2891,7 +2901,8 @@
       el('new-folder').disabled = state.readOnly && !state.networkActions.mkdir;
       el('new-text').disabled = state.readOnly && !state.networkActions.createText;
       const uploadDisabled = state.readOnly && !state.networkActions.upload;
-      for (const id of ['upload-files', 'upload-folder']) el(id).disabled = uploadDisabled;
+      el('upload-files').disabled = uploadDisabled;
+      el('upload-folder').disabled = uploadDisabled || ntfsImage;
       el('upload-ftp-unique').hidden = !state.networkActions.uniqueUpload;
       el('upload-ftp-unique').disabled = state.uploadBusy;
       el('selection').textContent = hasSelection
@@ -3752,7 +3763,17 @@
       if (!next || next === entries[0].name) return;
       const srcPath = entryPath(entries[0]);
       const dstPath = joinPath(parentPath(srcPath), next);
+      const folder = state.path;
+      const ntfs = state.networkProtocol === 'ntfs';
       try {
+        if (ntfs) {
+          if (/[\\/]/.test(next) || next === '.' || next === '..') throw new Error(formatText('Invalid name'));
+          const result = await api('/api/fs/rename?src=' + encodeURIComponent(srcPath) +
+            '&dst=' + encodeURIComponent(dstPath));
+          if (state.path === folder) await openPath(result.currentPath, { historyMode: 'replace' });
+          toast(formatText('Renamed'), 'ok');
+          return;
+        }
         if (state.networkProtocol === 'ftp') {
           if (!confirm(formatText('Rename to {name}? The FTP server may replace an existing destination.', { name: displayFsText(next) }))) return;
           await postForm('/api/fs/ftp/rename', { src: srcPath, dst: dstPath, replace: '1' });
@@ -3763,6 +3784,9 @@
         await refreshCurrentView();
         toast(formatText('Renamed'), 'ok');
       } catch (err) {
+        if (ntfs && err.currentPath && state.path === folder) {
+          await openPath(err.currentPath, { historyMode: 'replace' });
+        }
         toast('rename: ' + err.message, 'err');
       }
     }
@@ -4308,17 +4332,32 @@
       }
       if (!confirm(formatText('Delete ') + paths.length + formatText(' item(s)?'))) return;
 
+      const ntfs = state.networkProtocol === 'ntfs';
+      const folder = state.path;
+      let current = '';
       for (const path of paths) {
         try {
+          if (ntfs) {
+            /* NTFS deletes finish in the reply and each one publishes a new
+             * image generation for the remaining paths. */
+            const result = await postForm('/api/fs/delete', { path: ntfsRebase(path, current), recursive: '1' });
+            current = result.currentPath;
+            continue;
+          }
           await postForm('/api/fs/delete', { path, recursive: '1' });
           pollJob();
           const done = await waitJobIdle();
           if (done.error) throw new Error(done.error);
         } catch (err) {
+          if (ntfs && err.currentPath) current = err.currentPath;
           if ((err.message || '').toLowerCase().includes('job')) pollJob();
           toast('delete: ' + err.message, 'err');
           break;
         }
+      }
+      if (ntfs && current && state.path === folder) {
+        await openPath(current, { historyMode: 'replace' });
+        return;
       }
       await refreshCurrentView();
     }
@@ -4411,7 +4450,9 @@
               body.size === file.size && (!uploadId || body.uploadId === uploadId)) {
             resolve(body);
           } else if (body && body.ok === false && xhr.status >= 400 && xhr.status !== 502) {
-            reject(new Error(body.error || ('HTTP ' + xhr.status)));
+            const error = new Error(body.error || ('HTTP ' + xhr.status));
+            if (typeof body.currentPath === 'string') error.currentPath = body.currentPath;
+            reject(error);
           } else {
             if (xhr.status === 502 && body && typeof body.path === 'string') uncertainPath = body.path;
             recover();
@@ -4441,7 +4482,13 @@
         return { file: item, relPath: relative };
       }).filter((item) => item.file);
       if (!uploads.length) return;
-      const destination = uniqueDestination || state.path;
+      let destination = uniqueDestination || state.path;
+      const folder = state.path;
+      const ntfsUpload = !uniqueDestination && state.networkProtocol === 'ntfs';
+      if (ntfsUpload && uploads.some(item => item.relPath)) {
+        toast(formatText('Folder uploads to NTFS images are not supported yet'), 'err');
+        return;
+      }
       const reviewWebDAV = !uniqueDestination && state.networkProtocol === 'webdav';
       const ftpPublish = !uniqueDestination && state.networkProtocol === 'ftp';
       if (ftpPublish && !confirm(formatText(
@@ -4490,6 +4537,7 @@
               index, uploads.length, file.name, failed, state.uploadAbort);
           }, destination, Boolean(uniqueDestination), revision, ftpPublish);
           if (uniqueDestination) uniqueLocation = receipt.path || '';
+          if (ntfsUpload && receipt.currentPath) destination = receipt.currentPath;
           if (receipt.previousPath) previousLocation = receipt.previousPath;
           ok++;
           uploadedBytes += file.size || 0;
@@ -4511,6 +4559,7 @@
               index, uploads.length, file.name, failed, true);
             break;
           }
+          if (ntfsUpload && err.currentPath) destination = err.currentPath;
           failed++;
           updateUploadJob(uploadedBytes, totalBytes, startedAt,
             index, uploads.length, file.name, failed, false);
@@ -4520,7 +4569,11 @@
 
       state.uploadBusy = false;
       state.uploadXhr = null;
-      await refreshCurrentView();
+      if (ntfsUpload && destination !== folder && state.path === folder) {
+        await openPath(destination, { historyMode: 'replace' });
+      } else {
+        await refreshCurrentView();
+      }
       if (unconfirmed) {
         const pending = uploads.length - attempted;
         toast(ok + formatText(' uploaded') + ', 1 ' + formatText('unconfirmed') +

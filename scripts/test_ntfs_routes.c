@@ -104,6 +104,133 @@ static void new_generation(char generation[33]) {
     memcpy(generation, next, 32);
 }
 
+struct memory_source {
+    const char *data;
+    size_t left;
+};
+
+static ptrdiff_t memory_fill(void *context, void *out, size_t size) {
+    struct memory_source *source = context;
+    size_t n = size < source->left ? size : source->left;
+    memcpy(out, source->data, n);
+    source->data += n;
+    source->left -= n;
+    return (ptrdiff_t)n;
+}
+
+static void member(char out[256], const char *generation, const char *name) {
+    snprintf(out, 256, "/@ntfs-image/%s/%s", generation, name);
+}
+
+static int upload_text(char generation[33], const char *name, const char *text) {
+    char path[256], next[33];
+    const char *stage;
+    struct memory_source memory = {text, strlen(text)};
+    struct bfpilot_ntfs_file_source source = {strlen(text), memory_fill, &memory};
+    member(path, generation, name);
+    int rc = bfpilot_ntfs_upload(path, &source, next, &stage);
+    if (next[0])
+        memcpy(generation, next, 33);
+    return rc;
+}
+
+static void expect_text(const char *generation, const char *name, const char *text) {
+    char path[256];
+    struct bfntfs_entry entry;
+    member(path, generation, name);
+    assert(!bfpilot_ntfs_resolve(path, &entry) && entry.size == strlen(text));
+    char buffer[256];
+    assert(bfpilot_ntfs_read_entry(path, entry.id, 0, buffer, sizeof(buffer)) == (ssize_t)strlen(text));
+    assert(!memcmp(buffer, text, strlen(text)));
+}
+
+static int mount_write(int (*operation)(const char *, const char *, char *, const char **),
+                       char generation[33], const char *name, const char *target) {
+    char path[256], destination[256], next[33];
+    const char *stage;
+    member(path, generation, name);
+    member(destination, generation, target);
+    int rc = operation(path, destination, next, &stage);
+    if (next[0])
+        memcpy(generation, next, 33);
+    return rc;
+}
+
+static int remove_one(const char *path, const char *unused, char *next, const char **stage) {
+    (void)unused;
+    return bfpilot_ntfs_remove(path, 0, next, stage);
+}
+
+static int remove_tree(const char *path, const char *unused, char *next, const char **stage) {
+    (void)unused;
+    return bfpilot_ntfs_remove(path, 1, next, stage);
+}
+
+static void make_folder(char generation[33], const char *name) {
+    char path[256];
+    struct bfpilot_ntfs_mkdir_detail detail;
+    member(path, generation, name);
+    assert(!bfpilot_ntfs_mkdir(path, generation, &detail));
+}
+
+/* Mount-level writes used by the upload, delete and rename routes. */
+static void test_file_writes(char generation[33], const char *journal) {
+    char path[256];
+    struct bfntfs_entry entry;
+    assert(!upload_text(generation, "note.txt", "first version"));
+    expect_text(generation, "note.txt", "first version");
+    assert(!upload_text(generation, "note.txt", "second"));
+    expect_text(generation, "note.txt", "second");
+    assert(upload_text(generation, "New folder", "x") == -EISDIR);
+
+    make_folder(generation, "Tree");
+    make_folder(generation, "Tree/Inner 収");
+    assert(!upload_text(generation, "Tree/Inner 収/deep.txt", "deep"));
+    assert(!upload_text(generation, "Tree/top.txt", "top"));
+    assert(mount_write(bfpilot_ntfs_rename, generation, "note.txt", "Tree/note.txt") == 0);
+    expect_text(generation, "Tree/note.txt", "second");
+    assert(mount_write(bfpilot_ntfs_rename, generation, "Tree", "Tree/Inner 収/Tree") == -EINVAL);
+    assert(mount_write(bfpilot_ntfs_rename, generation, "Tree/top.txt", "Tree/note.txt") == -EEXIST);
+    assert(mount_write(bfpilot_ntfs_rename, generation, "Tree/top.txt", "Tree/Top renamed.txt") == 0);
+    expect_text(generation, "Tree/Top renamed.txt", "top");
+
+    /* A retained package record for this image blocks every write. */
+    char source[96];
+    snprintf(source, sizeof(source), "/@ntfs-image/%s/synthetic.pkg", generation);
+    bfpilot_pkg_source_stamp_t stamp = {.size = 8192, .inode = 12, .mtime_sec = 123};
+    memcpy(stamp.header, "CNT", 4);
+    memcpy(stamp.header + 0x40, "EP0000-PPSA99991_00-OWNEDPKGTEST0000", 32);
+    bfps_put64(stamp.header + 0x430, 8192);
+    unsigned char record[BFPS_SOURCE_JOURNAL_MAX];
+    size_t record_size;
+    assert(!bfps_journal_encode("0123456789abcdef0123456789abcdef", (uint64_t)time(NULL), source, &stamp,
+                                record, sizeof(record), &record_size));
+    assert(!mkdir(BFPILOT_PKG_SOURCE_DIRECTORY, 0700));
+    int fd = open(journal, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0 && write(fd, record, record_size) == (ssize_t)record_size && !close(fd));
+    char before[33];
+    memcpy(before, generation, sizeof(before));
+    assert(upload_text(generation, "blocked.txt", "no") == -EBUSY);
+    assert(mount_write(remove_tree, generation, "Tree", "") == -EBUSY);
+    assert(mount_write(bfpilot_ntfs_rename, generation, "Tree", "Moved") == -EBUSY);
+    assert(!memcmp(before, generation, sizeof(before)));
+    assert(!unlink(journal) && !rmdir(BFPILOT_PKG_SOURCE_DIRECTORY));
+
+    assert(mount_write(remove_one, generation, "Tree", "") == -ENOTEMPTY);
+    assert(mount_write(remove_tree, generation, "Tree", "") == 0);
+    member(path, generation, "Tree");
+    assert(bfpilot_ntfs_resolve(path, &entry) == -ENOENT);
+    assert(mount_write(remove_one, generation, "New folder", "") == 0);
+    member(path, generation, "");
+    path[strlen(path) - 1] = 0;
+    {
+        char next[33];
+        const char *stage;
+        assert(bfpilot_ntfs_remove(path, 1, next, &stage) == -EINVAL);
+    }
+    puts("PASS NTFS upload overwrite, rename, move, guarded refusal, recursive delete and root protection");
+}
+
 static void test_mkdir(const char *image_path) {
     const char token[] = "0123456789abcdef0123456789abcdef";
     const char journal[] = BFPILOT_PKG_SOURCE_DIRECTORY "/0123456789abcdef0123456789abcdef.src";
@@ -158,6 +285,7 @@ static void test_mkdir(const char *image_path) {
     request("GET", list, NULL, 200);
     assert(!unlink(journal) && !rmdir(BFPILOT_PKG_SOURCE_DIRECTORY));
     puts("PASS folder creation HTTP, durable package exclusion, new generation and duplicate recovery");
+    test_file_writes(generation, journal);
 }
 
 int main(int argc, char **argv) {
