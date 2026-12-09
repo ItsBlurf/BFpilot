@@ -5758,6 +5758,11 @@ static void local_upload_fail(const char *id, const char *stage, int failure_err
   job_end(-1, error);
 }
 
+/* How long an upload may receive nothing before it fails. Wi-Fi links to
+ * the console can pause for well over 8 s; TCP's own retry back-off after
+ * a loss alone can exceed that. */
+#define UPLOAD_IDLE_TIMEOUT_S 30
+
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
 struct ntfs_upload_body {
   const http_request_t *req;
@@ -5868,7 +5873,7 @@ ntfs_upload_request(const http_request_t *req, const char *upload_id, const char
   atomic_store(&g_job.total_files, 1);
   atomic_store(&g_job.total_bytes, (long)content_size);
   job_set_current(final_path);
-  struct timeval tv = {8, 0};
+  struct timeval tv = {UPLOAD_IDLE_TIMEOUT_S, 0};
   (void)setsockopt(req->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   struct ntfs_upload_body body = {req, initial_data,
                                   initial_size < content_size ? initial_size : content_size,
@@ -6185,7 +6190,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
    * write reopens the window within one write cycle).
    */
   struct timeval tv;
-  tv.tv_sec = 8;
+  tv.tv_sec = UPLOAD_IDLE_TIMEOUT_S;
   tv.tv_usec = 0;
   (void)setsockopt(req->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
