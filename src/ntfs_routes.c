@@ -298,6 +298,7 @@ static const char *refusal_message(int rc) {
     case -EBADMSG: return "NTFS image or retained package record needs inspection";
     case -ENOTEMPTY: return "NTFS folder is not empty";
     case -EEXIST: return "A folder or file already has this name";
+    case -EISDIR: return "A folder already has this name";
     case -ECANCELED: return "NTFS write was cancelled";
     default: return NULL;
     }
@@ -363,7 +364,7 @@ int bfpilot_ntfs_rename_request(const http_request_t *req, const char *path, con
     quoted(&extra, moved, length);
     append(&extra, "", 1);
     int reply = extra.error ? image_error(req, extra.error)
-                : write_reply(req, 200, "{\"ok\":true,", target, generation, extra.data);
+                : write_reply(req, 200, "{\"ok\":true,", path, generation, extra.data);
     free(extra.data);
     return reply;
 }
