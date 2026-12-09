@@ -21,6 +21,9 @@ int bfpilot_path_resolve_ci(const char *in, char *out, size_t out_sz);
 
 /* chmod/fchmod path to mode (e.g. 0444). Returns 0 on success, -errno on failure. */
 int bfpilot_path_chmod(const char *path, mode_t mode);
+/* Create missing folders along path with mode 0777. Existing folders keep
+ * their mode. Returns 0, or -1 with errno set. */
+int bfpilot_path_mkdirs_shared(const char *path);
 
 /* Parse octal mode string "444" / "0444" / "755". Returns -1 on bad input. */
 int bfpilot_parse_mode_octal(const char *s, mode_t *out_mode);

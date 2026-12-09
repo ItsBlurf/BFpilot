@@ -222,3 +222,26 @@ bfpilot_path_resolve_ci(const char *in, char *out, size_t out_sz) {
   memcpy(out, cur, strlen(cur) + 1);
   return 0;
 }
+
+int
+bfpilot_path_mkdirs_shared(const char *path) {
+  char buf[1024];
+  size_t n = strlen(path);
+  if(n >= sizeof(buf)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  memcpy(buf, path, n + 1);
+  for(size_t i = 1; i <= n; i++) {
+    if(buf[i] == '/' || buf[i] == 0) {
+      char saved = buf[i];
+      buf[i] = 0;
+      /* Only folders created here get the shared 0777 mode. Existing
+       * ancestors such as /data and private 0700 stores keep their mode. */
+      if(mkdir(buf, 0777) == 0) (void)chmod(buf, 0777);
+      else if(errno != EEXIST) return -1;
+      buf[i] = saved;
+    }
+  }
+  return 0;
+}

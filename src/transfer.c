@@ -103,10 +103,6 @@ apply_fchmod_0777(int fd) {
   (void)fchmod(fd, 0777);
 }
 
-static void
-apply_chmod_0777(const char *path) {
-  (void)chmod(path, 0777);
-}
 #define BFPILOT_ARCHIVE_DEFAULT_NICE 4
 #define BFPILOT_ARCHIVE_MIN_NICE -20
 #define BFPILOT_ARCHIVE_MAX_NICE 20
@@ -254,23 +250,7 @@ path_for_list(const char *in, char *out, size_t out_sz) {
 
 static int
 mkdirs(const char *path) {
-  char buf[1024];
-  size_t n = strlen(path);
-  if(n >= sizeof(buf)) {
-    errno = ENAMETOOLONG;
-    return -1;
-  }
-  memcpy(buf, path, n + 1);
-  for(size_t i = 1; i <= n; i++) {
-    if(buf[i] == '/' || buf[i] == 0) {
-      char saved = buf[i];
-      buf[i] = 0;
-      if(mkdir(buf, 0777) != 0 && errno != EEXIST) return -1;
-      apply_chmod_0777(buf);
-      buf[i] = saved;
-    }
-  }
-  return 0;
+  return bfpilot_path_mkdirs_shared(path);
 }
 
 

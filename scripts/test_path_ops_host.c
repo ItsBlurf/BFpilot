@@ -139,8 +139,42 @@ test_resolve_ci(void) {
 }
 #endif
 
+static void
+test_mkdirs_keeps_existing_modes(void) {
+  char base[] = "/tmp/bfpilot-mkdirs-XXXXXX";
+  assert(mkdtemp(base));
+  char private_dir[256], nested[512];
+  snprintf(private_dir, sizeof(private_dir), "%s/private", base);
+  snprintf(nested, sizeof(nested), "%s/new/child", private_dir);
+  assert(mkdir(private_dir, 0700) == 0 && chmod(private_dir, 0700) == 0);
+  assert(chmod(base, 0755) == 0);
+  assert(bfpilot_path_mkdirs_shared(nested) == 0);
+  struct stat st;
+  assert(stat(base, &st) == 0 && (st.st_mode & 0777) == 0755);
+  assert(stat(private_dir, &st) == 0 && (st.st_mode & 0777) == 0700);
+  assert(stat(nested, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0777);
+  char middle[512];
+  snprintf(middle, sizeof(middle), "%s/new", private_dir);
+  assert(stat(middle, &st) == 0 && (st.st_mode & 0777) == 0777);
+  /* Repeating the call is a no-op and still leaves the private store alone. */
+  assert(bfpilot_path_mkdirs_shared(private_dir) == 0);
+  assert(stat(private_dir, &st) == 0 && (st.st_mode & 0777) == 0700);
+  char file[512];
+  snprintf(file, sizeof(file), "%s/file", base);
+  FILE *f = fopen(file, "w");
+  assert(f && fclose(f) == 0);
+  char under_file[600];
+  snprintf(under_file, sizeof(under_file), "%s/x", file);
+  errno = 0;
+  assert(bfpilot_path_mkdirs_shared(under_file) == -1 && errno == ENOTDIR);
+  assert(rmdir(nested) == 0 && rmdir(middle) == 0 && rmdir(private_dir) == 0);
+  assert(unlink(file) == 0 && rmdir(base) == 0);
+  puts("PASS mkdirs keeps existing folder modes");
+}
+
 int
 main(void) {
+  test_mkdirs_keeps_existing_modes();
   test_parse_mode();
   test_safe();
   test_byte_tokens();
