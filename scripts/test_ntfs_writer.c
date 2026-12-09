@@ -263,6 +263,25 @@ static void test_file_ops(const char *path) {
     assert(bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, folder_name, strlen(folder_name), &entry) == -ENOENT);
     assert(!bfpilot_ntfs_image_info(reader, 1, &after));
     assert(after.free_bytes == before.free_bytes && !after.dirty);
+    /* A coarse filesystem clock: pin the image's modification time ahead
+     * with whole seconds, so the next write's own timestamp does not move
+     * past it. The writer must still publish a new, later identity. */
+    {
+        char first[BFPILOT_NTFS_GENERATION_LENGTH + 1], second[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+        struct stat st;
+        assert(!stat(path, &st));
+        struct timespec ahead[2] = {{0, UTIME_OMIT}, {st.st_mtim.tv_sec + 100, 0}};
+        assert(!utimensat(AT_FDCWD, path, ahead, 0));
+        reader = reopen(reader, path);
+        assert(!bfpilot_ntfs_image_generation(reader, first));
+        assert(!bfpilot_ntfs_image_mkdir(reader, BFNTFS_ROOT, "Clock", 5, 1, NULL, NULL, second));
+        assert(strcmp(first, second));
+        assert(!stat(path, &st) && st.st_mtim.tv_sec == ahead[1].tv_sec + 1 && st.st_mtim.tv_nsec == 0);
+        reader = reopen(reader, path);
+        assert(!bfpilot_ntfs_image_lookup(reader, BFNTFS_ROOT, "Clock", 5, &entry));
+        assert(!bfpilot_ntfs_image_remove(reader, BFNTFS_ROOT, "Clock", 5, entry.id, NULL, NULL, NULL));
+        reader = reopen(reader, path);
+    }
     /* Leave one known file for the independent NTFS-3G readback. */
     p = (struct pattern){0};
     assert(!create(reader, BFNTFS_ROOT, "kept.bin", 1234567, &p, 0, &id));

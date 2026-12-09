@@ -24,6 +24,7 @@ struct bfpilot_ntfs_image {
     uint64_t serial;
     bool busy;
     bool read_locked;
+    bool wrote;
 };
 
 static bool same_file(const struct stat *before, const struct stat *after) {
@@ -199,6 +200,35 @@ static int volume_write(void *context, uint64_t at, const void *data, size_t len
         !same_file(&writer->identity, &descriptor) || !same_image(&descriptor, &named))
         return writer->io_error = -ESTALE;
     writer->identity = descriptor;
+    writer->wrote = true;
+    return 0;
+}
+
+static bool time_after(const struct timespec *a, const struct timespec *b) {
+    return a->tv_sec > b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec > b->tv_nsec);
+}
+
+/* The generation derives from file identity. Filesystems with coarse
+ * timestamps can leave the modification time unchanged by a write in the
+ * same second, which would republish the previous generation. Move it
+ * strictly past the pre-write value so every write yields a new, never
+ * repeated identity. */
+static int advance_identity(struct bfpilot_ntfs_image *writer, const struct stat *before) {
+    if (time_after(&writer->identity.st_mtim, &before->st_mtim))
+        return 0;
+    struct timespec times[2] = {{0, UTIME_OMIT}, before->st_mtim};
+    times[1].tv_sec += 1;
+    times[1].tv_nsec = 0;
+    /* Best effort: if the filesystem refuses, keep the committed write and
+     * its current identity rather than reporting a false failure. */
+    if (futimens(writer->fd, times))
+        return 0;
+    struct stat descriptor, named;
+    if (fstat(writer->fd, &descriptor) || lstat(writer->path, &named) ||
+        !same_file(&writer->identity, &descriptor) || !same_image(&descriptor, &named) ||
+        !time_after(&descriptor.st_mtim, &before->st_mtim))
+        return -ESTALE;
+    writer->identity = descriptor;
     return 0;
 }
 
@@ -253,12 +283,14 @@ static int guarded_write(struct bfpilot_ntfs_image *image, bfpilot_ntfs_write_ch
         .path = image->path, .identity = image->identity, .extent = image->extent,
         .serial = image->serial, .fd = fd,
     };
+    struct stat before = image->identity;
     mkdir_stage = "image-lock";
     if (flock(fd, LOCK_EX | LOCK_NB)) {
         rc = errno == EWOULDBLOCK ? -EBUSY : -errno;
     } else {
         mkdir_stage = "writer-identity";
         rc = bfpilot_ntfs_image_check(&writer);
+        before = writer.identity;
         if (!rc && check) {
             mkdir_stage = "write-check";
             rc = check(check_context);
@@ -276,6 +308,11 @@ static int guarded_write(struct bfpilot_ntfs_image *image, bfpilot_ntfs_write_ch
         };
         mkdir_stage = "ntfs-write";
         rc = operation(&backing, writer.scratch, context);
+        if (!writer.io_error && writer.wrote) {
+            int advanced = advance_identity(&writer, &before);
+            if (advanced)
+                writer.io_error = advanced;
+        }
         if (writer.io_error) {
             mkdir_stage = "image-io";
             rc = writer.io_error;
