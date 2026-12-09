@@ -5762,15 +5762,35 @@ static void local_upload_fail(const char *id, const char *stage, int failure_err
 struct ntfs_upload_body {
   const http_request_t *req;
   const char *initial;
-  size_t initial_left, remaining;
+  size_t initial_left, remaining, received;
+  long started_ms;
   int receive_errno;
 };
+
+/* The image stays exclusively locked while the body arrives, so a client
+ * that trickles data must not hold it indefinitely. After a short grace
+ * period the average rate must stay above this floor; the per-receive
+ * timeout covers a client that stops sending entirely. Users can also
+ * cancel the job from the browser. */
+#define NTFS_UPLOAD_GRACE_MS 20000L
+#define NTFS_UPLOAD_MIN_BYTES_PER_SEC (128L * 1024L)
+
+static int ntfs_upload_too_slow(const struct ntfs_upload_body *body) {
+  long elapsed = monotonic_ms() - body->started_ms;
+  if(elapsed <= NTFS_UPLOAD_GRACE_MS) return 0;
+  return (double)body->received * 1000.0 <
+         (double)(elapsed - NTFS_UPLOAD_GRACE_MS) * (double)NTFS_UPLOAD_MIN_BYTES_PER_SEC;
+}
 
 /* Feed the request body to the NTFS writer. A short or failed receive ends
  * the write so the staged file is discarded. */
 static ptrdiff_t ntfs_upload_fill(void *context, void *data, size_t size) {
   struct ntfs_upload_body *body = context;
   if(job_cancelled()) return -1;
+  if(ntfs_upload_too_slow(body)) {
+    body->receive_errno = ETIMEDOUT;
+    return -2;
+  }
   if(size > body->remaining) size = body->remaining;
   if(!size) return 0;
   ssize_t n;
@@ -5791,6 +5811,7 @@ static ptrdiff_t ntfs_upload_fill(void *context, void *data, size_t size) {
     }
   }
   body->remaining -= (size_t)n;
+  body->received += (size_t)n;
   atomic_fetch_add(&g_job.read_bytes, (long)n);
   atomic_fetch_add(&g_job.written_bytes, (long)n);
   atomic_fetch_add(&g_job.copied_bytes, (long)n);
@@ -5812,7 +5833,7 @@ ntfs_upload_request(const http_request_t *req, const char *upload_id, const char
   (void)setsockopt(req->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   struct ntfs_upload_body body = {req, initial_data,
                                   initial_size < content_size ? initial_size : content_size,
-                                  content_size, 0};
+                                  content_size, 0, monotonic_ms(), 0};
   struct bfpilot_ntfs_file_source source = {content_size, ntfs_upload_fill, &body};
   char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
   const char *stage = "";
@@ -5828,7 +5849,9 @@ ntfs_upload_request(const http_request_t *req, const char *upload_id, const char
     if(body.remaining) websrv_conn_set_keep_alive(0);
     upload_receipt_finish(upload_id, UPLOAD_FAILED, strerror(-rc));
     job_end(-1, strerror(-rc));
-    if(rc == -ETIMEDOUT || rc == -ECONNRESET)
+    if(rc == -ETIMEDOUT)
+      return serve_error(req, 408, "upload was too slow; the NTFS image was released");
+    if(rc == -ECONNRESET)
       return serve_error(req, 400, "upload body ended early");
     return bfpilot_ntfs_write_status(req, rc, final_path, generation);
   }
