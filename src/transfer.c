@@ -6117,26 +6117,41 @@ static int ntfs_upload_too_slow(const struct ntfs_upload_body *body) {
          (double)(elapsed - NTFS_UPLOAD_GRACE_MS) * (double)NTFS_UPLOAD_MIN_BYTES_PER_SEC;
 }
 
-/* Feed the request body to the NTFS writer. A short or failed receive ends
- * the write so the staged file is discarded. */
+/* Count received body bytes toward the request and the job's progress. */
+static void ntfs_upload_count(struct ntfs_upload_body *body, size_t n) {
+  body->remaining -= n;
+  body->received += n;
+  atomic_fetch_add(&g_job.read_bytes, (long)n);
+  atomic_fetch_add(&g_job.written_bytes, (long)n);
+  atomic_fetch_add(&g_job.copied_bytes, (long)n);
+}
+
+/* Feed the request body to the NTFS writer. Each writer call grows the file
+ * through the journal, so the buffer is filled completely (or to the end of
+ * the body) rather than handing over one network packet at a time; on the
+ * console that per-packet cost held uploads near 11 KiB/s. A short or
+ * failed receive ends the write so the staged file is discarded. */
 static ptrdiff_t ntfs_upload_fill(void *context, void *data, size_t size) {
   struct ntfs_upload_body *body = context;
-  if(job_cancelled()) return -1;
-  if(ntfs_upload_too_slow(body)) {
-    body->receive_errno = ETIMEDOUT;
-    return -2;
-  }
   if(size > body->remaining) size = body->remaining;
   if(!size) return 0;
-  ssize_t n;
+  size_t filled = 0;
   if(body->initial_left) {
-    n = (ssize_t)(size < body->initial_left ? size : body->initial_left);
-    memcpy(data, body->initial, (size_t)n);
-    body->initial += n;
-    body->initial_left -= (size_t)n;
-  } else {
+    filled = size < body->initial_left ? size : body->initial_left;
+    memcpy(data, body->initial, filled);
+    body->initial += filled;
+    body->initial_left -= filled;
+    ntfs_upload_count(body, filled);
+  }
+  while(filled < size) {
+    if(job_cancelled()) return -1;
+    if(ntfs_upload_too_slow(body)) {
+      body->receive_errno = ETIMEDOUT;
+      return -2;
+    }
+    ssize_t n;
     long wait_started = monotonic_ms();
-    do n = recv(body->req->fd, data, size, 0); while(n < 0 && errno == EINTR);
+    do n = recv(body->req->fd, (char *)data + filled, size - filled, 0); while(n < 0 && errno == EINTR);
     body->waited_ms += monotonic_ms() - wait_started;
     if(n < 0) {
       body->receive_errno = errno == EAGAIN || errno == EWOULDBLOCK ? ETIMEDOUT : errno;
@@ -6144,15 +6159,12 @@ static ptrdiff_t ntfs_upload_fill(void *context, void *data, size_t size) {
     }
     if(n == 0) {
       body->receive_errno = ECONNRESET;
-      return 0;
+      break; /* hand over what arrived; the next call reports the early end */
     }
+    filled += (size_t)n;
+    ntfs_upload_count(body, (size_t)n);
   }
-  body->remaining -= (size_t)n;
-  body->received += (size_t)n;
-  atomic_fetch_add(&g_job.read_bytes, (long)n);
-  atomic_fetch_add(&g_job.written_bytes, (long)n);
-  atomic_fetch_add(&g_job.copied_bytes, (long)n);
-  return (ptrdiff_t)n;
+  return (ptrdiff_t)filled;
 }
 
 /* Create the missing folders of a folder upload below dest. dir receives

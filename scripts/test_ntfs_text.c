@@ -1,3 +1,5 @@
+#include <pthread.h>
+#include <sys/socket.h>
 /* Exercise the ordinary editor requests against a writable NTFS image. */
 #include <assert.h>
 #include "../src/transfer.c"
@@ -216,6 +218,46 @@ static int select_mode(const char *bare, const char *partitioned, const char *sc
   return 0;
 }
 
+/* The fill hands the writer a full buffer even when the body arrives in
+ * separate packets, so each journaled write covers more than one packet. */
+static int body_writer;
+static void *send_late(void *unused) {
+  (void)unused;
+  char piece[1000];
+  memset(piece, 'b', sizeof(piece));
+  usleep(50000);
+  assert(send(body_writer, piece, sizeof(piece), 0) == (ssize_t)sizeof(piece));
+  usleep(50000);
+  assert(send(body_writer, piece, sizeof(piece), 0) == (ssize_t)sizeof(piece));
+  return NULL;
+}
+
+static void fill_coalesces(void) {
+  int pair[2];
+  assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  body_writer = pair[1];
+  http_request_t request = {.fd = pair[0]};
+  char first[1000], got[4096];
+  memset(first, 'a', sizeof(first));
+  assert(send(pair[1], first, sizeof(first), 0) == (ssize_t)sizeof(first));
+  struct ntfs_upload_body body = {.req = &request, .initial = "hd", .initial_left = 2, .remaining = 3002};
+  pthread_t thread;
+  assert(!pthread_create(&thread, NULL, send_late, NULL));
+  ptrdiff_t n = ntfs_upload_fill(&body, got, sizeof(got));
+  assert(!pthread_join(thread, NULL));
+  if (n != 3002) fprintf(stderr, "fill returned %td\n", n);
+  assert(n == 3002 && body.remaining == 0 && body.received == 3002);
+  assert(!memcmp(got, "hd", 2) && got[2] == 'a' && got[1001] == 'a' && got[1002] == 'b' && got[3001] == 'b');
+  assert(ntfs_upload_fill(&body, got, sizeof(got)) == 0);
+  /* An early end hands over what arrived, then reports the reset. */
+  body = (struct ntfs_upload_body){.req = &request, .remaining = 5000};
+  assert(send(pair[1], first, 400, 0) == 400 && !shutdown(pair[1], SHUT_WR));
+  assert(ntfs_upload_fill(&body, got, sizeof(got)) == 400);
+  assert(ntfs_upload_fill(&body, got, sizeof(got)) == 0 && body.receive_errno == ECONNRESET);
+  close(pair[0]);
+  close(pair[1]);
+}
+
 /* The slow-client floor releases trickling senders but not a weak link. */
 static void slow_floor(void) {
   struct ntfs_upload_body body = {0};
@@ -234,6 +276,8 @@ static void slow_floor(void) {
 int main(int argc, char **argv) {
   if (argc == 5 && !strcmp(argv[1], "select")) return select_mode(argv[2], argv[3], argv[4]);
   slow_floor();
+  fill_coalesces();
+  puts("PASS NTFS upload fill gathers separate packets into one writer buffer");
   puts("PASS NTFS slow-client floor keeps 84 KiB/s links and releases trickles");
   char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1], root[64], path[256], folder[256];
   char version[24], saved[24], again[24];
