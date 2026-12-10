@@ -91,4 +91,18 @@ const locked = statusRoute.slice(statusRoute.indexOf('pthread_mutex_lock'), stat
 assert(locked.includes('archive_status_load') && !/websrv_send|serve_owned|serve_error/.test(locked),
   'archive status route reads under the lock and sends after releasing it')
 
+const copyFile = transfer.slice(transfer.indexOf('copy_file(const char *src, const char *dst, const struct stat *expected) {'),
+  transfer.indexOf('}\n', transfer.indexOf('return rc;\n}', transfer.indexOf('copy_file(const char *src, const char *dst, const struct stat *expected) {'))))
+const reserve = transfer.slice(transfer.indexOf('static int reserve_internal_output('), transfer.indexOf('static int\ncopy_file('))
+assert(/expected_size >= BFPILOT_COPY_PIPELINE_MIN_SIZE\) \{\s*reserved = reserve_internal_output/.test(copyFile),
+  'large copies reserve internal SSD space')
+assert(reserve.includes('output.st_dev != internal.st_dev') && reserve.includes('output.st_size != 0') &&
+  /if\(status != 0\) \{[\s\S]*ftruncate\(fd, 0\)/.test(reserve) && reserve.includes('lseek(fd, 0, SEEK_SET) != 0'),
+  'reservation is internal-only, on an empty file, rolled back on refusal and rewound')
+assert(copyFile.indexOf('rc == 0 && reserved') > 0 &&
+  copyFile.indexOf('rc == 0 && reserved') < copyFile.indexOf('fsync(out)') &&
+  copyFile.includes('(unsigned long long)written != expected_size'),
+  'a reserved copy proves its write offset equals the source size before publication')
+assert(!/web-file-manager|WFM v1\.16 \(MIT\)/.test(reserve), 'reservation code is BFpilot-authored')
+
 console.log('performance/stability contract host checks passed')

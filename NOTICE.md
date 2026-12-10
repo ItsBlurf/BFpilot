@@ -27,6 +27,10 @@ their own licenses and notices.
 
 ## References and acknowledgments
 
+- [WFM v1.16](https://github.com/owendswang/ps5-web-file-manager/releases/tag/v1.16)
+  (GPL-3.0) showed that reserving internal SSD space with
+  `sceFsBfsExtendFile` speeds up large writes. BFpilot's implementation is
+  independently written; no WFM code is included.
 - [Elf Arsenal](https://git.etawen.dev/soniciso/elf-arsenal): recursive upload reference.
 - [ps5upload](https://github.com/phantomptr/ps5upload): transfer reference.
 - [ps5-payload-dev](https://github.com/ps5-payload-dev): SDK and websrv.

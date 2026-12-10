@@ -935,6 +935,40 @@ copy_file_serial(int in, int out, const char *src, const char *dst,
 }
 
 
+#ifdef __PROSPERO__
+/* Exported by libSceFsInternalForVsh: grows a file on the console's internal
+ * SSD filesystem. posix_fallocate returns ENOSYS there (native 10 Dec probe:
+ * 0x4e), so without this a large copy is written unreserved. */
+int sceFsBfsExtendFile(int fd, off_t length);
+#endif
+#define BFPILOT_INTERNAL_ROOT "/data"
+/* Reserve a new, empty output on the internal SSD. Returns 1 when reserved,
+ * 0 when not attempted or refused (normal writes follow), and -1 when a
+ * refused reservation could not be rolled back. */
+static int reserve_internal_output(int fd, unsigned long long size) {
+#ifdef __PROSPERO__
+  struct stat output, internal;
+  if(size > (unsigned long long)INT64_MAX || fstat(fd, &output) != 0 ||
+     stat(BFPILOT_INTERNAL_ROOT, &internal) != 0 ||
+     output.st_dev != internal.st_dev || output.st_size != 0) return 0;
+  int saved_errno = errno;
+  /* The reservation is whole 64 KiB units; the write loop extends the rest. */
+  off_t reserve = (off_t)(size & ~(unsigned long long)0xFFFF);
+  int status = reserve > 0 ? sceFsBfsExtendFile(fd, reserve) : -1;
+  bfpilot_log("internal reserve bytes=%lld status=0x%08x", (long long)reserve, (unsigned)status);
+  if(status != 0) {
+    /* Never leave a partial reservation in front of the copied bytes. */
+    if(reserve > 0 && ftruncate(fd, 0) != 0) return -1;
+  }
+  if(lseek(fd, 0, SEEK_SET) != 0) return -1;
+  errno = saved_errno;
+  return status == 0;
+#else
+  (void)fd; (void)size;
+  return 0;
+#endif
+}
+
 static int
 copy_file(const char *src, const char *dst, const struct stat *expected) {
   int flags = O_RDONLY;
@@ -981,7 +1015,14 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
   unsigned long long expected_size =
       expected->st_size > 0 ? (unsigned long long)expected->st_size : 0;
   int rc = 1;
-  if(expected_size > 0) {
+  int reserved = 0;
+  if(expected_size >= BFPILOT_COPY_PIPELINE_MIN_SIZE) {
+    reserved = reserve_internal_output(out, expected_size);
+    if(reserved < 0) {
+      job_set_error("preallocate(%s): %s", dst, strerror(errno));
+      rc = -1;
+    }
+  } else if(expected_size > 0) {
     int allocation_rc = posix_fallocate(out, 0, (off_t)expected_size);
     if(allocation_rc != 0 && allocation_rc != EOPNOTSUPP &&
        allocation_rc != ENOSYS && allocation_rc != EINVAL) {
@@ -997,6 +1038,16 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
     rc = copy_file_serial(in, out, src, dst, expected_size);
   }
 
+  /* A reserved file already has its final length; only the write offset shows
+   * that every byte was written. */
+  if(rc == 0 && reserved) {
+    off_t written = lseek(out, 0, SEEK_CUR);
+    if(written < 0 || (unsigned long long)written != expected_size) {
+      job_set_error("short write into reserved %s", dst);
+      errno = EIO;
+      rc = -1;
+    }
+  }
   /* Do not publish a staging file while delayed storage errors can still be
    * hidden in buffered writes. Unsupported preallocation retains this gate. */
   if(rc == 0) {

@@ -286,7 +286,7 @@ WINDOWS_CXX_LINK_PREFIX += -lunwind -lc++abi -lc++ -lc
 # AppInst uses SceIpmi internally; keep both direct dependencies in the main ELF.
 # They must follow the objects so LLD preserves the same dependency order as
 # the official compiler-driver build.
-WINDOWS_CXX_LINK_SUFFIX := -lSceIpmi -lSceAppInstUtil
+WINDOWS_CXX_LINK_SUFFIX := -lSceIpmi -lSceAppInstUtil -lSceFsInternalForVsh
 WINDOWS_CXX_LINK_SUFFIX += -lSceNotification -lkernel_web -lSceLibcInternal
 WINDOWS_CXX_LINK_SUFFIX += -lSceNet -lpthread -lc_stub_weak -lkernel_stub_weak
 WINDOWS_CXX_LINK_SUFFIX += -l:crtend.o -l:crtn.o
@@ -373,7 +373,7 @@ $(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARC
 	$(call run,$(STRIP_CMD) --strip-all $@)
 else
 $(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ) $(NTFS_LIBRARY)
-	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) $(NTFS_LIBRARY) -lSceAppInstUtil $(ARCHIVE_WORKER_LDFLAGS))
+	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) $(NTFS_LIBRARY) -lSceAppInstUtil -lSceFsInternalForVsh $(ARCHIVE_WORKER_LDFLAGS))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 
