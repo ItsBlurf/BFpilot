@@ -386,7 +386,62 @@ int bfpilot_ntfs_write_status(const http_request_t *req, int rc, const char *mem
     return refused_write(req, rc, member, generation);
 }
 
+/* Report, choose or clear the NTFS volume (an image file or disk on console
+ * storage). Choosing opens it first and records the partition it found. */
+static int volume_request(const http_request_t *req) {
+    char path[1024], flag[8];
+    int writable = 0;
+    if (!strcmp(req->method, "POST")) {
+        unsigned partition = 0;
+        int clear = bfpilot_form_arg_raw(req->query, "clear", flag, sizeof(flag)) && !strcmp(flag, "1");
+        int chosen = bfpilot_form_arg_raw(req->query, "path", path, sizeof(path));
+        if (clear == chosen)
+            return route_error(req, 400, "Give a path to open or clear=1");
+        if (chosen && (!bfpilot_path_is_safe(path) || bfpilot_ntfs_path(path) ||
+                       !strncmp(path, "/smb", 4) || !strncmp(path, "/net", 4)))
+            return route_error(req, 400, "Choose an image file or disk on console storage");
+        writable = bfpilot_form_arg_raw(req->query, "writable", flag, sizeof(flag)) && !strcmp(flag, "1");
+        int rc = bfpilot_ntfs_select_volume(chosen ? path : NULL, writable, &partition);
+        bfpilot_log("ntfs volume select rc=%d path=%s writable=%d partition=%u",
+                    rc, chosen ? path : "(clear)", writable, partition);
+        switch (rc) {
+        case 0: break;
+        case -EPERM: return route_error(req, 409, "The NTFS volume is fixed by the test environment");
+        case -EBUSY: return route_error(req, 409, "A package source is using the NTFS volume; wait for it to finish");
+        case -ENOENT: return route_error(req, 404, "File not found");
+        case -EACCES: return route_error(req, 403, "Permission denied opening the file");
+        case -ENOTSUP: return route_error(req, 400, "Choose a regular image file");
+        case -EINVAL: return route_error(req, 400, "No NTFS volume was found in this file");
+        default: return route_error(req, 503, "Could not save the NTFS volume choice");
+        }
+    } else if (strcmp(req->method, "GET") && !is_head(req)) {
+        return route_error(req, 405, "Use GET or POST");
+    }
+    struct listing reply = {0};
+    int rc = bfpilot_ntfs_selected_volume(path, &writable);
+    text(&reply, "{\"ok\":true,\"root\":\"" BFPILOT_NTFS_IMAGE_ROOT "\",\"selected\":");
+    if (rc) {
+        text(&reply, "false");
+    } else {
+        text(&reply, "true,\"path\":");
+        quoted(&reply, path, strlen(path));
+        text(&reply, writable ? ",\"writable\":true" : ",\"writable\":false");
+    }
+    text(&reply, "}");
+    if (reply.error) {
+        free(reply.data);
+        return route_error(req, 503, "NTFS volume reply failed");
+    }
+    int sent = send_json(req, reply.data, reply.length);
+    free(reply.data);
+    return sent;
+}
+
 int bfpilot_ntfs_route(const http_request_t *req, int *result) {
+    if (!strcmp(req->path, "/api/fs/ntfs/volume")) {
+        *result = volume_request(req);
+        return 1;
+    }
     char query_path[sizeof(req->path)];
     int file = bfpilot_ntfs_file_url(req->path);
     int list = !strcmp(req->path, "/api/fs/list");

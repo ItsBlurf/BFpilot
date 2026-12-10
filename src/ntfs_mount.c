@@ -1,8 +1,10 @@
 #include "ntfs_mount.h"
 #include "path_ops.h"
+#include "paths.h"
 #include "pkg_source_journal.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -44,17 +46,64 @@ static int number_setting(const char *name, unsigned fallback, unsigned *out) {
     return 0;
 }
 
-static int open_image(struct bfpilot_ntfs_image **out, char identity[GENERATION_BYTES + 1]) {
+/* The volume comes from the test environment or from the saved selection
+ * that the main process and the package-source helper both read. */
+struct volume_setting {
+    char path[1024];
+    unsigned sector, partition;
+    int writable;
+};
+
+static const char *selection_file(void) {
+    const char *override = getenv("BFPILOT_NTFS_SELECTION_FILE");
+    return override && *override ? override : BFPILOT_DATA_DIR "/ntfs-volume.conf";
+}
+
+static int read_selection(struct volume_setting *out) {
+    FILE *in = fopen(selection_file(), "re");
+    if (!in)
+        return errno == ENOENT ? -ENODEV : -errno;
+    char magic[16] = "";
+    int rc = -EINVAL;
+    if (fgets(magic, sizeof(magic), in) && !strcmp(magic, "BFNTFS1\n") &&
+        fgets(out->path, sizeof(out->path), in)) {
+        size_t length = strcspn(out->path, "\n");
+        if (out->path[length] == '\n' && length && out->path[0] == '/') {
+            out->path[length] = 0;
+            if (fscanf(in, "%u %u %d", &out->sector, &out->partition, &out->writable) == 3 &&
+                (out->sector == 512 || out->sector == 4096) && out->partition < 128)
+                rc = 0;
+        }
+    }
+    fclose(in);
+    return rc;
+}
+
+static int volume_setting(struct volume_setting *out) {
+    memset(out, 0, sizeof(*out));
     const char *location = getenv("BFPILOT_NTFS_IMAGE_PATH");
     if (!location || !*location)
-        return -ENODEV;
-    unsigned sector, partition;
-    int rc = number_setting("BFPILOT_NTFS_IMAGE_SECTOR", 512, &sector);
+        return read_selection(out);
+    if (strlen(location) >= sizeof(out->path))
+        return -ENAMETOOLONG;
+    strcpy(out->path, location);
+    int rc = number_setting("BFPILOT_NTFS_IMAGE_SECTOR", 512, &out->sector);
     if (!rc)
-        rc = number_setting("BFPILOT_NTFS_IMAGE_PARTITION", 0, &partition);
+        rc = number_setting("BFPILOT_NTFS_IMAGE_PARTITION", 0, &out->partition);
+    const char *enabled = getenv("BFPILOT_NTFS_IMAGE_WRITABLE");
+    out->writable = enabled && !strcmp(enabled, "1");
+    return rc;
+}
+
+static char opened_path[1024];
+
+static int open_image(struct bfpilot_ntfs_image **out, char identity[GENERATION_BYTES + 1]) {
+    struct volume_setting setting;
+    int rc = volume_setting(&setting);
+    if (rc)
+        return rc == -ENODEV ? -ENODEV : -EIO;
     struct bfpilot_ntfs_image *opened = NULL;
-    if (!rc)
-        rc = bfpilot_ntfs_image_open(location, sector, partition, &opened);
+    rc = bfpilot_ntfs_image_open(setting.path, setting.sector, setting.partition, &opened);
     if (!rc)
         rc = bfpilot_ntfs_image_generation(opened, identity);
     if (rc) {
@@ -62,7 +111,14 @@ static int open_image(struct bfpilot_ntfs_image **out, char identity[GENERATION_
         return rc == -ENOENT ? -ENODEV : -EIO;
     }
     *out = opened;
+    snprintf(opened_path, sizeof(opened_path), "%s", setting.path);
     return 0;
+}
+
+/* Caller holds image_lock. True when the configured volume is still the open one. */
+static int same_selection(void) {
+    struct volume_setting setting;
+    return !volume_setting(&setting) && !strcmp(setting.path, opened_path);
 }
 
 static const char *after_root(const char *path) {
@@ -98,7 +154,7 @@ size_t bfpilot_ntfs_root_length(const char *path, int member) {
 
 /* Caller holds image_lock. Never replace a reachable mounted image. */
 static int refresh_image(void) {
-    if (image && !bfpilot_ntfs_image_check(image))
+    if (image && same_selection() && !bfpilot_ntfs_image_check(image))
         return 0;
     bfpilot_ntfs_image_close(image);
     image = NULL;
@@ -263,8 +319,85 @@ int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *entry) {
 }
 
 int bfpilot_ntfs_folder_creation_enabled(void) {
-    const char *enabled = getenv("BFPILOT_NTFS_IMAGE_WRITABLE");
-    return enabled && !strcmp(enabled, "1");
+    struct volume_setting setting;
+    return !volume_setting(&setting) && setting.writable;
+}
+
+int bfpilot_ntfs_selected_volume(char path[1024], int *writable) {
+    struct volume_setting setting;
+    int rc = volume_setting(&setting);
+    if (!rc) {
+        memcpy(path, setting.path, sizeof(setting.path));
+        *writable = setting.writable;
+    }
+    return rc;
+}
+
+/* Check the candidate is an NTFS volume (bare, or the first NTFS partition),
+ * then save the selection atomically. A null path clears it. */
+int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partition_out) {
+    const char *location = getenv("BFPILOT_NTFS_IMAGE_PATH");
+    if (location && *location)
+        return -EPERM; /* the environment pins the volume */
+    pthread_mutex_lock(&image_lock);
+    int rc = leases ? -EBUSY : 0;
+    unsigned partition = 0, sector = 512;
+    if (!rc && path) {
+        if (path[0] != '/' || strlen(path) >= 1024 || strchr(path, '\n') || bfpilot_ntfs_path(path))
+            rc = -EINVAL;
+        struct stat kind;
+        if (!rc && lstat(path, &kind))
+            rc = -errno;
+        else if (!rc && !S_ISREG(kind.st_mode))
+            rc = -ENOTSUP; /* image files only; disks need the raw-device backend */
+        for (unsigned tried = 0; !rc && tried <= 8; tried++) {
+            struct bfpilot_ntfs_image *probe = NULL;
+            int opened = bfpilot_ntfs_image_open(path, 512, tried, &probe);
+            bfpilot_ntfs_image_close(probe);
+            if (!opened) {
+                partition = tried;
+                break;
+            }
+            if (opened == -EACCES || opened == -ESTALE) {
+                rc = opened;
+            } else if (tried == 8) {
+                rc = -EINVAL; /* no NTFS volume found */
+            }
+        }
+    }
+    const char *file = selection_file();
+    if (!rc && !path) {
+        if (unlink(file) && errno != ENOENT)
+            rc = -errno;
+    } else if (!rc) {
+        char temporary[1100];
+        snprintf(temporary, sizeof(temporary), "%s.tmp", file);
+        int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (fd < 0) {
+            rc = -errno;
+        } else {
+            char text[1200];
+            int length = snprintf(text, sizeof(text), "BFNTFS1\n%s\n%u %u %d\n",
+                                  path, sector, partition, writable ? 1 : 0);
+            if (write(fd, text, (size_t)length) != length || fsync(fd))
+                rc = -errno ? -errno : -EIO;
+            if (close(fd) && !rc)
+                rc = -errno;
+            if (!rc && rename(temporary, file))
+                rc = -errno;
+            if (rc)
+                unlink(temporary);
+        }
+    }
+    if (!rc) {
+        bfpilot_ntfs_image_close(image);
+        image = NULL;
+        space_cached = 0;
+        if (partition_out)
+            *partition_out = partition;
+    }
+    pthread_mutex_unlock(&image_lock);
+    return rc;
 }
 
 static int check_package_sources(const void *root) {

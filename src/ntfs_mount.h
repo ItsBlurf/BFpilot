@@ -13,6 +13,13 @@ struct bfpilot_ntfs_lease;
 int bfpilot_ntfs_lease_acquire(const char *path, struct bfpilot_ntfs_lease **);
 void bfpilot_ntfs_lease_release(struct bfpilot_ntfs_lease *);
 int bfpilot_ntfs_folder_creation_enabled(void);
+/* The configured volume: test environment first, then the saved selection.
+ * Returns -ENODEV when none is configured. */
+int bfpilot_ntfs_selected_volume(char path[1024], int *writable);
+/* Validate and save a console file or disk as the NTFS volume, using the bare
+ * volume or the first NTFS partition. A null path clears the selection.
+ * Refused with -EBUSY while a package source holds the image. */
+int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partition);
 /* Diagnostic facts recorded for every folder creation attempt. */
 struct bfpilot_ntfs_mkdir_detail {
     const char *stage;

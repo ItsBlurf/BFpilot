@@ -1,6 +1,7 @@
 /* Exercise the ordinary editor requests against a writable NTFS image. */
 #include <assert.h>
 #include "../src/transfer.c"
+#include "../src/ntfs_routes.h"
 
 static int response_status;
 static char response[8192];
@@ -136,7 +137,87 @@ static int import(const char *src, const char *dst, int move, int overwrite, int
   return error;
 }
 
-int main(void) {
+
+/* Volume selection through the route, without the test environment. */
+static void volume(const char *method, const char *query, int expected) {
+  http_request_t request = {.fd = -1};
+  snprintf(request.method, sizeof(request.method), "%s", method);
+  snprintf(request.path, sizeof(request.path), "/api/fs/ntfs/volume");
+  snprintf(request.query, sizeof(request.query), "%s", query);
+  int result = -1;
+  assert(bfpilot_ntfs_route(&request, &result) && !result);
+  if (response_status != expected) fprintf(stderr, "volume %s %s -> %d %s\n", method, query, response_status, response);
+  assert(response_status == expected);
+}
+
+static int select_mode(const char *bare, const char *partitioned, const char *scratch) {
+  char file[600], other[600], query[1400];
+  snprintf(file, sizeof(file), "%s/ntfs-volume.conf", scratch);
+  setenv("BFPILOT_NTFS_SELECTION_FILE", file, 1);
+  unsetenv("BFPILOT_NTFS_IMAGE_PATH");
+  unsetenv("BFPILOT_NTFS_IMAGE_WRITABLE");
+  char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1], first[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+  struct bfntfs_entry entry;
+  volume("GET", "", 200);
+  assert(strstr(response, "\"selected\":false") && strstr(response, "\"root\":\"/@ntfs-image\""));
+  assert(bfpilot_ntfs_mount_root(generation, &entry) == -ENODEV);
+
+  /* Refusals: not NTFS, missing, virtual path, no arguments. */
+  snprintf(other, sizeof(other), "%s/zero.img", scratch);
+  FILE *zero = fopen(other, "wb");
+  assert(zero && !ftruncate(fileno(zero), 4 << 20) && !fclose(zero));
+  snprintf(query, sizeof(query), "path=%s", other);
+  volume("POST", query, 400);
+  if (!strstr(response, "No NTFS volume")) fprintf(stderr, "zero reply %s\n", response);
+  assert(strstr(response, "No NTFS volume"));
+  snprintf(query, sizeof(query), "path=%s/missing.img", scratch);
+  volume("POST", query, 404);
+  volume("POST", "path=/@ntfs-image/x", 400);
+  volume("POST", "", 400);
+  assert(access(file, F_OK) && errno == ENOENT);
+
+  /* A bare volume, read-only. */
+  snprintf(query, sizeof(query), "path=%s", bare);
+  volume("POST", query, 200);
+  assert(strstr(response, "\"selected\":true") && strstr(response, "\"writable\":false"));
+  assert(!bfpilot_ntfs_mount_root(first, &entry) && !bfpilot_ntfs_folder_creation_enabled());
+
+  /* A partitioned disk, writable: the first NTFS partition is found and the
+   * earlier generation becomes stale. */
+  snprintf(query, sizeof(query), "path=%s&writable=1", partitioned);
+  volume("POST", query, 200);
+  assert(strstr(response, "\"writable\":true"));
+  assert(!bfpilot_ntfs_mount_root(generation, &entry) && strcmp(generation, first));
+  assert(bfpilot_ntfs_folder_creation_enabled());
+  char stale[64];
+  snprintf(stale, sizeof(stale), "/@ntfs-image/%s", first);
+  assert(bfpilot_ntfs_resolve(stale, &entry) == -ESTALE);
+  FILE *saved = fopen(file, "r");
+  char magic[16];
+  assert(saved && fgets(magic, sizeof(magic), saved) && !strcmp(magic, "BFNTFS1\n") && !fclose(saved));
+
+  /* A package source lease blocks switching and clearing. */
+  char held[64];
+  snprintf(held, sizeof(held), "/@ntfs-image/%s", generation);
+  struct bfpilot_ntfs_lease *lease = NULL;
+  assert(!bfpilot_ntfs_lease_acquire(held, &lease));
+  snprintf(query, sizeof(query), "path=%s", bare);
+  volume("POST", query, 409);
+  assert(strstr(response, "package source"));
+  volume("POST", "clear=1", 409);
+  bfpilot_ntfs_lease_release(lease);
+  assert(!bfpilot_ntfs_mount_root(first, &entry) && !strcmp(first, generation));
+
+  /* Clearing removes the volume. */
+  volume("POST", "clear=1", 200);
+  assert(strstr(response, "\"selected\":false") && access(file, F_OK));
+  assert(bfpilot_ntfs_mount_root(generation, &entry) == -ENODEV);
+  puts("PASS NTFS volume selection: refusals, bare read-only, partitioned writable, stale switch, lease refusal and clear");
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc == 5 && !strcmp(argv[1], "select")) return select_mode(argv[2], argv[3], argv[4]);
   char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1], root[64], path[256], folder[256];
   char version[24], saved[24], again[24];
   setvbuf(stdout, NULL, _IONBF, 0);

@@ -2602,6 +2602,18 @@ places_request(const http_request_t *req) {
     return -1;
   }
 
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  {
+    char volume[1024];
+    int writable = 0;
+    if(!bfpilot_ntfs_selected_volume(volume, &writable) &&
+       append_fs_place(&b, &first, "NTFS volume", BFPILOT_NTFS_IMAGE_ROOT, "ntfs", 0, 1) != 0) {
+      free(b.data);
+      return -1;
+    }
+  }
+#endif
+
   struct stat mnt_st;
   dev_t mnt_dev = 0;
   if(stat("/mnt", &mnt_st) == 0) mnt_dev = mnt_st.st_dev;

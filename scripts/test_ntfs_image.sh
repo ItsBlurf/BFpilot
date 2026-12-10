@@ -241,6 +241,8 @@ cc "${flags[@]}" -no-pie "${text_objects[@]}" "$archive" -Wl,--gc-sections "${te
     -rdynamic -pthread -lm -o "$fixture/text"
 cp --reflink=auto "$fixture/raw-512.img" "$fixture/text.img"
 BFPILOT_NTFS_IMAGE_WRITABLE=1 BFPILOT_NTFS_IMAGE_PATH="$fixture/text.img" "$fixture/text"
+mkdir "$fixture/select"
+"$fixture/text" select "$fixture/raw-512.img" "$fixture/ebr.img" "$fixture/select"
 ntfsfix -n "$fixture/text.img"
 test "$(ntfscat "$fixture/text.img" '/Notes-収.txt')" = "final text"
 test "$(ntfscat "$fixture/text.img" '/Tree-ü/a.txt')" = "beta beta"

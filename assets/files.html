@@ -1228,6 +1228,8 @@
           <button id="pkg-info" class="primary" title="View PKG metadata and icon" hidden>PKG Info</button>
           <button id="install-pkg" class="warn" title="Install selected PS4/PS5 PKG files">Install PKG</button>
           <button id="extract" class="primary">Extract</button>
+          <button id="open-ntfs" class="primary" title="Browse this disk image as an NTFS volume">Open as NTFS</button>
+          <button id="close-ntfs" title="Stop using this NTFS volume">Close NTFS volume</button>
           <button id="delete" class="danger">Delete</button>
         </span>
         <details class="action-menu">
@@ -2922,6 +2924,8 @@
       el('download').disabled = !canDownload || Boolean(state.downloadQueue);
       el('download-mode').disabled = Boolean(state.downloadQueue);
       setContextAction('load-payload', !!(one && canLaunchPayload(one)));
+      setContextAction('open-ntfs', !!(one && canOpenNtfs(one)));
+      setContextAction('close-ntfs', state.networkProtocol === 'ntfs' && !entries.length);
       const pkgCount = entries.filter((entry) => !entry.dir && isPkgName(entry.name)).length;
       const allPackages = hasSelection && pkgCount === entries.length;
       const canInstall = !ntfsImage || (state.networkActions.installPackage && entries.every(entry => !entry.link));
@@ -4839,6 +4843,46 @@
       }
     }
 
+    function canOpenNtfs(entry) {
+      if (!entry || entry.dir || entry.link || entry.remote || !entry.name) return false;
+      if (/^\/((net|smb)(\/|$)|@)/.test(state.path)) return false;
+      return /\.(img|raw|dd|vhd|ntfs)$/i.test(entry.name);
+    }
+
+    async function ntfsVolume(query) {
+      const response = await fetch('/api/fs/ntfs/volume?' + new URLSearchParams(query),
+        { method: 'POST', cache: 'no-store' });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || body.ok === false) throw new Error(body.error || ('HTTP ' + response.status));
+      return body;
+    }
+
+    async function openNtfsSelected() {
+      const entry = selectedEntries().find(canOpenNtfs);
+      if (!entry) return;
+      if (!confirm(formatText('Open "{name}" as the NTFS volume?', {name: entry.name}))) return;
+      const writable = confirm(formatText('Allow BFpilot to change files inside "{name}"? Choose Cancel to open it read-only.', {name: entry.name}));
+      try {
+        const data = await ntfsVolume({ path: entryPath(entry), writable: writable ? '1' : '0' });
+        await refreshPlaces(true);
+        const top = await api('/api/fs/list?path=' + encodeURIComponent(data.root));
+        const volume = (top.entries || [])[0];
+        await openPath(volume ? data.root + '/' + volume.name : data.root, { historyMode: 'push' });
+      } catch (err) {
+        toast(formatText('NTFS: ') + err.message, 'err');
+      }
+    }
+
+    async function closeNtfsVolume() {
+      try {
+        await ntfsVolume({ clear: '1' });
+        await refreshPlaces(true);
+        await openPath('/data', { historyMode: 'replace' });
+      } catch (err) {
+        toast(formatText('NTFS: ') + err.message, 'err');
+      }
+    }
+
     async function loadPayloadSelected() {
       const entries = selectedEntries().filter(canLaunchPayload);
       if (!entries.length) {
@@ -5654,6 +5698,8 @@
         }
       });
       el('load-payload').addEventListener('click', loadPayloadSelected);
+      el('open-ntfs').addEventListener('click', openNtfsSelected);
+      el('close-ntfs').addEventListener('click', closeNtfsVolume);
       el('install-pkg').addEventListener('click', () => installSelectedPkgs());
       if (el('pkg-info')) el('pkg-info').addEventListener('click', () => {
         const pkgs = selectedEntries().filter(e => !e.dir && isPkgName(e.name));
