@@ -33,4 +33,22 @@ their own licenses and notices.
   independently written; no WFM code is included.
 - [Elf Arsenal](https://git.etawen.dev/soniciso/elf-arsenal): recursive upload reference.
 - [ps5upload](https://github.com/phantomptr/ps5upload): transfer reference.
-- [ps5-payload-dev](https://github.com/ps5-payload-dev): SDK and websrv.
+- [ps5-payload-dev](https://github.com/ps5-payload-dev) (John Törnblom): the
+  PS5 payload SDK and elfldr, plus
+  [websrv](https://github.com/ps5-payload-dev/websrv) (GPLv3+) as the
+  reference for the HTTP server structure, embedded static assets, browser
+  behavior and PKG installation through the system installer.
+- [ps5-payload-dev/ftpsrv](https://github.com/ps5-payload-dev/ftpsrv) (GPLv3+):
+  payload conventions and the home-screen tile install flow.
+- [itsPLK/ps5-pkg-manager](https://github.com/itsPLK/ps5-pkg-manager) (GPLv3):
+  HTTP PKG streaming, byte-range serving and PKG metadata/icon handling.
+- [itsPLK/ps5-payload-manager](https://github.com/itsPLK/ps5-payload-manager)
+  (GPLv3): payload building and launching payloads through the loader.
+- [seregonwar/zftpd](https://github.com/seregonwar/zftpd) (MIT): PS5 socket
+  buffer tuning for high-throughput transfers.
+
+These projects are credited as the original public work in areas BFpilot
+also implements, following the credits in
+[ps5-web-file-manager](https://github.com/owendswang/ps5-web-file-manager).
+BFpilot's code for them is its own; apart from a few generic one-line idioms,
+none of their source is included.
