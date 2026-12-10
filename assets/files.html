@@ -4460,7 +4460,6 @@
         xhr.open('POST', url);
         /* Explicit body type; browser keep-alive reuses TCP with server keep-alive */
         try { xhr.setRequestHeader('Content-Type', 'application/octet-stream'); } catch (e) {}
-        try { xhr.setRequestHeader('Connection', 'keep-alive'); } catch (e) {}
         xhr.upload.onprogress = (event) => {
           const loaded = Math.min(file.size, Number(event.loaded || 0));
           if (onProgress) onProgress(loaded);

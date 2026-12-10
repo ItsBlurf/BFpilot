@@ -45,6 +45,9 @@ assert(html.includes("postForm('/api/fs/delete'"), 'delete uses POST form')
   assert(!/^ {6}(?! )[^\n]*\bawait\b/m.test(beforeBinding), 'boot binds controls before awaiting the network')
   assert(/await placesReady;\s*const initialPath/.test(html), 'first folder load still waits for places')
 }
+// Browsers refuse forbidden request headers and log a console error each time.
+assert(!/setRequestHeader\(\s*['"](Connection|Content-Length|Host|Keep-Alive)['"]/i.test(html),
+  'upload sets no forbidden request headers')
 assert(transfer.includes('join_path_checked'), 'checked recursive joins')
 assert(transfer.includes('st.st_dev != root_dev'), 'recursive device boundary')
 assert(transfer.includes('validate_staged_merge'), 'merge pre-validation')
