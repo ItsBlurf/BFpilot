@@ -6104,9 +6104,11 @@ struct ntfs_upload_body {
  * waiting in recv counts: the image writes between receives are the
  * console's own storage time. After a grace period of waiting, the
  * client's rate must stay above this floor; the per-receive timeout
- * covers a client that stops sending. Users can also cancel the job. */
+ * covers a client that stops sending. Users can also cancel the job.
+ * Console Wi-Fi was measured at 84-314 KiB/s, so the floor only catches
+ * deliberate trickling, not a weak link. */
 #define NTFS_UPLOAD_GRACE_MS 20000L
-#define NTFS_UPLOAD_MIN_BYTES_PER_SEC (128L * 1024L)
+#define NTFS_UPLOAD_MIN_BYTES_PER_SEC (16L * 1024L)
 
 static int ntfs_upload_too_slow(const struct ntfs_upload_body *body) {
   long elapsed = body->waited_ms;

@@ -216,8 +216,25 @@ static int select_mode(const char *bare, const char *partitioned, const char *sc
   return 0;
 }
 
+/* The slow-client floor releases trickling senders but not a weak link. */
+static void slow_floor(void) {
+  struct ntfs_upload_body body = {0};
+  body.waited_ms = 19000; body.received = 0;
+  assert(!ntfs_upload_too_slow(&body));             /* inside the grace period */
+  body.waited_ms = 80000; body.received = 84 * 1024 * 80;
+  assert(!ntfs_upload_too_slow(&body));             /* 84 KiB/s console Wi-Fi */
+  body.waited_ms = 80000; body.received = 1024 * 60;
+  assert(ntfs_upload_too_slow(&body));              /* ~1 KiB/s trickle */
+  body.waited_ms = 30000; body.received = 16 * 1024 * 10 + 1;
+  assert(!ntfs_upload_too_slow(&body));             /* just above the floor */
+  body.received = 16 * 1024 * 10 - 1;
+  assert(ntfs_upload_too_slow(&body));              /* just below it */
+}
+
 int main(int argc, char **argv) {
   if (argc == 5 && !strcmp(argv[1], "select")) return select_mode(argv[2], argv[3], argv[4]);
+  slow_floor();
+  puts("PASS NTFS slow-client floor keeps 84 KiB/s links and releases trickles");
   char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1], root[64], path[256], folder[256];
   char version[24], saved[24], again[24];
   setvbuf(stdout, NULL, _IONBF, 0);
