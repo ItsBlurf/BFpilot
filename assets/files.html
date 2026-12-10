@@ -2835,6 +2835,12 @@
 
     function allowsClipboardTarget(clipboard, target) {
       if (state.loadingPath) return false;
+      if (state.networkProtocol === 'ntfs') {
+        /* Console storage only: no links, network or NTFS sources. */
+        return clipboard.entries.every(entry => !entry.link &&
+          !/^\/((net|smb)(\/|$)|@)/.test(entryPath(entry)) &&
+          (entry.dir ? state.networkActions.copyFolder : state.networkActions.upload));
+      }
       if (state.networkProtocol === 'ftp') {
         return clipboard.verb === 'move'
           ? state.networkActions.rename && canMoveToFtp(clipboard.entries, currentShareRoot(target))
@@ -3500,6 +3506,14 @@
 
     async function executeTransfer(verb, entries, target) {
       const targetRoot = currentShareRoot(target);
+      const ntfsTarget = target.startsWith('/@ntfs-image/');
+      const viewedTarget = cleanPath(target) === cleanPath(state.path);
+      /* Each write to an NTFS image publishes a new image generation; the job
+       * reports the destination folder under it for the next item. */
+      const follow = (done) => {
+        if (ntfsTarget && typeof done.destination === 'string' &&
+            done.destination.startsWith('/@ntfs-image/')) target = done.destination;
+      };
       let ftp = false;
       if (targetRoot.startsWith('/net/')) {
         if (targetRoot === currentShareRoot()) {
@@ -3549,6 +3563,7 @@
           });
           pollJob();
           const done = await waitJobIdle();
+          follow(done);
           if (done.error) {
             const failure = new Error(done.error);
             failure.errno = Number(done.errno || 0);
@@ -3586,6 +3601,7 @@
               await postForm('/api/fs/' + verb, fields);
               pollJob();
               const done = await waitJobIdle();
+              follow(done);
               if (done.error) throw new Error(done.error);
             } catch (retryErr) {
               if ((retryErr.message || '').toLowerCase().includes('job')) pollJob();
@@ -3602,7 +3618,10 @@
         }
       }
 
-      await refreshCurrentView();
+      if (ntfsTarget && viewedTarget && cleanPath(target) !== cleanPath(state.path))
+        await openPath(target, { historyMode: 'replace' });
+      else
+        await refreshCurrentView();
       return completed;
     }
 

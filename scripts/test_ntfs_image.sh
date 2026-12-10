@@ -225,7 +225,7 @@ ntfscat "$fixture/http-writable.img" '/Résumé.txt' | cmp - "$fixture/small.bin
 text_objects=()
 for source in scripts/test_ntfs_text.c src/ntfs_routes.c src/ntfs_mount.c src/ntfs_partitions.c \
         src/ntfs_image.c src/url_codec.c src/path_ops.c src/mime.c src/fs_at.c src/pkg_file.c \
-        src/pkg_source_codec.c src/pkg_source_journal.c src/text_format.c src/staging.c "$sha"; do
+        src/pkg_source_codec.c src/pkg_source_journal.c src/text_format.c src/staging.c src/tree_walk.c "$sha"; do
     object="$fixture/text-$(basename "$source" .c).o"
     cc "${flags[@]}" -Wno-error -Wno-unused-function -Wno-unused-parameter -c "$source" -o "$object"
     text_objects+=("$object")
@@ -243,8 +243,12 @@ cp --reflink=auto "$fixture/raw-512.img" "$fixture/text.img"
 BFPILOT_NTFS_IMAGE_WRITABLE=1 BFPILOT_NTFS_IMAGE_PATH="$fixture/text.img" "$fixture/text"
 ntfsfix -n "$fixture/text.img"
 test "$(ntfscat "$fixture/text.img" '/Notes-収.txt')" = "final text"
+test "$(ntfscat "$fixture/text.img" '/Tree-ü/a.txt')" = "beta beta"
+test "$(ntfscat "$fixture/text.img" '/Tree-ü/sub/big.bin' | wc -c)" = 307207
+test "$(ntfscat "$fixture/text.img" '/single.txt')" = "one"
+ntfsls -p /Linked "$fixture/text.img" | grep -qx first.txt
 ntfsls -p / "$fixture/text.img" | grep -q '^\.bfpilot-upload' && { echo "staged leftovers in text.img"; exit 1; }
-echo "PASS NTFS-3G reads the file saved by the editor and sees no leftovers"
+echo "PASS NTFS-3G reads the editor and imported files and sees no leftovers"
 
 cc "${flags[@]}" -no-pie scripts/test_ntfs_writer.c src/ntfs_image.c src/ntfs_partitions.c \
     "$sha" "$archive" -Wl,--gc-sections -o "$fixture/writer"

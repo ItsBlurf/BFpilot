@@ -6,6 +6,10 @@ static int response_status;
 static char response[8192];
 void bfpilot_log(const char *format, ...) { (void)format; }
 void bfpilot_search_mark_stale(const char *reason) { (void)reason; }
+/* Path classes as remote_io.c reports them in an NTFS-only build. */
+int bfpilot_io_virtual_path(const char *path) { return bfpilot_ntfs_path(path); }
+int bfpilot_smb_path(const char *path) { (void)path; return 0; }
+int bfpilot_io_network_path(const char *path) { (void)path; return 0; }
 /* Platform services the editor path never reaches. */
 #include <execinfo.h>
 void unused_stub(void) {
@@ -77,9 +81,65 @@ static void create_text(const char *folder, const char *name, int expected) {
   assert(response_status == expected && !atomic_load(&g_job.busy));
 }
 
+
+/* Local tree for the import cases. */
+static void put(const char *path, const char *data, size_t size) {
+  FILE *out = fopen(path, "wb");
+  assert(out && fwrite(data, 1, size, out) == size && !fclose(out));
+}
+
+static void image_root(char root[64]) {
+  char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+  struct bfntfs_entry entry;
+  assert(!bfpilot_ntfs_mount_root(generation, &entry));
+  snprintf(root, 64, "/@ntfs-image/%s", generation);
+}
+
+/* The image file under the current generation must hold exactly data. */
+static void image_bytes(const char *relative, const char *data, size_t size) {
+  char root[64], path[512];
+  image_root(root);
+  snprintf(path, sizeof(path), "%s/%s", root, relative);
+  struct bfntfs_entry entry;
+  int rc = bfpilot_ntfs_resolve(path, &entry);
+  if (rc) fprintf(stderr, "resolve %s %d\n", path, rc);
+  assert(!rc && entry.kind == BFNTFS_FILE && entry.size == size);
+  char *buffer = malloc(size + 1);
+  size_t used = 0;
+  while (used < size) {
+    ssize_t n = bfpilot_ntfs_read_entry(path, entry.id, used, buffer + used, size - used);
+    assert(n > 0);
+    used += (size_t)n;
+  }
+  assert(!memcmp(buffer, data, size));
+  free(buffer);
+}
+
+static int image_has(const char *relative) {
+  char root[64], path[512];
+  image_root(root);
+  snprintf(path, sizeof(path), "%s/%s", root, relative);
+  struct bfntfs_entry entry;
+  return !bfpilot_ntfs_resolve(path, &entry);
+}
+
+/* Start a copy or move job and wait for it; returns the job errno. */
+static int import(const char *src, const char *dst, int move, int overwrite, int expected) {
+  http_request_t request = {.fd = -1};
+  assert(!spawn_copy_or_move_values(&request, move, src, dst, overwrite, "", 0));
+  if (response_status != expected) fprintf(stderr, "import %d %s\n", response_status, response);
+  assert(response_status == expected);
+  if (expected != 200) return 0;
+  while (atomic_load(&g_job.busy)) usleep(2000);
+  int error = atomic_load(&g_job.last_errno);
+  if (error) fprintf(stderr, "import job errno=%d error=%s\n", error, g_job.error);
+  return error;
+}
+
 int main(void) {
   char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1], root[64], path[256], folder[256];
   char version[24], saved[24], again[24];
+  setvbuf(stdout, NULL, _IONBF, 0);
   struct bfntfs_entry entry;
   assert(!bfpilot_ntfs_mount_root(generation, &entry));
   snprintf(root, sizeof(root), "/@ntfs-image/%s", generation);
@@ -128,5 +188,59 @@ int main(void) {
   read_text(path, version);
   assert(!strcmp(version, again));
   puts("PASS NTFS editor create, open, save, stale refusal and generation follow-up");
+  /* Copy and move from console storage into the image. */
+  char local[] = "/tmp/bf-ntfs-import-XXXXXX", name[512];
+  assert(mkdtemp(local));
+  static char big[300 * 1024 + 7];
+  for (size_t i = 0; i < sizeof(big); i++) big[i] = (char)(i * 131 + 7);
+  snprintf(name, sizeof(name), "%s/Tree-ü", local); assert(!mkdir(name, 0700));
+  snprintf(name, sizeof(name), "%s/Tree-ü/a.txt", local); put(name, "alpha\n", 6);
+  snprintf(name, sizeof(name), "%s/Tree-ü/sub", local); assert(!mkdir(name, 0700));
+  snprintf(name, sizeof(name), "%s/Tree-ü/sub/big.bin", local); put(name, big, sizeof(big));
+  snprintf(name, sizeof(name), "%s/Tree-ü/empty", local); assert(!mkdir(name, 0700));
+  image_root(root);
+  snprintf(name, sizeof(name), "%s/Tree-ü", local);
+  assert(!import(name, root, 0, 0, 200));
+  image_bytes("Tree-ü/a.txt", "alpha\n", 6);
+  image_bytes("Tree-ü/sub/big.bin", big, sizeof(big));
+  assert(image_has("Tree-ü/empty"));
+  assert(strncmp(g_job.destination, root, strlen(root)));  /* reports the new generation */
+  /* A second copy without overwrite is refused before any job starts. */
+  image_root(root);
+  import(name, root, 0, 0, 409);
+  /* An overwrite replaces changed files and keeps the rest. */
+  snprintf(name, sizeof(name), "%s/Tree-ü/a.txt", local); put(name, "beta beta\n", 10);
+  snprintf(name, sizeof(name), "%s/Tree-ü", local);
+  assert(!import(name, root, 0, 1, 200));
+  image_bytes("Tree-ü/a.txt", "beta beta\n", 10);
+  image_bytes("Tree-ü/sub/big.bin", big, sizeof(big));
+  /* A stale destination generation fails the job without writing. */
+  char old_root[64];
+  snprintf(old_root, sizeof(old_root), "%s", root);
+  snprintf(name, sizeof(name), "%s/single.txt", local); put(name, "one\n", 4);
+  image_root(root);
+  assert(strcmp(old_root, root));
+  assert(import(name, old_root, 0, 0, 200) == ESTALE);
+  assert(!image_has("single.txt"));
+  /* Move: the local file goes only after the image holds it. */
+  image_root(root);
+  assert(!import(name, root, 1, 0, 200));
+  image_bytes("single.txt", "one\n", 4);
+  struct stat gone;
+  assert(lstat(name, &gone) && errno == ENOENT);
+  /* A link inside the source tree stops the job; earlier entries stay. */
+  snprintf(name, sizeof(name), "%s/Linked", local); assert(!mkdir(name, 0700));
+  snprintf(name, sizeof(name), "%s/Linked/first.txt", local); put(name, "1", 1);
+  snprintf(name, sizeof(name), "%s/Linked/zlink", local); assert(!symlink("first.txt", name));
+  snprintf(name, sizeof(name), "%s/Linked", local);
+  image_root(root);
+  assert(import(name, root, 0, 0, 200) == EOPNOTSUPP);
+  assert(strstr(g_job.error, "links"));
+  /* Copies inside an image and moves out of it are refused. */
+  image_root(root);
+  snprintf(path, sizeof(path), "%s/single.txt", root);
+  import(path, root, 0, 1, 409);
+  import(path, local, 1, 0, 409);
+  puts("PASS NTFS copy and move into the image, overwrite merge, stale and link refusal");
   return 0;
 }

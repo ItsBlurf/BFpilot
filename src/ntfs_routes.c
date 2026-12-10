@@ -149,7 +149,7 @@ static int listing_request(const http_request_t *req, const char *path, const ch
     if (*suffix && strcmp(suffix, "/") && bfpilot_ntfs_folder_creation_enabled())
         text(&list, "\"canMkdir\":true,\"canUpload\":true,\"canRename\":true,"
                     "\"canDeleteFile\":true,\"canDeleteFolder\":true,"
-                    "\"canCreateText\":true,\"canEditText\":true,");
+                    "\"canCreateText\":true,\"canEditText\":true,\"canCopyFolder\":true,");
     text(&list, "\"path\":");
     quoted(&list, path, strlen(path));
     text(&list, ",\"entries\":[");

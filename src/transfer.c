@@ -1308,9 +1308,167 @@ static int dav_revision_valid(const char *revision) {
 #include "remote_jobs.inc"
 
 
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+static void ntfs_rebase(char *path, const char *generation);
+/* Copy or move a local file or folder into a writable NTFS image. Every
+ * write publishes a new image generation; later paths follow it. */
+struct ntfs_import {
+  char root[1024];       /* destination entry, rebased as the image changes */
+  char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+  int overwrite;
+};
+
+struct ntfs_file_body {
+  int fd;
+  uint64_t left;
+  int error;
+};
+
+static ptrdiff_t ntfs_file_fill(void *context, void *out, size_t size) {
+  struct ntfs_file_body *body = context;
+  if(job_cancelled()) return -1;
+  if(size > body->left) size = (size_t)body->left;
+  ssize_t n;
+  do n = read(body->fd, out, size); while(n < 0 && errno == EINTR);
+  if(n <= 0) {
+    body->error = n < 0 ? errno : EIO; /* source shrank or failed */
+    return -2;
+  }
+  body->left -= (uint64_t)n;
+  atomic_fetch_add(&g_job.read_bytes, (long)n);
+  atomic_fetch_add(&g_job.written_bytes, (long)n);
+  atomic_fetch_add(&g_job.copied_bytes, (long)n);
+  return n;
+}
+
+static void ntfs_import_target(const struct ntfs_import *import, const char *relative,
+                               char out[1024]) {
+  snprintf(out, 1024, "%s%s%s", import->root, *relative ? "/" : "", relative);
+}
+
+static int ntfs_import_entry(const char *path, const char *relative,
+                             const struct stat *st, void *context) {
+  struct ntfs_import *import = context;
+  char target[1024], next[BFPILOT_NTFS_GENERATION_LENGTH + 1] = "";
+  ntfs_import_target(import, relative, target);
+  if(strlen(import->root) + strlen(relative) + 2 > sizeof(target)) return -ENAMETOOLONG;
+  job_set_current(path);
+  struct bfntfs_entry existing;
+  int found = bfpilot_ntfs_resolve(target, &existing);
+  if(found && found != -ENOENT) return found;
+  int rc;
+  if(S_ISDIR(st->st_mode)) {
+    if(!found)
+      return existing.kind == BFNTFS_DIRECTORY ? 0 : -ENOTDIR;
+    struct bfpilot_ntfs_mkdir_detail detail;
+    rc = bfpilot_ntfs_mkdir(target, next, &detail);
+  } else if(S_ISREG(st->st_mode)) {
+    if(!found && (existing.kind != BFNTFS_FILE || !import->overwrite))
+      return existing.kind != BFNTFS_FILE ? -EISDIR : -EEXIST;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if(fd < 0) return -errno;
+    struct stat opened;
+    if(fstat(fd, &opened) || opened.st_dev != st->st_dev || opened.st_ino != st->st_ino ||
+       opened.st_size != st->st_size) {
+      close(fd);
+      return -ESTALE;
+    }
+    struct ntfs_file_body body = {fd, (uint64_t)st->st_size, 0};
+    struct bfpilot_ntfs_file_source source = {(uint64_t)st->st_size, ntfs_file_fill, &body};
+    const char *stage = "";
+    rc = bfpilot_ntfs_upload(target, &source, next, &stage);
+    if(rc && body.error) rc = -body.error; /* the writer reports fill failures as EINVAL */
+    close(fd);
+    if(!rc) atomic_fetch_add(&g_job.done_files, 1);
+  } else {
+    return -EOPNOTSUPP; /* links and special files are not copied */
+  }
+  if(next[0]) {
+    memcpy(import->generation, next, sizeof(next));
+    ntfs_rebase(import->root, next);
+  }
+  return rc;
+}
+
+static void *
+ntfs_import_worker(struct copy_arg *a) {
+  struct stat src_st;
+  struct ntfs_import import = {.overwrite = a->overwrite};
+  const char *message = NULL;
+  int rc = 0;
+  if(lstat(a->src, &src_st) != 0) {
+    rc = -errno;
+    message = "source not found";
+  } else if(!S_ISREG(src_st.st_mode) && !S_ISDIR(src_st.st_mode)) {
+    rc = -EOPNOTSUPP;
+    message = "source type is not supported";
+  } else if(join_path_checked(import.root, sizeof(import.root), a->dst, path_basename(a->src))) {
+    rc = -ENAMETOOLONG;
+    message = "target path too long";
+  }
+  if(!rc) {
+    pthread_mutex_lock(&g_job.lock);
+    snprintf(g_job.source, sizeof(g_job.source), "%s", a->src);
+    snprintf(g_job.destination, sizeof(g_job.destination), "%s", a->dst);
+    pthread_mutex_unlock(&g_job.lock);
+    long items = 0, bytes = 0;
+    job_set_current("Scanning folder");
+    if(size_walker(a->src, src_st.st_dev, &items, &bytes, 0) != 0) {
+      rc = -errno;
+      message = job_cancelled() ? "cancelled" : "source scan failed";
+    }
+  }
+  if(!rc) {
+    struct bfntfs_entry existing;
+    int found = bfpilot_ntfs_resolve(import.root, &existing);
+    if(!found && !a->overwrite) {
+      rc = -EEXIST;
+      message = "destination already exists";
+    } else if(!found && (existing.kind == BFNTFS_DIRECTORY) != S_ISDIR(src_st.st_mode)) {
+      rc = -EISDIR;
+      message = "source and destination types conflict";
+    } else if(found && found != -ENOENT) {
+      rc = found;
+    }
+  }
+  if(!rc) rc = bfpilot_tree_walk(a->src, src_st.st_dev, ntfs_import_entry, walk_job_cancelled, &import);
+  /* A move removes the local source only after every entry was written. */
+  if(!rc && a->is_move) {
+    job_set_current(a->src);
+    if(S_ISDIR(src_st.st_mode) ? delete_recursive(a->src, src_st.st_dev, 0) : unlink(a->src))
+      rc = -errno, message = "copied into the NTFS image, but the source could not be removed";
+  }
+  /* Report where the destination folder lives now, for the browser. */
+  char folder[1024];
+  snprintf(folder, sizeof(folder), "%s", a->dst);
+  ntfs_rebase(folder, import.generation);
+  job_set_current(folder);
+  pthread_mutex_lock(&g_job.lock);
+  snprintf(g_job.destination, sizeof(g_job.destination), "%s", folder);
+  pthread_mutex_unlock(&g_job.lock);
+  if(import.generation[0]) bfpilot_search_mark_stale("ntfs import");
+  bfpilot_log("ntfs import verb=%s rc=%d src=%s dst=%s", a->is_move ? "move" : "copy",
+              rc, a->src, folder);
+  if(rc) errno = -rc;
+  if(rc && !message)
+    message = rc == -ECANCELED ? "cancelled; already written items stay in the image" :
+              rc == -ENOSPC ? "NTFS image has insufficient space" :
+              rc == -EBUSY ? "NTFS image is in use by a transfer or package source" :
+              rc == -ESTALE ? "the NTFS image or source changed; refresh and retry" :
+              rc == -EOPNOTSUPP ? "links and special files cannot be copied into NTFS images" :
+              strerror(-rc);
+  job_end(rc ? -1 : 0, message);
+  free(a);
+  return NULL;
+}
+#endif
+
 static void *
 copy_worker(void *arg) {
   struct copy_arg *a = arg;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(bfpilot_ntfs_path(a->dst)) return ntfs_import_worker(a);
+#endif
   if(bfpilot_io_virtual_path(a->src) || bfpilot_io_virtual_path(a->dst))
     return remote_copy_worker(arg);
   struct stat src_st, dst_st, final_st;
@@ -2616,12 +2774,24 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   int source_ok = path_is_safe(src);
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   int ntfs_source = bfpilot_ntfs_path(src);
-  if(bfpilot_ntfs_path(dst) || (ntfs_source && is_move))
-    return serve_error(req, 403, "NTFS image is read-only");
+  int ntfs_destination = bfpilot_ntfs_path(dst);
+  if(ntfs_source && ntfs_destination)
+    return serve_error(req, 409, "Within one NTFS image use Rename to move; copying inside the image is not supported");
+  if(ntfs_source && is_move)
+    return serve_error(req, 409, "Copy out of the NTFS image, then delete the original there");
+  if(ntfs_destination) {
+    if(!bfpilot_ntfs_folder_creation_enabled())
+      return serve_error(req, 403, "NTFS image writes are disabled");
+    if(bfpilot_io_virtual_path(src) || !bfpilot_ntfs_root_length(dst, 0))
+      return serve_error(req, 400, "copy into an NTFS image from console storage");
+  }
   if(ntfs_source)
     source_ok = bfpilot_ntfs_root_length(src, 1) != 0;
+  int destination_ok = ntfs_destination || path_is_safe(dst);
+#else
+  int destination_ok = path_is_safe(dst);
 #endif
-  if(!source_ok || !path_is_safe(dst)) {
+  if(!source_ok || !destination_ok) {
     return serve_error(req, 400, "bad src/dst");
   }
   if(!strcmp(src, dst)) return serve_error(req, 400, "src == dst");
@@ -2639,7 +2809,14 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   }
 
   struct stat final_st;
-  if(!overwrite && lstat(final_dst, &final_st) == 0) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  struct bfntfs_entry final_entry;
+  if(bfpilot_ntfs_path(dst) ? !overwrite && !bfpilot_ntfs_resolve(final_dst, &final_entry)
+                            : !overwrite && lstat(final_dst, &final_st) == 0)
+#else
+  if(!overwrite && lstat(final_dst, &final_st) == 0)
+#endif
+  {
     return serve_error(req, 409, "destination already exists");
   }
 
