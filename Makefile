@@ -377,6 +377,17 @@ $(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARC
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 
+# Release builds must carry FTP/WebDAV and NTFS; default builds omit both.
+ifneq ($(filter release,$(MAKECMDGOALS)),)
+ifeq ($(strip $(BFPILOT_NET_CURL_PREFIX)),)
+$(error release needs BFPILOT_NET_CURL_PREFIX (the pinned libcurl install))
+endif
+ifneq ($(BFPILOT_NTFS_IMAGE),1)
+$(error release needs BFPILOT_NTFS_IMAGE=1)
+endif
+endif
+release: inspect-imports
+	@echo "release: FTP/WebDAV and NTFS enabled"
 inspect-imports: all
 	$(call run,bash scripts/inspect_imports.sh $(BFPILOT_BIN))
 
@@ -403,4 +414,4 @@ clean:
 
 .SECONDARY: $(GEN_SRCS)
 -include $(BFPILOT_OBJS:.o=.d) $(BFPILOT_ARCHIVE_OBJS:.o=.d) $(PKG_WORKER_OBJ:.o=.d)
-.PHONY: all bfpilot inspect-imports clean deploy-bfpilot ps5-diag ps5-smoke ps5-storage-audit ps5-archive-perf ps5-transfer-perf
+.PHONY: release all bfpilot inspect-imports clean deploy-bfpilot ps5-diag ps5-smoke ps5-storage-audit ps5-archive-perf ps5-transfer-perf
