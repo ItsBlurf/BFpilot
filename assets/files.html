@@ -1614,6 +1614,7 @@
       searchTimer: 0,
       loadingPath: false,
       historyReady: false,
+      rewindingHistory: false,
       search: {
         active: false,
         root: 'all',
@@ -1672,12 +1673,24 @@
       const clean = cleanPath(path);
       const hash = '#' + encodeURIComponent(clean);
       if (window.location.hash === hash) return;
-      const data = { bfpilotPath: clean };
+      // Each entry records how many BFpilot entries precede it, so the root
+      // can return to the first one and leave Back to the browser.
+      const current = window.history.state && window.history.state.bfpilotPath
+        ? (window.history.state.bfpilotIndex || 0) : -1;
+      const data = { bfpilotPath: clean, bfpilotIndex: Math.max(0, replace ? current : current + 1) };
       if (replace && window.history.replaceState) {
         window.history.replaceState(data, '', hash);
       } else {
         window.history.pushState(data, '', hash);
       }
+    }
+
+    function rewindRootHistory() {
+      const entry = window.history && window.history.state;
+      if (state.path !== '/' || !entry || entry.bfpilotPath !== '/' ||
+          !(entry.bfpilotIndex > 0) || !window.history.go) return;
+      state.rewindingHistory = true;
+      window.history.go(-entry.bfpilotIndex);
     }
 
     function pathHistoryChain(path) {
@@ -3451,6 +3464,7 @@
         } else if (options.historyMode) {
           writeHistoryPath(state.path, options.historyMode === 'replace');
         }
+        rewindRootHistory();
         if (options.revealPath) revealPathInList(options.revealPath);
         return true;
       } catch (err) {
@@ -5631,6 +5645,14 @@
       window.addEventListener('resize', () => setPathInput(state.path));
       window.addEventListener('popstate', async (event) => {
         if (!state.historyReady) return;
+        if (state.rewindingHistory) {
+          // The rewind lands on the first entry, which also shows the root.
+          state.rewindingHistory = false;
+          if (state.path === '/') {
+            writeHistoryPath('/', true);
+            return;
+          }
+        }
         if (pathNavigationBlocked()) {
           writeHistoryPath(state.path, false);
           toast(formatText('Finish or cancel the active task first'), 'err');
