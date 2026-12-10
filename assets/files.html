@@ -5395,7 +5395,10 @@
       window.addEventListener('pageshow', event => { if (event.persisted) reconcileArchiveView(); });
       loadSortPreference();
       renderPlaces();
-      await refreshPlaces(false);
+      /* Bind every control before waiting on the network: on a slow link the
+       * places reply can take seconds, and clicks on the enabled buttons were
+       * lost until it arrived. The first folder load still waits for it. */
+      const placesReady = refreshPlaces(false);
 
       // Log viewer setup
       let logTimer = null;
@@ -5971,6 +5974,7 @@
 
       requestAnimationFrame(pollGamepad);
 
+      await placesReady;
       const initialPath = historyPath() || readSavedPath() || state.path;
       let loaded = await loadDirectory(initialPath);
       if (!loaded && initialPath !== '/data') loaded = await loadDirectory('/data');

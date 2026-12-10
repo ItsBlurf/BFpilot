@@ -35,6 +35,16 @@ assert(websrv.includes('transfer_action_post_request'), 'action POST routes')
 assert(html.includes("postForm('/api/fs/' + verb"), 'copy/move use POST form')
 assert(html.includes("postForm('/api/fs/delete'"), 'delete uses POST form')
 
+{
+  // Controls are drawn enabled, so their handlers must be bound before boot
+  // waits on the network; otherwise early clicks on a slow link are lost.
+  const bootStart = html.indexOf('async function boot()')
+  const uploadBound = html.indexOf("el('upload-files').addEventListener('click'", bootStart)
+  assert(bootStart > 0 && uploadBound > bootStart, 'boot binds the upload button')
+  const beforeBinding = html.slice(bootStart, uploadBound)
+  assert(!/^ {6}(?! )[^\n]*\bawait\b/m.test(beforeBinding), 'boot binds controls before awaiting the network')
+  assert(/await placesReady;\s*const initialPath/.test(html), 'first folder load still waits for places')
+}
 assert(transfer.includes('join_path_checked'), 'checked recursive joins')
 assert(transfer.includes('st.st_dev != root_dev'), 'recursive device boundary')
 assert(transfer.includes('validate_staged_merge'), 'merge pre-validation')
