@@ -1976,7 +1976,7 @@
       }
       if (place.protocol === 'ntfs' && place.readOnly) {
         return shortSize(place.freeBytes) + formatText(' free of ') + shortSize(place.totalBytes) +
-          formatText(place.canMkdir ? ' (folder creation only)' : ' (read-only)');
+          formatText(place.canUpload ? '' : place.canMkdir ? ' (folder creation only)' : ' (read-only)');
       }
       const availableValue = Number(place.availableBytes);
       const free = Number.isFinite(availableValue) ? availableValue : Number(place.freeBytes || 0);
@@ -3420,6 +3420,7 @@
           uniqueUpload: data.canUploadUnique === true,
           copyFolder: data.canCopyFolder === true,
           createText: data.canCreateText === true,
+          editText: data.canEditText === true,
           installPackage: data.canInstallPackage === true
         };
         savePath(state.path);
@@ -3745,10 +3746,12 @@
           name,
           ...(ftp ? {ftpPublish: '1'} : {})
         });
-        await refreshCurrentView();
+        if (data.currentPath) await openPath(data.currentPath, { historyMode: 'replace' });
+        else await refreshCurrentView();
         toast(formatText('Text file created'), 'ok');
         openEditor(data.path || joinPath(state.path, name));
       } catch (err) {
+        if (err.currentPath) await openPath(err.currentPath, { historyMode: 'replace' });
         toast('create text: ' + err.message + (err.stage ? ' Staging folder: ' + displayFsText(err.stage) : ''), 'err');
       }
     }
@@ -4793,8 +4796,8 @@
     }
 
     function canEdit(entry) {
-      return state.networkProtocol !== 'ntfs' && entry && !entry.dir &&
-        isTextName(entry.name) && entry.size < 5 * 1024 * 1024;
+      return (state.networkProtocol !== 'ntfs' || state.networkActions.editText) &&
+        entry && !entry.dir && isTextName(entry.name) && entry.size < 5 * 1024 * 1024;
     }
 
     function canLaunchPayload(entry) {
@@ -5113,9 +5116,11 @@
         }
         editorVersion = data.version || editorVersion;
         editorOriginalContent = content;
+        if (data.path) editorCurrentPath = data.path;
         toast(formatText('Saved successfully'), 'ok');
         el('editor-overlay').style.display = 'none';
-        await refreshCurrentView();
+        if (data.currentPath) await openPath(data.currentPath, { historyMode: 'replace' });
+        else await refreshCurrentView();
       } catch (err) {
         if (request !== editorRequest) return;
         if (remote && !received) {

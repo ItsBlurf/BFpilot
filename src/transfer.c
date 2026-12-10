@@ -4592,6 +4592,9 @@ typedef struct {
   int ftp;
   bfpilot_dav_text_version_t dav_version;
 #endif
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  int ntfs;
+#endif
 } text_snapshot_t;
 
 static void format_text_version(char version[24], const char *data, size_t size) {
@@ -4619,8 +4622,106 @@ static void format_dav_text_version(char version[24], const char *data, size_t s
 }
 #endif
 
+/* Text paths: NTFS image members are checked against the image root,
+ * everything else by the ordinary path rules. */
+static int text_path_safe(const char *path, int member) {
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(bfpilot_ntfs_path(path)) return bfpilot_ntfs_root_length(path, member) != 0;
+#else
+  (void)member;
+#endif
+  return path_is_safe(path);
+}
+
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+/* Move a path onto a new image generation. */
+static void ntfs_rebase(char *path, const char *generation) {
+  if(generation[0])
+    memcpy(path + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, BFPILOT_NTFS_GENERATION_LENGTH);
+}
+
+struct ntfs_memory {
+  const char *data;
+  size_t left;
+};
+
+static ptrdiff_t ntfs_memory_fill(void *context, void *out, size_t size) {
+  struct ntfs_memory *memory = context;
+  size_t n = size < memory->left ? size : memory->left;
+  memcpy(out, memory->data, n);
+  memory->data += n;
+  memory->left -= n;
+  return (ptrdiff_t)n;
+}
+
+/* Read a whole NTFS text file under its path's image generation. */
+static int ntfs_text_read(const char *path, char **data, size_t *size) {
+  struct bfntfs_entry entry;
+  int rc = bfpilot_ntfs_resolve(path, &entry);
+  if(rc) { errno = -rc; return -1; }
+  if(entry.kind != BFNTFS_FILE) { errno = EISDIR; return -1; }
+  if(entry.size > BFPILOT_TEXT_MAX_SIZE) { errno = EFBIG; return -1; }
+  char *buffer = malloc((size_t)entry.size + 1);
+  if(!buffer) { errno = ENOMEM; return -1; }
+  size_t used = 0;
+  while(used < entry.size) {
+    ssize_t n = bfpilot_ntfs_read_entry(path, entry.id, used, buffer + used, (size_t)entry.size - used);
+    if(n <= 0) {
+      free(buffer);
+      errno = n < 0 ? (int)-n : EAGAIN;
+      return -1;
+    }
+    used += (size_t)n;
+  }
+  buffer[used] = 0;
+  *data = buffer;
+  *size = used;
+  return 0;
+}
+
+/* Replace or create an NTFS file with exactly these bytes. */
+static int ntfs_text_write(const char *path, const char *data, size_t size,
+                           char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
+  struct ntfs_memory memory = {data, size};
+  struct bfpilot_ntfs_file_source source = {size, ntfs_memory_fill, &memory};
+  const char *stage = "";
+  int rc = bfpilot_ntfs_upload(path, &source, generation, &stage);
+  bfpilot_log("ntfs text write rc=%d stage=%s size=%lu path=%s generation=%s",
+              rc, stage, (unsigned long)size, path, generation);
+  return rc;
+}
+
+/* Successful NTFS text reply: the file and its folder under the new generation. */
+static int ntfs_text_reply(const http_request_t *req, int status, const char *path,
+                           const char *generation, const char *version) {
+  char moved[1024], folder[1024];
+  snprintf(moved, sizeof(moved), "%s", path);
+  ntfs_rebase(moved, generation);
+  snprintf(folder, sizeof(folder), "%s", moved);
+  char *slash = strrchr(folder, '/');
+  if(slash) *slash = 0;
+  json_buf_t b = {0};
+  if(json_append(&b, "{\"ok\":true,\"path\":") || json_string(&b, moved) ||
+     json_append(&b, ",\"currentPath\":") || json_string(&b, folder) ||
+     json_append(&b, ",\"version\":") || json_string(&b, version) || json_append(&b, "}")) {
+    free(b.data);
+    return -1;
+  }
+  return serve_owned(req, status, b.data, b.len);
+}
+#endif
+
 static int open_text_snapshot(const char *path, text_snapshot_t *snapshot) {
   snapshot->writable = 1;
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(bfpilot_ntfs_path(path)) {
+    if(ntfs_text_read(path, &snapshot->data, &snapshot->size)) return -1;
+    snapshot->ntfs = 1;
+    snapshot->writable = bfpilot_ntfs_folder_creation_enabled();
+    format_text_version(snapshot->version, snapshot->data, snapshot->size);
+    return 0;
+  }
+#endif
 #ifdef BFPILOT_ENABLE_NET_READ
   if (bfpilot_io_network_path(path)) {
     bfpilot_io_t *endpoint = NULL;
@@ -4682,7 +4783,7 @@ static int
 text_read_request(const http_request_t *req) {
   char path[1024];
   if(!websrv_get_query_arg(req, "path", path, sizeof(path)) ||
-     !path_is_safe(path) || !text_extension_allowed(path)) {
+     !text_path_safe(path, 1) || !text_extension_allowed(path)) {
     return serve_error(req, 400, "file type is not editable");
   }
   if(atomic_load(&g_job.busy) || transfer_archive_busy()) {
@@ -4695,6 +4796,7 @@ text_read_request(const http_request_t *req) {
     if(saved_errno == EFBIG) return serve_error(req, 413, "text file is too large");
     if(saved_errno == ENOENT) return serve_error(req, 404, "file not found");
     if(saved_errno == EAGAIN) return serve_error(req, 409, "file changed while it was read");
+    if(saved_errno == ESTALE) return serve_error(req, 409, "the folder changed; reload before opening");
     if(saved_errno == EINVAL) return serve_error(req, 400, "file type is not editable");
     return serve_error(req, 500, strerror(saved_errno));
   }
@@ -4735,7 +4837,7 @@ transfer_text_create_request(const http_request_t *req,
   char parent[1024], name[1024], path[1024];
   if(!form_get_arg(body, "path", parent, sizeof(parent)) ||
      !form_get_arg(body, "name", name, sizeof(name)) ||
-     !path_is_safe(parent) || !upload_segment_safe(name) ||
+     !text_path_safe(parent, 0) || !upload_segment_safe(name) ||
      !text_extension_allowed(name) ||
      join_path_checked(path, sizeof(path), parent, name) != 0) {
     free(body);
@@ -4796,6 +4898,22 @@ transfer_text_create_request(const http_request_t *req,
                          rc == -ENOSPC ? 507 : rc == -EINPROGRESS ? 502 : 500, message);
     }
     goto text_created;
+  }
+#endif
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(bfpilot_ntfs_path(path)) {
+    struct bfntfs_entry existing;
+    char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1] = "";
+    int ntfs_rc = bfpilot_ntfs_resolve(path, &existing);
+    if(!ntfs_rc) ntfs_rc = -EEXIST;
+    else if(ntfs_rc == -ENOENT) ntfs_rc = ntfs_text_write(path, "", 0, generation);
+    if(ntfs_rc) {
+      job_end(-1, "NTFS text create failed");
+      return bfpilot_ntfs_write_status(req, ntfs_rc, path, generation);
+    }
+    bfpilot_search_mark_stale("text create");
+    job_end(0, NULL);
+    return ntfs_text_reply(req, 201, path, generation, version);
   }
 #endif
   if(bfpilot_smb_path(path)) {
@@ -4897,7 +5015,7 @@ transfer_text_save_request(const http_request_t *req,
   char path[1024], expected[32];
   if(!websrv_get_query_arg(req, "path", path, sizeof(path)) ||
      !websrv_get_query_arg(req, "version", expected, sizeof(expected)) ||
-     !path_is_safe(path) || !text_extension_allowed(path)) {
+     !text_path_safe(path, 1) || !text_extension_allowed(path)) {
     drain_body(req->fd, initial_size, content_size);
     return serve_error(req, 400, "bad text save request");
   }
@@ -4935,6 +5053,9 @@ transfer_text_save_request(const http_request_t *req,
   char version[24] = "";
 #ifdef BFPILOT_ENABLE_NET_READ
   char ftp_stage[1024] = "";
+#endif
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  char ntfs_generation[BFPILOT_NTFS_GENERATION_LENGTH + 1] = "";
 #endif
   int rc = open_text_snapshot(path, &snapshot);
   int saved_errno = errno;
@@ -4978,6 +5099,14 @@ transfer_text_save_request(const http_request_t *req,
         }
       } else
 #endif
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+      if(snapshot.ntfs) {
+        int ntfs_rc = ntfs_text_write(path, formatted, formatted_size, ntfs_generation);
+        saved_errno = -ntfs_rc;
+        rc = ntfs_rc ? -1 : 0;
+        if(!rc) format_text_version(version, formatted, formatted_size);
+      } else
+#endif
       {
         rc = bfpilot_smb_path(path)
             ? remote_text_write(path, formatted, formatted_size, &snapshot.identity)
@@ -5012,6 +5141,12 @@ transfer_text_save_request(const http_request_t *req,
       return serve_error(req, 409, "The FTP server declined replacement. Check permissions.");
     }
 #endif
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+    if(bfpilot_ntfs_path(path) && saved_errno != EFBIG && saved_errno != ENOTSUP) {
+      job_end(-1, "NTFS text save failed");
+      return bfpilot_ntfs_write_status(req, -saved_errno, path, ntfs_generation);
+    }
+#endif
     job_end(-1, "text save failed");
     if(saved_errno == EFBIG) {
       return serve_error(req, 413,
@@ -5032,6 +5167,9 @@ transfer_text_save_request(const http_request_t *req,
   free(formatted);
   bfpilot_search_mark_stale("text save");
   job_end(0, NULL);
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(snapshot.ntfs) return ntfs_text_reply(req, 200, path, ntfs_generation, version);
+#endif
   json_buf_t b = {0};
   if(json_append(&b, "{\"ok\":true,\"version\":") != 0 ||
      json_string(&b, version) != 0 || json_append(&b, "}") != 0) {
@@ -5824,12 +5962,6 @@ static ptrdiff_t ntfs_upload_fill(void *context, void *data, size_t size) {
   atomic_fetch_add(&g_job.written_bytes, (long)n);
   atomic_fetch_add(&g_job.copied_bytes, (long)n);
   return (ptrdiff_t)n;
-}
-
-/* Move a path onto a new image generation. */
-static void ntfs_rebase(char *path, const char *generation) {
-  if(generation[0])
-    memcpy(path + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, BFPILOT_NTFS_GENERATION_LENGTH);
 }
 
 /* Create the missing folders of a folder upload below dest. dir receives

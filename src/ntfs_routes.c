@@ -148,7 +148,8 @@ static int listing_request(const http_request_t *req, const char *path, const ch
 #endif
     if (*suffix && strcmp(suffix, "/") && bfpilot_ntfs_folder_creation_enabled())
         text(&list, "\"canMkdir\":true,\"canUpload\":true,\"canRename\":true,"
-                    "\"canDeleteFile\":true,\"canDeleteFolder\":true,");
+                    "\"canDeleteFile\":true,\"canDeleteFolder\":true,"
+                    "\"canCreateText\":true,\"canEditText\":true,");
     text(&list, "\"path\":");
     quoted(&list, path, strlen(path));
     text(&list, ",\"entries\":[");
@@ -192,7 +193,7 @@ static int stat_request(const http_request_t *req, const char *path) {
     text(&stat, "{\"ok\":true,\"readOnly\":true,\"protocol\":\"ntfs\",\"path\":");
     quoted(&stat, path, strlen(path));
     if (entry.kind == BFNTFS_DIRECTORY && bfpilot_ntfs_folder_creation_enabled())
-        text(&stat, ",\"canMkdir\":true");
+        text(&stat, ",\"canMkdir\":true,\"canUpload\":true");
     char metadata[180];
     snprintf(metadata, sizeof(metadata),
              ",\"dir\":%s,\"mode\":%u,\"size\":%" PRIu64 ",\"mtime\":%" PRId64,
