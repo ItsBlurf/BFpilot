@@ -384,5 +384,32 @@ int main(int argc, char **argv) {
   import(path, root, 0, 1, 409);
   import(path, local, 1, 0, 409);
   puts("PASS NTFS copy and move into the image, overwrite merge, stale and link refusal");
+
+  /* Whole-second timestamps and a refused futimens: back-to-back writes
+   * must still publish a new generation each time. */
+  extern int bfpilot_ntfs_identity_test_hold;
+  bfpilot_ntfs_identity_test_hold = 1;
+  char before[BFPILOT_NTFS_GENERATION_LENGTH + 1], held_next[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+  char target[256];
+  const char *stage = "";
+  assert(!bfpilot_ntfs_mount_root(before, &entry));
+  snprintf(path, sizeof(path), "/@ntfs-image/%s/single.txt", before);
+  snprintf(target, sizeof(target), "/@ntfs-image/%s/held-a.txt", before);
+  int rc = bfpilot_ntfs_rename(path, target, held_next, &stage);
+  if (rc) fprintf(stderr, "held rename rc=%d stage=%s\n", rc, stage);
+  assert(!rc && held_next[0] && strcmp(held_next, before));
+  assert(!bfpilot_ntfs_mount_root(generation, &entry) && !strcmp(generation, held_next));
+  snprintf(path, sizeof(path), "/@ntfs-image/%s/held-a.txt", held_next);
+  snprintf(target, sizeof(target), "/@ntfs-image/%s/held-b.txt", held_next);
+  char second[BFPILOT_NTFS_GENERATION_LENGTH + 1];
+  assert(!bfpilot_ntfs_rename(path, target, second, &stage));
+  assert(strcmp(second, held_next) && strcmp(second, before));
+  assert(!bfpilot_ntfs_mount_root(generation, &entry) && !strcmp(generation, second));
+  /* Restore the name the NTFS-3G readback expects. */
+  snprintf(path, sizeof(path), "/@ntfs-image/%s/held-b.txt", second);
+  snprintf(target, sizeof(target), "/@ntfs-image/%s/single.txt", second);
+  assert(!bfpilot_ntfs_rename(path, target, held_next, &stage));
+  bfpilot_ntfs_identity_test_hold = 0;
+  puts("PASS NTFS writes publish new generations without usable timestamps");
   return 0;
 }

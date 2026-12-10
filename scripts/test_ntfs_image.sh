@@ -227,7 +227,7 @@ for source in scripts/test_ntfs_text.c src/ntfs_routes.c src/ntfs_mount.c src/nt
         src/ntfs_image.c src/url_codec.c src/path_ops.c src/mime.c src/fs_at.c src/pkg_file.c \
         src/pkg_source_codec.c src/pkg_source_journal.c src/text_format.c src/staging.c src/tree_walk.c "$sha"; do
     object="$fixture/text-$(basename "$source" .c).o"
-    cc "${flags[@]}" -Wno-error -Wno-unused-function -Wno-unused-parameter -c "$source" -o "$object"
+    cc "${flags[@]}" -DBFPILOT_NTFS_TEST_HOOKS -Wno-error -Wno-unused-function -Wno-unused-parameter -c "$source" -o "$object"
     text_objects+=("$object")
 done
 # Stub only what a trial link reports missing (platform services the editor

@@ -9,6 +9,22 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <time.h>
+
+#ifdef BFPILOT_NTFS_TEST_HOOKS
+/* Host tests: report whole-second timestamps and refuse explicit times, as
+ * a console filesystem may, so same-second writes keep the old identity. */
+int bfpilot_ntfs_identity_test_hold;
+static int coarse_stat(int rc, struct stat *st) {
+    if (!rc && bfpilot_ntfs_identity_test_hold) {
+        st->st_mtim.tv_nsec = 0;
+        st->st_ctim.tv_nsec = 0;
+    }
+    return rc;
+}
+#define fstat(fd, st) coarse_stat(fstat(fd, st), st)
+#define lstat(path, st) coarse_stat(lstat(path, st), st)
+#endif
 #include <unistd.h>
 
 _Static_assert(sizeof(off_t) >= sizeof(int64_t), "NTFS images require 64-bit offsets");
@@ -208,21 +224,55 @@ static bool time_after(const struct timespec *a, const struct timespec *b) {
     return a->tv_sec > b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec > b->tv_nsec);
 }
 
+/* Rewrite one byte of the volume with its own value once the wall clock is
+ * past the previous identity's second, so an ordinary write moves the
+ * modification time forward without changing any data. */
+static int rewrite_after(struct bfpilot_ntfs_image *writer, const struct stat *before) {
+    for (int waited = 0;; waited += 50) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_REALTIME, &now))
+            return -errno;
+        if (now.tv_sec > before->st_mtim.tv_sec)
+            break;
+        if (waited >= 3000)
+            return -ESTALE;
+        struct timespec pause = {0, 50 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    unsigned char byte;
+    off_t at = (off_t)writer->extent.start;
+    ssize_t n;
+    do n = pread(writer->fd, &byte, 1, at); while (n < 0 && errno == EINTR);
+    if (n != 1)
+        return n < 0 ? -errno : -EIO;
+    do n = pwrite(writer->fd, &byte, 1, at); while (n < 0 && errno == EINTR);
+    if (n != 1)
+        return n < 0 ? -errno : -EIO;
+    return 0;
+}
+
 /* The generation derives from file identity. Filesystems with coarse
  * timestamps can leave the modification time unchanged by a write in the
  * same second, which would republish the previous generation. Move it
  * strictly past the pre-write value so every write yields a new, never
- * repeated identity. */
+ * repeated identity: by setting the time, or, where that is refused, by an
+ * ordinary same-value write after the clock passes the old second. If the
+ * identity still does not move, report ESTALE rather than republish. */
 static int advance_identity(struct bfpilot_ntfs_image *writer, const struct stat *before) {
+    int refuse_times = 0;
+#ifdef BFPILOT_NTFS_TEST_HOOKS
+    refuse_times = bfpilot_ntfs_identity_test_hold;
+#endif
     if (time_after(&writer->identity.st_mtim, &before->st_mtim))
         return 0;
     struct timespec times[2] = {{0, UTIME_OMIT}, before->st_mtim};
     times[1].tv_sec += 1;
     times[1].tv_nsec = 0;
-    /* Best effort: if the filesystem refuses, keep the committed write and
-     * its current identity rather than reporting a false failure. */
-    if (futimens(writer->fd, times))
-        return 0;
+    if (refuse_times || futimens(writer->fd, times)) {
+        int rc = rewrite_after(writer, before);
+        if (rc)
+            return rc;
+    }
     struct stat descriptor, named;
     if (fstat(writer->fd, &descriptor) || lstat(writer->path, &named) ||
         !same_file(&writer->identity, &descriptor) || !same_image(&descriptor, &named) ||
