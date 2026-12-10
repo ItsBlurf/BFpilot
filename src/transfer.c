@@ -1126,6 +1126,32 @@ static int delete_recursive_force(const char *path) {
   return rc == 0 ? 0 : -1;
 }
 
+/* A copy stage is private to the process that named it. The source is kept
+ * until finalization, so a stage left by an exited process is never the only
+ * copy of anything. Upload and extract stages are referenced by receipts and
+ * recovery records and are left to those owners. */
+static int remove_stale_stage(const char *path) {
+  int rc = delete_recursive_force(path);
+  bfpilot_log("stale copy stage %s path=%s errno=%d",
+              rc == 0 ? "removed" : "kept", path, rc == 0 ? 0 : errno);
+  return rc;
+}
+static void *stale_stage_thread(void *unused) {
+  (void)unused;
+  int removed = bfpilot_stage_sweep("copy", remove_stale_stage);
+  bfpilot_log("stale copy stage sweep removed=%d", removed);
+  return NULL;
+}
+void transfer_recover_stale_stages(void) {
+  pthread_t thread;
+  pthread_attr_t attr;
+  if(pthread_attr_init(&attr) != 0) return;
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  if(pthread_create(&thread, &attr, stale_stage_thread, NULL) != 0)
+    bfpilot_log("stale copy stage sweep not started");
+  pthread_attr_destroy(&attr);
+}
+
 /*
  * Validate an existing-directory merge before changing the destination. Both
  * trees must remain on the destination filesystem and directory/file type

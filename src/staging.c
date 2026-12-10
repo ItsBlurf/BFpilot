@@ -8,6 +8,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <dirent.h>
+#include <signal.h>
 #include <unistd.h>
 #ifndef BFPILOT_STAGE_TRACE
 #define BFPILOT_STAGE_TRACE(...) ((void)0)
@@ -193,4 +195,53 @@ int bfpilot_stage_path_avoiding(const char *parent, const char *kind,
 }
 int bfpilot_stage_path(const char *parent, const char *kind, char *out, size_t size) {
   return bfpilot_stage_path_avoiding(parent, kind, NULL, out, size);
+}
+
+long bfpilot_stage_owner(const char *name, const char *kind) {
+  size_t n = kind ? strlen(kind) : 0;
+  if(!name || !n || strncmp(name, kind, n) || name[n] != '-') return -1;
+  long pid, sec, nsec; unsigned seq; char tail;
+  if(sscanf(name + n + 1, "%ld-%ld-%ld-%u%c", &pid, &sec, &nsec, &seq, &tail) != 4 ||
+     pid <= 0) return -1;
+  char again[96];
+  int w = snprintf(again, sizeof(again), "%s-%ld-%ld-%ld-%u", kind, pid, sec, nsec, seq);
+  return w > 0 && (size_t)w < sizeof(again) && !strcmp(again, name) ? pid : -1;
+}
+int bfpilot_stage_process_alive(long pid) {
+  return kill((pid_t)pid, 0) == 0 || errno != ESRCH;
+}
+int bfpilot_stage_sweep_base(const char *base, const char *kind,
+                             int (*remove)(const char *path),
+                             int (*alive)(long pid)) {
+  struct stat base_st, entry_st;
+  if(lstat(base, &base_st) != 0 || !S_ISDIR(base_st.st_mode)) return 0;
+  DIR *dir = opendir(base);
+  if(!dir) return 0;
+  long self = (long)getpid();
+  int removed = 0;
+  struct dirent *entry;
+  while((entry = readdir(dir))) {
+    long owner = bfpilot_stage_owner(entry->d_name, kind);
+    if(owner < 0 || owner == self || alive(owner)) continue;
+    char path[1024];
+    int n = snprintf(path, sizeof(path), "%s/%s", base, entry->d_name);
+    if(n < 0 || (size_t)n >= sizeof(path)) continue;
+    if(lstat(path, &entry_st) != 0 || entry_st.st_dev != base_st.st_dev ||
+       !(S_ISDIR(entry_st.st_mode) || S_ISREG(entry_st.st_mode))) continue;
+    if(remove(path) == 0) removed++;
+  }
+  closedir(dir);
+  return removed;
+}
+int bfpilot_stage_sweep(const char *kind, int (*remove)(const char *path)) {
+  int removed = bfpilot_stage_sweep_base("/data/BFpilot/staging", kind, remove,
+                                         bfpilot_stage_process_alive);
+  for(int i = 0; i < 8; i++) {
+    char base[48];
+    snprintf(base, sizeof(base), "/mnt/usb%d/.bfpilot-staging", i);
+    removed += bfpilot_stage_sweep_base(base, kind, remove, bfpilot_stage_process_alive);
+    snprintf(base, sizeof(base), "/mnt/ext%d/.bfpilot-staging", i);
+    removed += bfpilot_stage_sweep_base(base, kind, remove, bfpilot_stage_process_alive);
+  }
+  return removed;
 }

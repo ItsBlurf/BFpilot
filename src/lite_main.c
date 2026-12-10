@@ -407,6 +407,7 @@ main(int argc, char **argv) {
     payload_exit(0);
     return 0;
   }
+  transfer_recover_stale_stages();
 
   while(1) {
     bfpilot_checkpoint("web listen starting");

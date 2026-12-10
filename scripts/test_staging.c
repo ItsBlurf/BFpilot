@@ -13,6 +13,9 @@ int __real_fsync(int);
 int __wrap_fsync(int fd) { if(sync_fault){errno=EIO;return -1;}return __real_fsync(fd); }
 static int failures;
 static void check(const char *name,int pass) { fprintf(report,"%s %s\n",pass?"PASS":"FAIL",name);fflush(report);failures+=!pass; }
+static int removed_count;
+static int test_remove(const char *path){char cmd[1200];snprintf(cmd,sizeof(cmd),"rm -rf '%s'",path);removed_count++;return system(cmd)==0?0:-1;}
+static int test_alive(long pid){return pid==424242;}
 static int put(const char *path) { int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0400);if(fd<0)return -1;int rc=write(fd,"staged bytes",12)==12 && fsync(fd)==0 && close(fd)==0;return rc?0:-1; }
 int main(void) {
  char root[256],result[300],tree[512],file[1024],stage[1024],base[1024];
@@ -76,6 +79,25 @@ int main(void) {
   fprintf(report,"LOCATION %s => %s\n",parents[i],stage);
  }
 #endif
+ {
+  check("stage owner parses exact name",bfpilot_stage_owner("copy-120-67164-573230223-20","copy")==120);
+  check("stage owner rejects other kind and suffix",bfpilot_stage_owner("upload-120-1-2-3","copy")<0 && bfpilot_stage_owner("copy-120-1-2-3x","copy")<0 && bfpilot_stage_owner("copy-120-1-2","copy")<0 && bfpilot_stage_owner("copy-0-1-2-3","copy")<0);
+  char sweep[512],p1[700],p2[700],p3[700],p4[700],p5[700],p6[700],link[700];
+  snprintf(sweep,sizeof(sweep),"%s/sweep",root);mkdir(sweep,0700);
+  snprintf(p1,sizeof(p1),"%s/copy-99991-1-2-3",sweep);mkdir(p1,0700);
+  snprintf(p2,sizeof(p2),"%s/copy-99991-1-2-3/inner",sweep);mkdir(p2,0700);
+  snprintf(p3,sizeof(p3),"%s/copy-424242-1-2-3",sweep);mkdir(p3,0700);
+  snprintf(p4,sizeof(p4),"%s/upload-99991-1-2-3",sweep);put(p4);
+  snprintf(p5,sizeof(p5),"%s/copy-%ld-1-2-3",sweep,(long)getpid());mkdir(p5,0700);
+  snprintf(p6,sizeof(p6),"%s/copy-99992-1-2-4",sweep);put(p6);
+  snprintf(link,sizeof(link),"%s/copy-99993-1-2-5",sweep);symlink(tree,link);
+  int n=bfpilot_stage_sweep_base(sweep,"copy",test_remove,test_alive);
+  struct stat ls;
+  check("sweep removes exited copy stages only",n==2 && removed_count==2 && lstat(p1,&ls)!=0 && lstat(p6,&ls)!=0);
+  check("sweep keeps live, own, other kind and links",lstat(p3,&ls)==0 && lstat(p4,&ls)==0 && lstat(p5,&ls)==0 && lstat(link,&ls)==0 && lstat(file,&ls)==0);
+  check("sweep of missing base is empty",bfpilot_stage_sweep_base("/nonexistent-bfpilot-stage","copy",test_remove,test_alive)==0);
+  unlink(link);rmdir(p3);unlink(p4);rmdir(p5);rmdir(sweep);
+ }
  unlink(file);rmdir(tree);rmdir(base);
  fprintf(report,"SUMMARY failures=%d\n",failures);
 #ifdef BFPILOT_NATIVE_TEST

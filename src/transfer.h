@@ -10,6 +10,8 @@
 
 
 int transfer_request(const http_request_t *req, const char *url);
+/* In the background, remove private copy stages left by an exited BFpilot. */
+void transfer_recover_stale_stages(void);
 int transfer_remote_file_request(const http_request_t *req, const char *path);
 
 int transfer_upload_request(const http_request_t *req, const char *initial_data,
