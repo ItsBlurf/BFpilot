@@ -5476,24 +5476,28 @@ archive_write_status_prepared(const char *src, const char *dst,
 }
 
 
+#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+/* The archive worker overwrites progress status in place under this lock. */
+extern pthread_mutex_t bfpilot_archive_status_lock;
+#endif
+
+/* Read the status file into a new buffer. Returns 0 with *out NULL when
+ * there is no status, or a positive errno (EINVAL for a bad file). */
 static int
-archive_status_handler(const http_request_t *req) {
-  const char *idle_body =
-      "{\"ok\":true,\"worker\":\"bfpilot-integrated-archive\","
-      "\"state\":\"idle\",\"requiresInjection\":false}";
+archive_status_load(char **out, size_t *out_len) {
+  *out = NULL;
+  *out_len = 0;
   int fd = open(BFPILOT_ARCHIVE_STATUS, O_RDONLY);
-  if(fd < 0) {
-    return websrv_send(req->fd, 200, "application/json",
-                       idle_body, strlen(idle_body));
-  }
+  if(fd < 0) return 0;
   struct stat status_st;
   if(fstat(fd, &status_st) != 0 || !S_ISREG(status_st.st_mode) ||
      status_st.st_size < 0 || status_st.st_size > 1024 * 1024) {
-    close(fd); return serve_error(req, 500, "invalid archive status file");
+    close(fd);
+    return EINVAL;
   }
   size_t length = (size_t)status_st.st_size;
   char *buf = malloc(length + 1);
-  if(!buf) { close(fd); return serve_error(req, 500, "out of memory"); }
+  if(!buf) { close(fd); return ENOMEM; }
   size_t used = 0;
   int error = 0;
   while(used < length) {
@@ -5503,15 +5507,37 @@ archive_status_handler(const http_request_t *req) {
     used += (size_t)got;
   }
   if(close(fd) != 0 && !error) error = errno;
-  if(error) { free(buf); return serve_error(req, 500, strerror(error)); }
-  ssize_t n = (ssize_t)used;
-  if(n == 0) {
+  if(error) { free(buf); return error; }
+  buf[used] = 0;
+  *out = buf;
+  *out_len = used;
+  return 0;
+}
+
+static int
+archive_status_handler(const http_request_t *req) {
+  const char *idle_body =
+      "{\"ok\":true,\"worker\":\"bfpilot-integrated-archive\","
+      "\"state\":\"idle\",\"requiresInjection\":false}";
+  char *buf;
+  size_t n;
+  /* Hold the lock only for the file read, never while sending. */
+#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+  pthread_mutex_lock(&bfpilot_archive_status_lock);
+#endif
+  int error = archive_status_load(&buf, &n);
+#if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+  pthread_mutex_unlock(&bfpilot_archive_status_lock);
+#endif
+  if(error == EINVAL) return serve_error(req, 500, "invalid archive status file");
+  if(error == ENOMEM) return serve_error(req, 500, "out of memory");
+  if(error) return serve_error(req, 500, strerror(error));
+  if(!buf || n == 0) {
     free(buf);
     return websrv_send(req->fd, 200, "application/json",
                        idle_body, strlen(idle_body));
   }
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
-  buf[n] = 0;
   if(!strstr(buf, "\"ok\":") || !strstr(buf, "\"state\":")) {
     free(buf);
     return websrv_send(req->fd, 200, "application/json",
@@ -5519,7 +5545,7 @@ archive_status_handler(const http_request_t *req) {
   }
   /* Only the producer releases archive ownership, after it has stopped. */
 #endif
-  return serve_owned(req, 200, buf, (size_t)n);
+  return serve_owned(req, 200, buf, n);
 }
 
 

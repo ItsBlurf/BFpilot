@@ -70,4 +70,25 @@ assert(search.includes('stopped_early'),
   'search stops once the requested page plus one match is known')
 assert(search.includes('matchedExact'), 'search reports early-stop count semantics')
 
+// Archive progress status: in-place overwrite for non-terminal states, the
+// durable temp-file rename only for terminal ones, and a status route that
+// holds the shared lock for the file read alone, never while sending.
+const writeStatus = archive.slice(archive.indexOf('WriteStatus(bool force) {'),
+  archive.indexOf('SetStatus(const std::string &state'))
+assert(/if\(!terminal && OverwriteStatusInPlace\(/.test(writeStatus),
+  'non-terminal archive status overwrites in place')
+assert(writeStatus.indexOf('OverwriteStatusInPlace') < writeStatus.indexOf('BFPILOT_ARCHIVE_STATUS_TMP') &&
+  /terminal && fsync\(fd\)/.test(writeStatus) && writeStatus.includes('rename(BFPILOT_ARCHIVE_STATUS_TMP'),
+  'terminal archive status stays durable and atomic')
+const overwrite = archive.slice(archive.indexOf('OverwriteStatusInPlace(const char'),
+  archive.indexOf('WriteStatus(bool force) {'))
+assert(overwrite.includes('pthread_mutex_lock(&bfpilot_archive_status_lock)') &&
+  !overwrite.includes('O_TRUNC') && !overwrite.includes('ftruncate'),
+  'in-place status pads under the shared lock instead of truncating')
+const statusRoute = transfer.slice(transfer.indexOf('archive_status_handler(const http_request_t *req) {'),
+  transfer.indexOf('archive_support_handler(const http_request_t *req) {'))
+const locked = statusRoute.slice(statusRoute.indexOf('pthread_mutex_lock'), statusRoute.indexOf('pthread_mutex_unlock'))
+assert(locked.includes('archive_status_load') && !/websrv_send|serve_owned|serve_error/.test(locked),
+  'archive status route reads under the lock and sends after releasing it')
+
 console.log('performance/stability contract host checks passed')

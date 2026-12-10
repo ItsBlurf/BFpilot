@@ -614,6 +614,42 @@ TimevalUsec(const struct timeval &tv) {
          (unsigned long long)tv.tv_usec;
 }
 
+#if BFPILOT_ARCHIVE_INTEGRATED
+/* Shared with the in-process status route, which reads under this lock. */
+extern "C" {
+pthread_mutex_t bfpilot_archive_status_lock = PTHREAD_MUTEX_INITIALIZER;
+}
+
+/* Progress states need no durability: admission records the job durably and
+ * the active marker carries helper recovery. Creating a new file and renaming
+ * it over the old one cost about 8 ms per update on PS5 internal storage, and
+ * several updates sit on every extraction's critical path. Overwrite the
+ * existing file instead, padded with spaces (valid trailing JSON whitespace)
+ * rather than truncated, so a locked reader never sees a stale tail. */
+static bool
+OverwriteStatusInPlace(const char *data, size_t len) {
+  char spaces[64];
+  memset(spaces, ' ', sizeof(spaces));
+  pthread_mutex_lock(&bfpilot_archive_status_lock);
+  bool ok = false;
+  int fd = open(BFPILOT_ARCHIVE_STATUS, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+  struct stat st;
+  if(fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+     st.st_size >= 0 && st.st_size <= 65536) {
+    ok = WriteAll(fd, data, len);
+    size_t pad = (size_t)st.st_size > len ? (size_t)st.st_size - len : 0;
+    while(ok && pad) {
+      size_t chunk = std::min(pad, sizeof(spaces));
+      ok = WriteAll(fd, spaces, chunk);
+      pad -= chunk;
+    }
+  }
+  if(fd >= 0 && close(fd) != 0) ok = false;
+  pthread_mutex_unlock(&bfpilot_archive_status_lock);
+  return ok;
+}
+#endif
+
 static void
 WriteStatus(bool force) {
   long now = NowMs();
@@ -804,6 +840,9 @@ WriteStatus(bool force) {
 
   const bool terminal = g_status.state == "done" || g_status.state == "error";
   if(terminal) g_terminal_status_durable = false;
+#if BFPILOT_ARCHIVE_INTEGRATED
+  if(!terminal && OverwriteStatusInPlace(body.get(), len)) return;
+#endif
   int fd = open(BFPILOT_ARCHIVE_STATUS_TMP, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0666);
   if(fd < 0) return;
   bool ok = WriteAll(fd, body.get(), len);
