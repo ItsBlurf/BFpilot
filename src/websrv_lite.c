@@ -312,7 +312,9 @@ websrv_request_exit(void) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if(fd >= 0) {
       struct sockaddr_in addr = {0};
+#ifndef __linux__
       addr.sin_len = sizeof(addr);
+#endif
       addr.sin_family = AF_INET;
       addr.sin_port = htons(port);
       addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
