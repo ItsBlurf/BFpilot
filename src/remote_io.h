@@ -77,6 +77,7 @@ int bfpilot_io_open(bfpilot_io_t *, const char *, int flags, mode_t,
 int bfpilot_io_open_listed(bfpilot_io_t *, const char *, const struct stat *listed,
                            bfpilot_io_file_t **);
 int bfpilot_io_is_network(const bfpilot_io_t *);
+int bfpilot_io_read_confirmed(const bfpilot_io_file_t *);
 #endif
 ssize_t bfpilot_io_read(bfpilot_io_file_t *, void *, size_t);
 ssize_t bfpilot_io_write(bfpilot_io_file_t *, const void *, size_t);

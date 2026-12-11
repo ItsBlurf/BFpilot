@@ -53,6 +53,7 @@ struct bfpilot_io_file {
   struct stat network_stat;
   off_t network_offset;
   char source_etag[BFPILOT_NET_ETAG_MAX];
+  int network_confirmed; /* whole file came in one response matching network_stat */
 #endif
 };
 #if defined(BFPILOT_ENABLE_NET_READ) || defined(BFPILOT_ENABLE_NTFS_IMAGE)
@@ -662,6 +663,10 @@ int bfpilot_io_open_listed(bfpilot_io_t *endpoint, const char *path,
 int bfpilot_io_is_network(const bfpilot_io_t *endpoint) {
   return endpoint && network_endpoint(endpoint);
 }
+
+int bfpilot_io_read_confirmed(const bfpilot_io_file_t *file) {
+  return file && file->network_path && file->network_confirmed;
+}
 #endif
 
 ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
@@ -678,11 +683,19 @@ ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
 #endif
 #ifdef BFPILOT_ENABLE_NET_READ
   if (file->network_path) {
+    const off_t start = file->network_offset;
     ssize_t count = bfpilot_net_read_guarded(file->endpoint->network,
         file->network_path, &file->network_stat, file->source_etag,
         file->network_offset, data, size);
     if (count > 0)
       file->network_offset += count;
+    /* One response that delivered the whole file with the listed size (checked
+       through Content-Range) and the listed modification time is a consistent
+       snapshot; callers may skip their confirming stat. */
+    time_t modified = bfpilot_net_read_modified(file->endpoint->network);
+    file->network_confirmed = count > 0 && start == 0 &&
+        file->network_offset == file->network_stat.st_size && modified > 0 &&
+        modified == file->network_stat.st_mtim.tv_sec;
     return count;
   }
 #endif

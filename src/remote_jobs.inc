@@ -114,6 +114,9 @@ struct remote_copy_input {
 static int remote_copy_verify_input(struct remote_copy_input *input) {
   struct stat observed;
   int rc;
+  /* The read response itself matched the listing; another stat adds nothing. */
+  if (!input->guarded && bfpilot_io_read_confirmed(input->file))
+    return 0;
   if (input->guarded) {
     uint64_t identity;
     rc = bfpilot_io_source_fstat(input->file, &observed, &identity);

@@ -33,6 +33,7 @@ struct bfpilot_net {
   char *user;
   char *password;
   int ftp_typed_walk, ftp_relay;
+  time_t read_modified; /* Last-Modified of the latest WebDAV read, or 0 */
 };
 
 struct body {
@@ -1057,8 +1058,18 @@ ssize_t bfpilot_net_read_guarded(bfpilot_net_t *net, const char *path,
     }
   }
   long status = 0;
+  net->read_modified = 0;
   rc = perform(net, &status);
   curl_slist_free_all(headers);
+  if (!rc && net->protocol == BFPILOT_NET_WEBDAV) {
+    struct curl_header *modified = NULL;
+    if (curl_easy_header(easy, "Last-Modified", 0, CURLH_HEADER, -1, &modified) == CURLHE_OK &&
+        modified->amount == 1) {
+      time_t when = curl_getdate(modified->value, NULL);
+      if (when > 0)
+        net->read_modified = when;
+    }
+  }
   if (etag && *etag) {
     struct curl_header *actual = NULL;
     if (status == 412 ||
@@ -1076,6 +1087,10 @@ ssize_t bfpilot_net_read_guarded(bfpilot_net_t *net, const char *path,
   if (range.output.size != length)
     return -EIO;
   return (ssize_t)length;
+}
+
+time_t bfpilot_net_read_modified(const bfpilot_net_t *net) {
+  return net ? net->read_modified : 0;
 }
 
 ssize_t bfpilot_net_read(bfpilot_net_t *net, const char *path,

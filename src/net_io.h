@@ -43,6 +43,8 @@ int bfpilot_net_space(bfpilot_net_t *, const char *, uint64_t *used,
                      uint64_t *available);
 ssize_t bfpilot_net_read(bfpilot_net_t *, const char *, const struct stat *,
                         off_t, void *, size_t);
+/* Last-Modified time reported by the latest successful WebDAV read, or 0. */
+time_t bfpilot_net_read_modified(const bfpilot_net_t *);
 ssize_t bfpilot_net_read_guarded(bfpilot_net_t *, const char *, const struct stat *,
                                  const char *, off_t, void *, size_t);
 int bfpilot_net_mkdir(bfpilot_net_t *, const char *);
