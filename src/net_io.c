@@ -222,7 +222,14 @@ static int prepare(bfpilot_net_t *net, const char *path, int collection) {
     SETOPT(CURLOPT_FTP_SKIP_PASV_IP, 1L);
     SETOPT(CURLOPT_USERNAME, net->user[0] ? net->user : "anonymous");
     SETOPT(CURLOPT_PASSWORD, net->password);
-  } else if (net->user[0]) {
+  } else {
+    /* On the PS5 a request on a reused HTTP connection stalls about 50 ms
+       (measured 11 Dec with the same server and console, where a fresh
+       connection per request costs a few ms). WebDAV requests therefore use
+       their own connection; FTP keeps its logged-in control connection. */
+    SETOPT(CURLOPT_FORBID_REUSE, 1L);
+  }
+  if (net->protocol != BFPILOT_NET_FTP && net->user[0]) {
     SETOPT(CURLOPT_HTTPAUTH, (long)CURLAUTH_BASIC);
     SETOPT(CURLOPT_USERNAME, net->user);
     SETOPT(CURLOPT_PASSWORD, net->password);

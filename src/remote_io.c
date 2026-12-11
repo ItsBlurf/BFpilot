@@ -692,10 +692,13 @@ ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
     /* One response that delivered the whole file with the listed size (checked
        through Content-Range) and the listed modification time is a consistent
        snapshot; callers may skip their confirming stat. */
-    time_t modified = bfpilot_net_read_modified(file->endpoint->network);
-    file->network_confirmed = count > 0 && start == 0 &&
-        file->network_offset == file->network_stat.st_size && modified > 0 &&
-        modified == file->network_stat.st_mtim.tv_sec;
+    /* The end-of-file probe returns 0 without a request and keeps the flag. */
+    if (count != 0) {
+      time_t modified = bfpilot_net_read_modified(file->endpoint->network);
+      file->network_confirmed = count > 0 && start == 0 &&
+          file->network_offset == file->network_stat.st_size && modified > 0 &&
+          modified == file->network_stat.st_mtim.tv_sec;
+    }
     return count;
   }
 #endif
