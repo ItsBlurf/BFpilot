@@ -45,6 +45,18 @@ assert(html.includes("postForm('/api/fs/delete'"), 'delete uses POST form')
   assert(!/^ {6}(?! )[^\n]*\bawait\b/m.test(beforeBinding), 'boot binds controls before awaiting the network')
   assert(/await placesReady;\s*const initialPath/.test(html), 'first folder load still waits for places')
 }
+{
+  // Early-bound controls must not write while a folder loads: state.path still
+  // names the previous folder (initially /data). Found natively 11 Dec when a
+  // browser upload aimed at an NTFS folder landed in /data.
+  assert(/folderLoaded: false/.test(html), 'folder starts not loaded')
+  assert(/state\.path = targetPath;\s*state\.folderLoaded = true;/.test(html), 'a successful listing marks the folder loaded')
+  assert(/function folderNotReady\(\) \{\s*if \(!state\.loadingPath && state\.folderLoaded\) return false;/.test(html), 'guard checks loading and first load')
+  for (const fn of ['pasteClipboard', 'makeFolder', 'makeTextFile']) {
+    assert(new RegExp('async function ' + fn + '\\(\\) \\{\\s*if \\(folderNotReady\\(\\)\\) return;').test(html), fn + ' waits for the folder')
+  }
+  assert(/state\.uploadBusy\) return;\s*if \(!uniqueDestination && folderNotReady\(\)\) return;/.test(html), 'upload waits for the folder')
+}
 // Browsers refuse forbidden request headers and log a console error each time.
 assert(!/setRequestHeader\(\s*['"](Connection|Content-Length|Host|Keep-Alive)['"]/i.test(html),
   'upload sets no forbidden request headers')

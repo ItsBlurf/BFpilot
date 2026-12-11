@@ -1588,6 +1588,7 @@
     }
     const state = {
       path: '/data',
+      folderLoaded: false,
       focusedIndex: 0,
       entries: [],
       folderEntries: [],
@@ -3441,6 +3442,7 @@
       try {
         const data = await api('/api/fs/list?path=' + encodeURIComponent(targetPath));
         state.path = targetPath;
+        state.folderLoaded = true;
         state.unavailableShortcut = '';
         state.readOnly = data.readOnly === true;
         state.networkProtocol = data.protocol || '';
@@ -3694,7 +3696,16 @@
       }
     }
 
+    /* While a folder loads, state.path still names the previous folder (before
+     * the first load, the /data default), so a write would land there. */
+    function folderNotReady() {
+      if (!state.loadingPath && state.folderLoaded) return false;
+      toast(formatText('Wait for the folder to finish loading'), 'err');
+      return true;
+    }
+
     async function pasteClipboard() {
+      if (folderNotReady()) return;
       const clipboard = state.clipboard;
       if (!clipboard || !clipboard.entries.length) {
         toast(formatText('Clipboard is empty'), 'err');
@@ -3758,6 +3769,7 @@
     }
 
     async function makeFolder() {
+      if (folderNotReady()) return;
       const name = prompt(formatText('Folder name'));
       if (!name) return;
       const folder = state.path;
@@ -3782,6 +3794,7 @@
     }
 
     async function makeTextFile() {
+      if (folderNotReady()) return;
       const name = prompt(formatText('Text file name'), 'new-file.txt');
       if (!name) return;
       if (!confirmShadowMountWrite(state.path, formatText('create text file'))) return;
@@ -4519,6 +4532,7 @@
 
     async function uploadFiles(files, uniqueDestination) {
       if (!files || !files.length || state.uploadBusy) return;
+      if (!uniqueDestination && folderNotReady()) return;
       if (!uniqueDestination && state.readOnly && !state.networkActions.upload) {
         toast('This connection does not support uploads', 'err');
         return;
