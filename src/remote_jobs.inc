@@ -4,6 +4,8 @@
 #include "../third_party/unrar-ps5/lzma2601/C/Sha256.h"
 #endif
 #define REMOTE_MANIFEST_MAX (32U * 1024U * 1024U)
+/* Files up to this size arrive in one guarded network read (NET_READ_MAX). */
+#define BFPILOT_LISTED_READ_MAX (2LL * 1024 * 1024)
 struct remote_record {
   char *relative;
   struct stat st;
@@ -187,11 +189,26 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     if (space)
       return space > 0 ? -ENOSPC : -errno;
   }
-  rc = bfpilot_io_open(copy->source, source, O_RDONLY, 0, &in);
   struct stat opened;
 #ifdef BFPILOT_ENABLE_NET_READ
-  int guarded_source = bfpilot_io_can_create_file(copy->source);
+  /* A plain network-to-local copy of a file that arrives in one response
+     trusts the listing's attributes up front and confirms them once after the
+     transfer (remote_copy_verify_input), instead of three stat round trips.
+     Moves, server-side copies and multi-request files keep the full guards. */
+  const int listed_read = bfpilot_io_is_network(copy->source) &&
+      !bfpilot_io_remote(copy->destination) && !copy->moving && !copy->ftp_copy &&
+      !copy->move_ftp_file && !copy->move_dav_file && !copy->move_network_tree &&
+      !copy->local_guarded_move && S_ISREG(expected->st_mode) &&
+      expected->st_size <= BFPILOT_LISTED_READ_MAX;
+  int guarded_source = !listed_read && bfpilot_io_can_create_file(copy->source);
   uint64_t source_identity = 0;
+  rc = listed_read ? bfpilot_io_open_listed(copy->source, source, expected, &in)
+                   : bfpilot_io_open(copy->source, source, O_RDONLY, 0, &in);
+  if (!rc && listed_read) {
+    opened = *expected;
+  } else
+#else
+  rc = bfpilot_io_open(copy->source, source, O_RDONLY, 0, &in);
 #endif
   if (!rc) {
 #ifdef BFPILOT_ENABLE_NET_READ

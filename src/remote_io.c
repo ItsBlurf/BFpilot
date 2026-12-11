@@ -629,6 +629,41 @@ int bfpilot_io_open(bfpilot_io_t *endpoint, const char *path, int flags,
   *out = file;
   return 0;
 }
+#ifdef BFPILOT_ENABLE_NET_READ
+/* Open a network file for reading with the attributes its folder listing just
+   returned, saving the stat round trip bfpilot_io_open makes. The caller must
+   confirm the file afterwards (bfpilot_io_fstat) to detect concurrent changes.
+   Other endpoints fall back to bfpilot_io_open. */
+int bfpilot_io_open_listed(bfpilot_io_t *endpoint, const char *path,
+                           const struct stat *listed, bfpilot_io_file_t **out) {
+  if (!out || !listed)
+    return -EINVAL;
+  *out = NULL;
+  if (!endpoint || !network_endpoint(endpoint) || !S_ISREG(listed->st_mode))
+    return bfpilot_io_open(endpoint, path, O_RDONLY, 0, out);
+  const char *relative = network_relative(endpoint, path);
+  if (!relative)
+    return -EXDEV;
+  bfpilot_io_file_t *file = calloc(1, sizeof(*file));
+  if (!file)
+    return -ENOMEM;
+  file->endpoint = endpoint;
+  file->fd = -1;
+  file->network_stat = *listed;
+  file->network_path = strdup(relative);
+  if (!file->network_path) {
+    free(file);
+    return -ENOMEM;
+  }
+  *out = file;
+  return 0;
+}
+
+int bfpilot_io_is_network(const bfpilot_io_t *endpoint) {
+  return endpoint && network_endpoint(endpoint);
+}
+#endif
+
 ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
   if (!file)
     return -EINVAL;
