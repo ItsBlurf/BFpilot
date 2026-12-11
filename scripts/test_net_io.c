@@ -28,6 +28,19 @@ static int record(const char *name, const struct stat *st, void *arg) {
   return 0;
 }
 
+struct collected {
+  unsigned char bytes[40000];
+  size_t length;
+};
+
+static int collect(void *context, const void *data, size_t size) {
+  struct collected *out = context;
+  if (size > sizeof(out->bytes) - out->length) return -EOVERFLOW;
+  memcpy(out->bytes + out->length, data, size);
+  out->length += size;
+  return 0;
+}
+
 static void exercise(bfpilot_net_protocol_t protocol, const char *server) {
   const bfpilot_net_config_t config = {protocol, server, "/media", NULL, NULL};
   bfpilot_net_t *net = NULL;
@@ -52,6 +65,29 @@ static void exercise(bfpilot_net_protocol_t protocol, const char *server) {
   assert(bfpilot_net_read(net, "/transfer.bin", &st, 32767, data, sizeof(data)) == 1);
   assert(data[0] == 255);
   assert(bfpilot_net_read(net, "/transfer.bin", &st, 32768, data, sizeof(data)) == 0);
+  static struct collected whole;
+  int confirmed = -1;
+  whole.length = 0;
+  assert(!bfpilot_net_download(net, "/transfer.bin", &st, collect, NULL, &whole, &confirmed));
+  assert(whole.length == 32768 && (confirmed == 0 || confirmed == 1));
+  if (protocol == BFPILOT_NET_FTP) assert(!confirmed);
+  for (size_t i = 0; i < whole.length; ++i)
+    assert(whole.bytes[i] == (unsigned char)(i % 256));
+  struct stat wrong = st;
+  wrong.st_size = 32767; /* server sends more than listed */
+  whole.length = 0;
+  assert(bfpilot_net_download(net, "/transfer.bin", &wrong, collect, NULL, &whole, &confirmed) == -ESTALE);
+  assert(!confirmed);
+  wrong.st_size = 32769; /* server sends less than listed */
+  whole.length = 0;
+  assert(bfpilot_net_download(net, "/transfer.bin", &wrong, collect, NULL, &whole, &confirmed) == -ESTALE);
+  wrong.st_mtim.tv_sec = st.st_mtim.tv_sec + 7;
+  wrong.st_size = st.st_size; /* a listed time that the response contradicts */
+  whole.length = 0;
+  assert(!bfpilot_net_download(net, "/transfer.bin", &wrong, collect, NULL, &whole, &confirmed));
+  assert(!confirmed && whole.length == 32768);
+  printf("PASS protocol %s whole-file download, size guard and modification confirmation\n",
+         protocol == BFPILOT_NET_FTP ? "FTP" : "WebDAV");
   assert(bfpilot_net_stat(net, "/missing", &st) == -ENOENT);
   assert(bfpilot_net_stat(net, "/../transfer.bin", &st) == -EINVAL);
   assert(bfpilot_net_stat(net, "/nested//child", &st) == -EINVAL);

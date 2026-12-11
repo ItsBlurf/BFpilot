@@ -2044,7 +2044,7 @@ getinfo_cb_1(struct smb2_context *smb2, int status,
         }
 }
 
-static static int
+static int
 smb2_getinfo_async_flags(struct smb2_context *smb2, const char *path,
                    uint8_t info_type, uint8_t file_info_class,
                    void *st, uint32_t create_options,

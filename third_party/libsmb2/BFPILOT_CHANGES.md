@@ -26,3 +26,7 @@ symlinks without exposing a Windows reparse point. Native Samba 4.19.5 controls
 with its default `follow symlinks = yes` demonstrated that distinction. Never
 describe these additions as a universal no-follow or server-containment guarantee.
 Remote walkers also require bounded depth and visited directory identities.
+
+Host GCC build fix (11 Dec 2026): removed a duplicated `static` specifier on
+`smb2_getinfo_async_flags`, introduced by the BFpilot change above. Clang only
+warned; GCC rejects it. No behavior change.
