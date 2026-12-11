@@ -833,7 +833,7 @@
     .job {
       position: fixed;
       left: 50%;
-      bottom: 14px;
+      bottom: calc(var(--legend-clear, 44px) + 10px);
       z-index: 10;
       width: min(840px, calc(100% - 28px));
       transform: translateX(-50%);
@@ -873,7 +873,7 @@
     .toast {
       position: fixed;
       right: 14px;
-      bottom: 14px;
+      bottom: calc(var(--legend-clear, 44px) + 10px);
       z-index: 12;
       max-width: min(460px, calc(100% - 28px));
       opacity: 0;
@@ -1093,7 +1093,7 @@
     }
 
     body {
-      padding-bottom: max(38px, calc(env(safe-area-inset-bottom, 10px) + 32px));
+      padding-bottom: max(38px, calc(env(safe-area-inset-bottom, 10px) + 32px), var(--legend-clear, 0px));
     }
 
     .controller-legend {
@@ -1570,6 +1570,16 @@
   </footer>
 
   <script>
+    /* Keep the job panel and notices above the fixed controller legend, which can wrap. */
+    (function () {
+      const legend = document.getElementById('controller-legend');
+      if (!legend) return;
+      const update = () => document.documentElement.style.setProperty('--legend-clear',
+        Math.ceil(legend.getBoundingClientRect().height) + 'px');
+      update();
+      window.addEventListener('resize', update);
+      if (window.ResizeObserver) new ResizeObserver(update).observe(legend);
+    })();
     // English labels; interpolate parameters without touching file names/content.
     function formatText(value, parameters) {
       if (!parameters || typeof value !== 'string') return value;
