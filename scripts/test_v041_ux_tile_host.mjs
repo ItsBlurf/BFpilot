@@ -50,6 +50,18 @@ for (const f of srcFiles) {
          `no installer dir root in ${path.relative(root, f)}`)
 }
 
+// AppInst replies to an install only after reading the package (33 s for a
+// 206 GiB PKG, 11 Dec 2026); the old shared 20 s wait reported a real
+// acceptance as unconfirmed. Installs need their own, much longer wait.
+{
+  const install = Number((pkgClient.match(/#define PKG_WORKER_INSTALL_REPLY_SECONDS (\d+)/) || [])[1])
+  const reply = Number((pkgClient.match(/#define PKG_WORKER_REPLY_SECONDS (\d+)/) || [])[1])
+  assert(install >= 300 && reply > 0 && install > reply, 'install reply wait is long enough for large packages')
+  assert(/worker_request_wait\(request, response, sizeof\(response\), &request_sent,\s*PKG_WORKER_INSTALL_REPLY_SECONDS\)/.test(pkgClient),
+    'install requests use the long reply wait')
+  assert(/tv_sec = reply_seconds/.test(pkgClient) && !/tv_sec = 20,/.test(pkgClient), 'reply wait is per request')
+}
+
 // --- One distributed payload: direct tile path plus private embedded worker ---
 for (const source of ['src/appinst_direct.c', 'src/pkg_file.c',
                       'src/pkg_install.c', 'src/pkg_worker_client.c']) {

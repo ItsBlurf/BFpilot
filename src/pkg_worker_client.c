@@ -50,17 +50,25 @@ result_init(bfpilot_appinst_result_t *result) {
   result->restore_authid_result = BFPILOT_DIAG_SKIPPED;
 }
 
+/* Handshake and STOP replies are immediate. AppInst answers an install only
+   after it has read the package: 33 s for a 206 GiB PKG on exFAT USB (11 Dec
+   2026), past the old 20 s wait, so a real acceptance was reported as
+   unconfirmed. Installs therefore wait much longer. */
+#define PKG_WORKER_REPLY_SECONDS 20
+#define PKG_WORKER_INSTALL_REPLY_SECONDS 600
+
 static int
-worker_request(const char *request, char *response, size_t response_size,
-               int *request_sent) {
+worker_request_wait(const char *request, char *response, size_t response_size,
+                    int *request_sent, int reply_seconds) {
   if(request_sent) *request_sent = 0;
   if(!request || !response || response_size < 2) return -EINVAL;
   response[0] = 0;
   int sock = socket(AF_INET, SOCK_STREAM, 0);
   if(sock < 0) return -errno;
-  struct timeval timeout = {.tv_sec = 20, .tv_usec = 0};
-  (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-  (void)setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+  struct timeval send_timeout = {.tv_sec = PKG_WORKER_REPLY_SECONDS, .tv_usec = 0};
+  struct timeval reply_timeout = {.tv_sec = reply_seconds, .tv_usec = 0};
+  (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &reply_timeout, sizeof(reply_timeout));
+  (void)setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
   struct sockaddr_in address;
   memset(&address, 0, sizeof(address));
   address.sin_family = AF_INET;
@@ -107,6 +115,13 @@ worker_request(const char *request, char *response, size_t response_size,
   response[used] = 0;
   close(sock);
   return used ? 0 : -EIO;
+}
+
+static int
+worker_request(const char *request, char *response, size_t response_size,
+               int *request_sent) {
+  return worker_request_wait(request, response, response_size, request_sent,
+                             PKG_WORKER_REPLY_SECONDS);
 }
 
 static int
@@ -249,7 +264,8 @@ bfpilot_appinst_install_pkg(const char *path, const char *content_name,
       if (source_uri[0]) (void)bfpilot_pkg_source_drop(source_uri);
     } else {
       int request_sent;
-      rc = worker_request(request, response, sizeof(response), &request_sent);
+      rc = worker_request_wait(request, response, sizeof(response), &request_sent,
+                               PKG_WORKER_INSTALL_REPLY_SECONDS);
       if(request_sent) result->pkg_outcome = BFPILOT_PKG_OUTCOME_UNCONFIRMED;
       if(rc == 0 && !strncmp(response, "OK INSTALL", 10) &&
          (response[10] == 0 || response[10] == ' ')) {
