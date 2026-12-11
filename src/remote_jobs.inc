@@ -4,8 +4,6 @@
 #include "../third_party/unrar-ps5/lzma2601/C/Sha256.h"
 #endif
 #define REMOTE_MANIFEST_MAX (32U * 1024U * 1024U)
-/* Files up to this size arrive in one guarded network read (NET_READ_MAX). */
-#define BFPILOT_LISTED_READ_MAX (2LL * 1024 * 1024)
 struct remote_record {
   char *relative;
   struct stat st;
@@ -140,6 +138,27 @@ static ssize_t remote_copy_stream_read(void *buffer, size_t size, void *context)
   return count;
 }
 
+struct remote_stream_sink {
+  bfpilot_io_file_t *out;
+  CSha256 *digest;
+};
+
+static int remote_stream_write(void *context, const void *data, size_t size) {
+  struct remote_stream_sink *sink = context;
+  const unsigned char *bytes = data;
+  atomic_fetch_add(&g_job.read_bytes, (long)size);
+  if (sink->digest) Sha256_Update(sink->digest, bytes, size);
+  while (size) {
+    ssize_t n = bfpilot_io_write(sink->out, bytes, size);
+    if (n <= 0) return n < 0 ? (int)n : -EIO;
+    bytes += n;
+    size -= (size_t)n;
+    atomic_fetch_add(&g_job.written_bytes, (long)n);
+    atomic_fetch_add(&g_job.copied_bytes, (long)n);
+  }
+  return 0;
+}
+
 static int remote_copy_ftp_ready(void *context) {
   struct remote_copy_input *input = context;
   if (job_cancelled()) return -ECANCELED;
@@ -194,15 +213,15 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
   }
   struct stat opened;
 #ifdef BFPILOT_ENABLE_NET_READ
-  /* A plain network-to-local copy of a file that arrives in one response
-     trusts the listing's attributes up front and confirms them once after the
-     transfer (remote_copy_verify_input), instead of three stat round trips.
-     Moves, server-side copies and multi-request files keep the full guards. */
+  /* A plain network-to-local copy streams the file in one request
+     (bfpilot_io_download), which must deliver exactly the listed size; it is
+     then confirmed by the response (WebDAV Last-Modified) or by one stat
+     (remote_copy_verify_input) instead of a stat before and after each 1 MiB
+     ranged read. Moves and server-side copies keep the full guards. */
   const int listed_read = bfpilot_io_is_network(copy->source) &&
       !bfpilot_io_remote(copy->destination) && !copy->moving && !copy->ftp_copy &&
       !copy->move_ftp_file && !copy->move_dav_file && !copy->move_network_tree &&
-      !copy->local_guarded_move && S_ISREG(expected->st_mode) &&
-      expected->st_size <= BFPILOT_LISTED_READ_MAX;
+      !copy->local_guarded_move && S_ISREG(expected->st_mode);
   int guarded_source = !listed_read && bfpilot_io_can_create_file(copy->source);
   uint64_t source_identity = 0;
   rc = listed_read ? bfpilot_io_open_listed(copy->source, source, expected, &in)
@@ -307,12 +326,20 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
         copy->stage_owned = 1;
     }
   }
-  if (!rc && !streamed) {
+  unsigned long long done = 0;
+#ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && !streamed && listed_read) {
+    struct remote_stream_sink sink = {out, input.digest};
+    rc = bfpilot_io_download(in, remote_stream_write, job_cancelled, &sink);
+    if (!rc)
+      done = (unsigned long long)expected->st_size;
+  }
+#endif
+  if (!rc && !streamed && done < (unsigned long long)expected->st_size) {
     buffer = malloc(1024U * 1024U);
     if (!buffer)
       rc = -ENOMEM;
   }
-  unsigned long long done = 0;
   while (!rc && !streamed && done < (unsigned long long)expected->st_size) {
     if (job_cancelled()) {
       rc = -ECANCELED;

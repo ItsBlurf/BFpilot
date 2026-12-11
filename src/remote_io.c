@@ -664,6 +664,20 @@ int bfpilot_io_is_network(const bfpilot_io_t *endpoint) {
   return endpoint && network_endpoint(endpoint);
 }
 
+int bfpilot_io_download(bfpilot_io_file_t *file, bfpilot_net_write_t sink,
+                        int (*cancelled)(void), void *context) {
+  if (!file || !file->network_path || file->network_offset)
+    return -EINVAL;
+  int confirmed = 0;
+  int rc = bfpilot_net_download(file->endpoint->network, file->network_path,
+                                &file->network_stat, sink, cancelled, context, &confirmed);
+  if (!rc) {
+    file->network_offset = file->network_stat.st_size;
+    file->network_confirmed = confirmed;
+  }
+  return rc;
+}
+
 int bfpilot_io_read_confirmed(const bfpilot_io_file_t *file) {
   return file && file->network_path && file->network_confirmed;
 }

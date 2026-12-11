@@ -1096,6 +1096,78 @@ ssize_t bfpilot_net_read_guarded(bfpilot_net_t *net, const char *path,
   return (ssize_t)length;
 }
 
+struct download_state {
+  bfpilot_net_write_t sink;
+  void *context;
+  int (*cancelled)(void);
+  off_t remaining;
+  int error;
+};
+static size_t download_receive(char *data, size_t size, size_t count, void *opaque) {
+  struct download_state *download = opaque;
+  if (size && count > (uintmax_t)download->remaining / size) {
+    download->error = -ESTALE; /* larger than listed: the file changed */
+    return 0;
+  }
+  size_t length = size * count;
+  int rc = download->sink(download->context, data, length);
+  if (rc) {
+    download->error = rc;
+    return 0;
+  }
+  download->remaining -= (off_t)length;
+  return length;
+}
+static int download_progress(void *opaque, curl_off_t download_total, curl_off_t download_now,
+                             curl_off_t upload_total, curl_off_t upload_now) {
+  (void)download_total;
+  (void)download_now;
+  (void)upload_total;
+  (void)upload_now;
+  struct download_state *download = opaque;
+  if (!download->cancelled || !download->cancelled()) return 0;
+  download->error = -ECANCELED;
+  return 1;
+}
+int bfpilot_net_download(bfpilot_net_t *net, const char *path, const struct stat *expected,
+                         bfpilot_net_write_t sink, int (*cancelled)(void), void *context,
+                         int *confirmed) {
+  if (!net || !expected || !sink || !confirmed || !valid_path(path) || !*path ||
+      !S_ISREG(expected->st_mode) || expected->st_size < 0)
+    return -EINVAL;
+  *confirmed = 0;
+  if (cancelled && cancelled()) return -ECANCELED;
+  int rc = prepare(net, path, 0);
+  if (rc) return rc;
+  struct download_state download = {sink, context, cancelled, expected->st_size, 0};
+  CURL *easy = net->session;
+  SETOPT(CURLOPT_WRITEFUNCTION, download_receive);
+  SETOPT(CURLOPT_WRITEDATA, &download);
+  SETOPT(CURLOPT_NOPROGRESS, 0L);
+  SETOPT(CURLOPT_XFERINFOFUNCTION, download_progress);
+  SETOPT(CURLOPT_XFERINFODATA, &download);
+  SETOPT(CURLOPT_TIMEOUT_MS, 0L);
+  SETOPT(CURLOPT_LOW_SPEED_LIMIT, 1024L);
+  SETOPT(CURLOPT_LOW_SPEED_TIME, 45L);
+  long status;
+  rc = perform(net, &status);
+  if (download.error) return download.error;
+  if (rc) return rc;
+  if (download.remaining) return -ESTALE; /* shorter than listed */
+  if (net->protocol == BFPILOT_NET_WEBDAV) {
+    if (status != 200) return -EIO;
+    struct curl_header *modified = NULL;
+    if (curl_easy_header(easy, "Last-Modified", 0, CURLH_HEADER, -1, &modified) == CURLHE_OK &&
+        modified->amount == 1) {
+      time_t when = curl_getdate(modified->value, NULL);
+      *confirmed = when > 0 && when == expected->st_mtim.tv_sec;
+    }
+  } else if (status < 200 || status >= 300) {
+    return -EIO;
+  }
+  return 0;
+}
+
 time_t bfpilot_net_read_modified(const bfpilot_net_t *net) {
   return net ? net->read_modified : 0;
 }

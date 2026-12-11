@@ -43,6 +43,13 @@ int bfpilot_net_space(bfpilot_net_t *, const char *, uint64_t *used,
                      uint64_t *available);
 ssize_t bfpilot_net_read(bfpilot_net_t *, const char *, const struct stat *,
                         off_t, void *, size_t);
+/* Sink for bfpilot_net_download; a nonzero -errno return stops the transfer. */
+typedef int (*bfpilot_net_write_t)(void *, const void *, size_t);
+/* Stream a whole regular file in one request. The byte count must equal
+   expected->st_size (-ESTALE otherwise). *confirmed is set when the response
+   also proves the listed modification time (WebDAV Last-Modified). */
+int bfpilot_net_download(bfpilot_net_t *, const char *, const struct stat *expected,
+                         bfpilot_net_write_t, int (*cancelled)(void), void *, int *confirmed);
 /* Last-Modified time reported by the latest successful WebDAV read, or 0. */
 time_t bfpilot_net_read_modified(const bfpilot_net_t *);
 ssize_t bfpilot_net_read_guarded(bfpilot_net_t *, const char *, const struct stat *,
