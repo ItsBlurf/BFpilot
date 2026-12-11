@@ -8,6 +8,12 @@
 - Multiple-archive extraction with destination and merge/replace options.
 - Individual selected-item downloads alongside combined TAR downloads.
 - Results beside Logs and Exit for file, archive and PKG status.
+- FTP and WebDAV connections: browsing, uploads, downloads, copies and moves
+  in both directions, text editing, folder deletion and PKG installation.
+- NTFS image volumes: open an NTFS image file, browse, copy out, upload,
+  create folders and text files, rename, move and delete inside it.
+- Saved SMB folder shortcuts, manageable while offline.
+- Filter the current folder by name.
 
 ## Fixed
 
@@ -18,6 +24,14 @@
 - PKG request handling and queue-status updates.
 - Long paths, folder sizing, double-clicks and selection in large directories.
 - Finished archive progress reappearing after reload and delayed replies after sleep.
+- False "no space left" errors on large copies (#21); copies now check the
+  internal SSD's free space before they start.
+- PKG queue requests timing out while another item was being added (#20).
+- Uploads whose reply was lost are recovered instead of reported as failed.
+- Temporary copy folders left behind after BFpilot was stopped mid-copy.
+- Folder modes no longer widened when creating paths.
+- The job panel and notices no longer hide under the controller legend.
+- Back at the top folder now leaves BFpilot.
 
 ## Changed
 
@@ -25,6 +39,7 @@
 - Installer identity now uses the SDK firmware reading before the kernel-version fallback.
 - Fixed Windows helper linking and rebuilds after SDK/compiler changes.
 - English-only interface; Triangle/F1 search shortcut removed.
+- Faster network copies: FTP and WebDAV files stream in one request each.
 - R1 opens the highlighted item regardless of selection. Square selects;
   X keeps normal browser behavior with cursor.
 
@@ -33,6 +48,7 @@
 - Direct SMB extraction is unsupported; copy the archive locally first.
 - A folder merge does not undo replacements that finished before a later error.
 - PKG queue acceptance is separate from installation completion.
+- NTFS support reads image files; NTFS USB drives are not yet supported directly.
 
 ## Update
 
