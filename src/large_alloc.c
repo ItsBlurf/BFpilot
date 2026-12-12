@@ -93,6 +93,7 @@ void *__wrap_calloc(size_t count, size_t size) {
 }
 
 int __wrap_posix_memalign(void **out, size_t alignment, size_t size) {
+  if(alignment < sizeof(void *) || (alignment & (alignment - 1))) return EINVAL;
   if(size >= LARGE_MIN && alignment <= PAGE) {
     void *ptr = large_map(size);
     if(ptr) { *out = ptr; return 0; }

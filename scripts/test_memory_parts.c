@@ -66,6 +66,13 @@ static void test_large(void) {
   void *a = NULL;
   assert(!posix_memalign(&a, 4096, 1 << 20) && !((size_t)a & 4095));
   free(a);
+  /* A mapped allocation must honor the same alignment contract as libc. */
+  size_t invalid[] = {0, sizeof(void *) / 2, 3 * sizeof(void *)};
+  for(size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+    a = &a;
+    assert(posix_memalign(&a, invalid[i], big) == EINVAL);
+    assert(a == &a);
+  }
 
   /* More live buffers than the table holds: falls back, frees correctly. */
   void *many[400];
