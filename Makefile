@@ -40,6 +40,12 @@ empty :=
 space := $(empty) $(empty)
 NET_CURL_PREREQ := $(subst $(space),\$(space),$(NET_CURL_LIBRARY))
 NET_CURL_LINK := "$(NET_CURL_LIBRARY)"
+# A curl prefix built with --tls also holds mbedTLS; link it after libcurl.
+NET_TLS_LIBRARIES := $(wildcard $(NET_CURL_ROOT)/lib/libmbedtls.a $(NET_CURL_ROOT)/lib/libmbedx509.a $(NET_CURL_ROOT)/lib/libmbedcrypto.a)
+ifneq ($(NET_TLS_LIBRARIES),)
+NET_CURL_LINK += "$(NET_CURL_ROOT)/lib/libmbedtls.a" "$(NET_CURL_ROOT)/lib/libmbedx509.a" "$(NET_CURL_ROOT)/lib/libmbedcrypto.a"
+BFPILOT_HTTPS := 1
+endif
 endif
 
 # Experimental regular-file NTFS image reader. Default builds need no Rust.
@@ -220,7 +226,7 @@ BFPILOT_CFLAGS += -DBFPILOT_BOOT_NOTIFY=0
 BFPILOT_CFLAGS += -DBFPILOT_FULL_ARCHIVE_EMBED=1
 BFPILOT_CFLAGS += -Ithird_party/libsmb2/include
 ifneq ($(NET_CURL_ROOT),)
-BFPILOT_CFLAGS += -DBFPILOT_ENABLE_NET_READ=1 -DCURL_STATICLIB
+BFPILOT_CFLAGS += -DBFPILOT_ENABLE_NET_READ=1 -DCURL_STATICLIB $(if $(BFPILOT_HTTPS),-DBFPILOT_ENABLE_HTTPS=1)
 BFPILOT_CFLAGS += -I"$(NET_CURL_ROOT)/include" -Ithird_party/yxml
 endif
 ifneq ($(NTFS_LIBRARY),)

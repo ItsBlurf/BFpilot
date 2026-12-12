@@ -45,8 +45,30 @@ is_payload_name(const char *path) {
   return 0;
 }
 
+/* A payload that replaces the loader leaves port 9021 refusing connections for
+ * about a second (seen with Payload Manager issue #154). Retry only refusals,
+ * every 250 ms, for up to BFPILOT_ELFLDR_RETRY_MS. */
+#ifndef BFPILOT_ELFLDR_RETRY_MS
+#define BFPILOT_ELFLDR_RETRY_MS 5000
+#endif
+static int connect_elfldr_once(void);
+
 static int
 connect_elfldr(void) {
+  int waited = 0;
+  for(;;) {
+    int sock = connect_elfldr_once();
+    if(sock != -ECONNREFUSED || waited >= BFPILOT_ELFLDR_RETRY_MS) {
+      if(waited && sock >= 0) bfpilot_log("launch: loader accepted after %d ms", waited);
+      return sock;
+    }
+    usleep(250 * 1000);
+    waited += 250;
+  }
+}
+
+static int
+connect_elfldr_once(void) {
   int sock = socket(AF_INET, SOCK_STREAM, 0);
   if(sock < 0) return -errno;
 
