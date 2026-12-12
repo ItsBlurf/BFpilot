@@ -1,0 +1,310 @@
+/*
+ * BFpilot - Settings: fan target and temperatures. See settings_system.h.
+ * Written for BFpilot (MIT). Device facts (path, ioctls, object layout) from
+ * drakmor's fan_target reference; no code was copied.
+ *
+ * Every write is read-modify-write-readback on an object read immediately
+ * before: BFpilot never sends a constructed or zeroed object.
+ */
+#include "settings_system.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "diag.h"
+#include "extras_util.h"
+#include "notify.h"
+#include "paths.h"
+#include "platform.h"
+
+#define FAN_PATH BFPILOT_DATA_DIR "/fan.json"
+#define FAN_STATE_PATH BFPILOT_DATA_DIR "/fan-state.json"
+
+typedef struct { int enabled, target, apply_at_start; } fan_config_t;
+
+static pthread_mutex_t fan_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+  int stock;          /* 0 until known */
+  int guard_running;
+  volatile int guard_stop;
+  int target;
+  char state[16];     /* off guarding stopped conflict failed */
+  char message[160];
+  unsigned reapplied;
+} fan = {.state = "off"};
+
+static int config_load(fan_config_t *c) {
+  memset(c, 0, sizeof(*c));
+  char *text = NULL;
+  size_t size = 0;
+  int rc = ex_read_file(FAN_PATH, 4096, &text, &size);
+  if(rc) return rc == -ENOENT ? 0 : rc;
+  jl_doc d;
+  if(!jl_parse(&d, text, size, 32)) {
+    const jl_node *r = jl_root(&d);
+    c->enabled = jl_get_bool(&d, r, "enabled", 0);
+    c->target = (int)jl_get_int64(&d, r, "target", 0);
+    c->apply_at_start = jl_get_bool(&d, r, "apply_at_start", 0);
+  } else rc = -EINVAL;
+  jl_free(&d);
+  free(text);
+  return rc;
+}
+
+static int config_save(const fan_config_t *c) {
+  jw_buf b = {0};
+  jw_fmt(&b, "{\"enabled\":%s,\"target\":%d,\"apply_at_start\":%s}", c->enabled ? "true" : "false", c->target,
+         c->apply_at_start ? "true" : "false");
+  int rc = ex_write_json_atomic(FAN_PATH, &b);
+  jw_free(&b);
+  return rc;
+}
+
+/* Stock for this boot: from fan-state.json when it was recorded this boot,
+ * otherwise the current value (which nothing from BFpilot has changed yet). */
+static int stock_known(void) {
+  if(fan.stock) return fan.stock;
+  int64_t sec = 0, usec = 0;
+  if(bfpilot_platform_boot_time(&sec, &usec)) return 0;
+  char *text = NULL;
+  size_t size = 0;
+  if(!ex_read_file(FAN_STATE_PATH, 4096, &text, &size)) {
+    jl_doc d;
+    if(!jl_parse(&d, text, size, 16)) {
+      long long boot = jl_get_int64(&d, jl_root(&d), "boot_sec", -1);
+      long long stock = jl_get_int64(&d, jl_root(&d), "stock", 0);
+      if(boot >= 0 && boot - sec <= 2 && sec - boot <= 2 && stock >= BFPILOT_FAN_MIN_C && stock <= 110)
+        fan.stock = (int)stock;
+    }
+    jl_free(&d);
+    free(text);
+    if(fan.stock) return fan.stock;
+  }
+  uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
+  if(bfpilot_platform_fan_get(obj)) return 0;
+  int value = obj[BFPILOT_FAN_TARGET_BYTE];
+  if(value < BFPILOT_FAN_MIN_C || value > 110) return 0;
+  fan.stock = value;
+  jw_buf b = {0};
+  jw_fmt(&b, "{\"boot_sec\":%lld,\"stock\":%d}", (long long)sec, value);
+  (void)ex_write_json_atomic(FAN_STATE_PATH, &b);
+  jw_free(&b);
+  bfpilot_log("fan: stock target this boot %d C", value);
+  return fan.stock;
+}
+
+/* Read, change byte 5, write the whole object, read back. Caller holds fan_lock. */
+static int fan_apply(int target, int *readback) {
+  uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
+  int rc = bfpilot_platform_fan_get(obj);
+  if(rc) return rc;
+  if(obj[BFPILOT_FAN_TARGET_BYTE] == target) { if(readback) *readback = target; return 0; }
+  obj[BFPILOT_FAN_TARGET_BYTE] = (uint8_t)target;
+  rc = bfpilot_platform_fan_set(obj);
+  if(rc) return rc;
+  rc = bfpilot_platform_fan_get(obj);
+  if(rc) return rc;
+  if(readback) *readback = obj[BFPILOT_FAN_TARGET_BYTE];
+  return obj[BFPILOT_FAN_TARGET_BYTE] == target ? 0 : -EIO;
+}
+
+static void guard_state(const char *state, const char *message) {
+  snprintf(fan.state, sizeof(fan.state), "%s", state);
+  snprintf(fan.message, sizeof(fan.message), "%s", message);
+}
+
+static void *guard_thread(void *arg) {
+  (void)arg;
+  int conflicts = 0, failures = 0;
+  bfpilot_log("fan: guard started, target %d C", fan.target);
+  for(;;) {
+    for(int waited = 0; waited < BFPILOT_FAN_GUARD_MS && !fan.guard_stop; waited += 100) usleep(100 * 1000);
+    pthread_mutex_lock(&fan_lock);
+    if(fan.guard_stop) break;
+    uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
+    int rc = bfpilot_platform_fan_get(obj);
+    if(rc) {
+      if(++failures >= BFPILOT_FAN_FAILURE_POLLS) {
+        guard_state("failed", "The fan device stopped answering; BFpilot stopped writing");
+        bfpilot_notify("BFpilot", "Fan target: the device stopped answering. BFpilot stopped writing.");
+        break;
+      }
+      pthread_mutex_unlock(&fan_lock);
+      continue;
+    }
+    int value = obj[BFPILOT_FAN_TARGET_BYTE];
+    if(value == fan.target) { failures = 0; conflicts = 0; pthread_mutex_unlock(&fan_lock); continue; }
+    if(value != fan.stock) {
+      /* Neither ours nor stock: something else is setting it. */
+      if(++conflicts >= BFPILOT_FAN_CONFLICT_POLLS) {
+        guard_state("conflict", "Another tool keeps changing the fan target; BFpilot stopped");
+        bfpilot_notify("BFpilot", "Fan target: another tool is changing it. BFpilot stopped.");
+        bfpilot_log("fan: conflict, value %d", value);
+        break;
+      }
+    } else conflicts = 0;
+    /* The system put stock back (game/home switch): re-apply on the fresh object. */
+    int readback = 0;
+    rc = fan_apply(fan.target, &readback);
+    if(rc) {
+      if(++failures >= BFPILOT_FAN_FAILURE_POLLS) {
+        guard_state("failed", "The fan target could not be set; BFpilot stopped writing");
+        bfpilot_notify("BFpilot", "Fan target could not be set. BFpilot stopped writing.");
+        break;
+      }
+    } else {
+      failures = 0;
+      fan.reapplied++;
+    }
+    pthread_mutex_unlock(&fan_lock);
+  }
+  fan.guard_running = 0;
+  if(fan.guard_stop && !strcmp(fan.state, "guarding")) guard_state("stopped", "");
+  pthread_mutex_unlock(&fan_lock);
+  bfpilot_log("fan: guard ended (%s)", fan.state);
+  return NULL;
+}
+
+/* Caller holds fan_lock. */
+static int guard_start(int target) {
+  fan.target = target;
+  fan.guard_stop = 0;
+  guard_state("guarding", "");
+  if(fan.guard_running) return 0;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&attr, 64 * 1024);
+  pthread_t t;
+  int rc = pthread_create(&t, &attr, guard_thread, NULL);
+  pthread_attr_destroy(&attr);
+  if(!rc) fan.guard_running = 1;
+  else guard_state("failed", "Could not start the fan guard");
+  return -rc;
+}
+
+static void guard_stop_locked(void) {
+  fan.guard_stop = 1;
+  guard_state("off", "");
+}
+
+void bfpilot_settings_start(void) {
+  fan_config_t c;
+  /* The fan device is not touched at all unless the user turned this on. */
+  if(config_load(&c) || !c.enabled || !c.apply_at_start) return;
+  pthread_mutex_lock(&fan_lock);
+  int stock = stock_known();
+  if(stock && c.target >= BFPILOT_FAN_MIN_C && c.target <= stock) {
+    int readback = 0;
+    int rc = fan_apply(c.target, &readback);
+    bfpilot_log("fan: apply at start %d C rc=%d readback=%d", c.target, rc, readback);
+    if(!rc) guard_start(c.target);
+    else guard_state("failed", "The saved fan target could not be applied at start");
+  }
+  pthread_mutex_unlock(&fan_lock);
+}
+
+static int system_request(const http_request_t *req) {
+  jw_buf b = {0};
+  pthread_mutex_lock(&fan_lock);
+  int stock = stock_known();
+  uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
+  int fan_rc = bfpilot_platform_fan_get(obj);
+  unsigned duty = 0;
+  int duty_rc = bfpilot_platform_fan_duty(&duty);
+  fan_config_t c;
+  int cfg_rc = config_load(&c);
+  jw_fmt(&b, "{\"ok\":true,\"fan\":{\"supported\":%s,\"target\":%d,\"stock\":%d,\"min\":%d,\"duty_pct\":%d,"
+         "\"enabled\":%s,\"saved_target\":%d,\"apply_at_start\":%s,\"config_ok\":%s,\"guard\":",
+         fan_rc ? "false" : "true", fan_rc ? 0 : obj[BFPILOT_FAN_TARGET_BYTE], stock, BFPILOT_FAN_MIN_C,
+         duty_rc ? -1 : (int)((duty * 100 + 512) / 1024), c.enabled ? "true" : "false", c.target,
+         c.apply_at_start ? "true" : "false", cfg_rc ? "false" : "true");
+  jw_str(&b, fan.state);
+  jw_raw(&b, ",\"message\":");
+  jw_str(&b, fan.message);
+  jw_fmt(&b, ",\"reapplied\":%u}", fan.reapplied);
+  pthread_mutex_unlock(&fan_lock);
+  int cpu = 0;
+  int cpu_rc = bfpilot_platform_cpu_temp(&cpu);
+  jw_fmt(&b, ",\"temps\":{\"cpu\":%d,\"soc\":[", cpu_rc ? -1 : cpu);
+  for(int i = 0; i < 16; i++) {
+    int t = 0;
+    if(bfpilot_platform_soc_temp(i, &t)) break;
+    jw_fmt(&b, "%s%d", i ? "," : "", t);
+  }
+  jw_raw(&b, "]}}");
+  return ex_send_json(req, 200, &b);
+}
+
+static int fan_request(const http_request_t *req) {
+  if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
+  long long target = ex_arg_int(req, "target", 0);
+  int enabled = ex_arg_int(req, "enabled", 1) != 0;
+  int at_start = ex_arg_int(req, "apply_at_start", 0) != 0;
+  pthread_mutex_lock(&fan_lock);
+  int stock = stock_known();
+  char msg[160];
+  int status = 200;
+  if(!stock) { status = 503; snprintf(msg, sizeof(msg), "The fan device is not available"); }
+  else if(enabled && (target < BFPILOT_FAN_MIN_C || target > stock)) {
+    status = 400;
+    snprintf(msg, sizeof(msg), "Choose %d to %d C (never above this console's stock value)", BFPILOT_FAN_MIN_C, stock);
+  }
+  if(status != 200) { pthread_mutex_unlock(&fan_lock); return ex_send_error(req, status, msg); }
+  fan_config_t c = {enabled, enabled ? (int)target : 0, at_start};
+  if(!enabled) {
+    fan_config_t old;
+    if(!config_load(&old)) c.target = old.target;
+  }
+  if(config_save(&c)) { pthread_mutex_unlock(&fan_lock); return ex_send_error(req, 500, "Could not save the setting"); }
+  if(!enabled) {
+    guard_stop_locked();
+    pthread_mutex_unlock(&fan_lock);
+    return ex_send_ok(req, "Fan control is off; the console keeps its current target until it resets it");
+  }
+  int readback = 0;
+  int rc = fan_apply((int)target, &readback);
+  bfpilot_log("fan: set %lld C rc=%d readback=%d", target, rc, readback);
+  if(rc) {
+    guard_stop_locked();
+    guard_state("failed", "The fan target did not stick");
+    pthread_mutex_unlock(&fan_lock);
+    return ex_send_error(req, 502, rc == -EIO ? "The console did not keep the new target" : "The fan device refused the change");
+  }
+  guard_start((int)target);
+  pthread_mutex_unlock(&fan_lock);
+  snprintf(msg, sizeof(msg), "Fan target set to %lld C", target);
+  return ex_send_ok(req, msg);
+}
+
+static int restore_request(const http_request_t *req) {
+  if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
+  pthread_mutex_lock(&fan_lock);
+  guard_stop_locked();
+  int stock = stock_known();
+  fan_config_t c;
+  if(config_load(&c)) memset(&c, 0, sizeof(c));
+  c.enabled = 0;
+  (void)config_save(&c);
+  int rc = stock ? fan_apply(stock, NULL) : -ENODEV;
+  pthread_mutex_unlock(&fan_lock);
+  bfpilot_log("fan: restore stock %d rc=%d", stock, rc);
+  if(rc) return ex_send_error(req, 502, "Could not restore the stock target");
+  char msg[96];
+  snprintf(msg, sizeof(msg), "Restored the stock target (%d C)", stock);
+  return ex_send_ok(req, msg);
+}
+
+int bfpilot_settings_route(const http_request_t *req, int *handled) {
+  *handled = 1;
+  const char *p = req->path;
+  if(!strcmp(p, "/api/settings/system")) return system_request(req);
+  if(ex_is_post(req) && !strcmp(p, "/api/settings/fan")) return fan_request(req);
+  if(ex_is_post(req) && !strcmp(p, "/api/settings/fan/restore")) return restore_request(req);
+  *handled = 0;
+  return 0;
+}

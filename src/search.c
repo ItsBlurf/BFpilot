@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -1748,4 +1749,169 @@ bfpilot_search_request(const http_request_t *req, const char *url) {
   if(!strcmp(url, "/api/fs/search/cancel")) return cancel_request(req);
   if(!strcmp(url, "/api/fs/search")) return query_request(req);
   return serve_error(req, 404, "no such search endpoint");
+}
+
+
+/* ---- Storage: biggest files and folders from the loaded index ---------- */
+
+static int
+largest_type_ok(const search_entry_t *e, const char *type) {
+  if(!type[0] || !strcmp(type, "all")) return 1;
+  const char *name = e->path + e->name_offset;
+  const char *dot = strrchr(name, '.');
+  if(!strcmp(type, "save")) return strstr(e->path, "/savedata") != NULL && !strncmp(e->path, "/user/home/", 11);
+  if(!dot) return 0;
+  static const char *const pkg[] = {".pkg", NULL};
+  static const char *const image[] = {".exfat", ".ffpkg", ".ffpfsc", ".img", ".iso", NULL};
+  static const char *const video[] = {".mp4", ".mkv", ".webm", ".mov", NULL};
+  static const char *const archive[] = {".zip", ".rar", ".7z", ".tar", ".gz", NULL};
+  const char *const *list = !strcmp(type, "pkg") ? pkg : !strcmp(type, "image") ? image
+                          : !strcmp(type, "video") ? video : !strcmp(type, "archive") ? archive : NULL;
+  for(int i = 0; list && list[i]; i++) if(!strcasecmp(dot, list[i])) return 1;
+  return 0;
+}
+
+typedef struct { const char *path; size_t len; unsigned long long size; } largest_item_t;
+
+static void
+largest_insert(largest_item_t *top, int *count, int limit, const char *path, size_t len,
+               unsigned long long size) {
+  if(*count == limit && top[limit - 1].size >= size) return;
+  int i = *count < limit ? (*count)++ : limit - 1;
+  while(i > 0 && top[i - 1].size < size) { top[i] = top[i - 1]; i--; }
+  top[i].path = path;
+  top[i].len = len;
+  top[i].size = size;
+}
+
+static uint64_t
+largest_hash(const char *s, size_t n) {
+  uint64_t h = 1469598103934665603ull;
+  for(size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ull; }
+  return h;
+}
+
+#define LARGEST_TABLE_MAX (1u << 20)
+
+int
+bfpilot_search_largest_request(const http_request_t *req) {
+  char root[1024] = "", kind[16] = "files", type[16] = "all", lim[16] = "";
+  (void)websrv_get_query_arg(req, "root", root, sizeof(root));
+  (void)websrv_get_query_arg(req, "kind", kind, sizeof(kind));
+  (void)websrv_get_query_arg(req, "type", type, sizeof(type));
+  (void)websrv_get_query_arg(req, "limit", lim, sizeof(lim));
+  int limit = atoi(lim);
+  if(limit <= 0 || limit > 200) limit = 50;
+  int folders = !strcmp(kind, "folders");
+  size_t root_len = strlen(root);
+  while(root_len > 1 && root[root_len - 1] == '/') root[--root_len] = 0;
+  if(root_len == 1) root_len = 0; /* "/" means everything */
+
+  /* Use the saved index when none is in memory yet (as the search page does). */
+  pthread_mutex_lock(&g_search.lock);
+  int need_load = !g_search.index && !g_search.running;
+  pthread_mutex_unlock(&g_search.lock);
+  if(need_load) {
+    search_index_t *loaded = search_load_index();
+    if(loaded) {
+      pthread_mutex_lock(&g_search.lock);
+      if(!g_search.index) {
+        g_search.index = loaded;
+        g_search.stale = 0;
+        g_search.stale_reason[0] = 0;
+        g_search.stale_generation++;
+        loaded = NULL;
+      }
+      pthread_mutex_unlock(&g_search.lock);
+      if(loaded) search_index_free(loaded);
+    }
+  }
+  largest_item_t *top = calloc((size_t)limit, sizeof(*top));
+  if(!top) return serve_error(req, 500, "out of memory");
+  int count = 0, table_full = 0;
+  json_buf_t b = {0};
+  long started_ms = search_monotonic_ms();
+
+  pthread_mutex_lock(&g_search.lock);
+  search_index_t *idx = g_search.index;
+  if(!idx) {
+    pthread_mutex_unlock(&g_search.lock);
+    free(top);
+    return serve_error(req, 409, "search index is empty; rebuild first");
+  }
+  /* Folder sums: one pass, each file adds its size to every ancestor below
+   * root, kept in a bounded open-addressing table keyed by path prefix. */
+  size_t cap = 0;
+  largest_item_t *table = NULL;
+  if(folders) {
+    cap = 1024;
+    while(cap < idx->dirs_indexed * 2 + 16 && cap < LARGEST_TABLE_MAX) cap <<= 1;
+    table = calloc(cap, sizeof(*table));
+    if(!table) {
+      pthread_mutex_unlock(&g_search.lock);
+      free(top);
+      return serve_error(req, 500, "out of memory");
+    }
+  }
+  size_t used = 0;
+  for(size_t i = 0; i < idx->count; i++) {
+    const search_entry_t *e = &idx->entries[i];
+    if(e->dir) continue;
+    if(root_len && (strncmp(e->path, root, root_len) || e->path[root_len] != '/')) continue;
+    if(!largest_type_ok(e, type)) continue;
+    if(!folders) {
+      largest_insert(top, &count, limit, e->path, strlen(e->path), e->size);
+      continue;
+    }
+    size_t len = e->name_offset; /* parent path ends before the name, with '/' */
+    while(len > 1 && e->path[len - 1] == '/') len--;
+    while(len > root_len && len > 1) {
+      uint64_t h = largest_hash(e->path, len);
+      size_t slot = (size_t)h & (cap - 1);
+      for(;;) {
+        largest_item_t *t = &table[slot];
+        if(!t->path) {
+          if(used * 10 >= cap * 7) { table_full = 1; break; }
+          t->path = e->path;
+          t->len = len;
+          t->size = e->size;
+          used++;
+          break;
+        }
+        if(t->len == len && !memcmp(t->path, e->path, len)) { t->size += e->size; break; }
+        slot = (slot + 1) & (cap - 1);
+      }
+      size_t cut = len;
+      while(cut > 0 && e->path[cut - 1] != '/') cut--;
+      if(cut <= 1) break;
+      len = cut - 1;
+    }
+  }
+  if(folders)
+    for(size_t i = 0; i < cap; i++)
+      if(table[i].path) largest_insert(top, &count, limit, table[i].path, table[i].len, table[i].size);
+
+  int ok = json_appendf(&b, "{\"ok\":true,\"kind\":\"%s\",\"builtAt\":%ld,\"stale\":%s,\"indexTruncated\":%s,"
+                        "\"partial\":%s,\"indexedRoot\":", folders ? "folders" : "files", (long)idx->built_at,
+                        g_search.stale ? "true" : "false", idx->truncated ? "true" : "false",
+                        table_full ? "true" : "false") == 0 &&
+           json_string(&b, idx->root) == 0 && json_append(&b, ",\"results\":[") == 0;
+  char *path = malloc(4096);
+  for(int i = 0; ok && path && i < count; i++) {
+    size_t n = top[i].len < 4095 ? top[i].len : 4095;
+    memcpy(path, top[i].path, n);
+    path[n] = 0;
+    ok = json_append(&b, i ? ",{\"path\":" : "{\"path\":") == 0 && json_string(&b, path) == 0 &&
+         json_appendf(&b, ",\"size\":%llu}", top[i].size) == 0;
+  }
+  pthread_mutex_unlock(&g_search.lock);
+  free(path);
+  free(table);
+  free(top);
+  long elapsed = search_monotonic_ms() - started_ms;
+  if(!ok || json_appendf(&b, "],\"elapsedMs\":%ld}", elapsed > 0 ? elapsed : 0) != 0) {
+    free(b.data);
+    return serve_error(req, 500, "out of memory");
+  }
+  return serve_owned(req, 200, b.data, b.len);
 }

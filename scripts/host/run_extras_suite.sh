@@ -19,6 +19,7 @@ export BFPILOT_FAKE_DIR="$work/fake" BFPILOT_TEST_CA="$work/tls/ca.pem" BFPILOT_
 bash "$repo/scripts/host/run_host.sh" "$bin" "$work/fix" "$work/server.log" &
 for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:5905/api/status && break; sleep 0.2; done
 python3 "$repo/scripts/host/test_api_extras.py" "$work/fix" "$work/fake" "$work/tls"; rc=$?
+python3 "$repo/scripts/host/test_api_more.py" "$work/fix" "$work/fake" || rc=1
 pkill -x bfpilot-host; sleep 0.5
 python3 "$repo/scripts/host/test_autoload.py" "$bin" "$work/fix" "$work/fake" "$repo" || rc=1
 pkill -x bfpilot-host; pkill -f tls_fixture.py; pkill -f fake_elfldr.py

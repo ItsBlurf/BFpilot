@@ -29,7 +29,8 @@ srcs=(lite_main boot_marker diag websrv_lite asset fs mime notify search transfe
   path_ops tree_chmod tree_walk staging fs_at url_codec full_archive_client smb remote_io remote_walk
   pkg_install pkg_queue_store pkg_file pkg_remote pkg_worker_client pkg_source_client
   pkg_source_codec pkg_source_wire_io net_io net_records
-  json_lite https_fetch extras_util extras_routes payload_catalog payloads processes autoload)
+  json_lite https_fetch extras_util extras_routes payload_catalog payloads processes autoload
+  version_compare titles storage packages settings_system)
 extra_srcs=(${BFPILOT_HOST_EXTRA_SRCS:-})
 objs=()
 for s in "${srcs[@]}" "${extra_srcs[@]}"; do

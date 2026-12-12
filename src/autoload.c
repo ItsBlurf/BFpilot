@@ -237,7 +237,7 @@ out:
   return NULL;
 }
 
-/* Starts a run; returns 0, -EBUSY, -ENODATA (nothing to run) or -errno. */
+/* Starts a run; returns 0, -EBUSY, -ENOENT (nothing to run) or -errno. */
 static int start_run(int manual, char *error, size_t error_size) {
   run_arg_t *a = calloc(1, sizeof(*a));
   if(!a) return -ENOMEM;
@@ -245,8 +245,8 @@ static int start_run(int manual, char *error, size_t error_size) {
   int rc = config_load(&a->config, error, error_size);
   pthread_mutex_unlock(&config_lock);
   if(rc) { free(a); return rc; }
-  if(!manual && !a->config.enabled) { free(a); set_state("disabled", "Autoload is off"); return -ENODATA; }
-  if(!a->config.count) { free(a); if(!manual) set_state("idle", "The list is empty"); return -ENODATA; }
+  if(!manual && !a->config.enabled) { free(a); set_state("disabled", "Autoload is off"); return -ENOENT; }
+  if(!a->config.count) { free(a); if(!manual) set_state("idle", "The list is empty"); return -ENOENT; }
   pthread_mutex_lock(&run.lock);
   if(run.busy) { pthread_mutex_unlock(&run.lock); free(a); return -EBUSY; }
   run.busy = 1;
@@ -284,7 +284,7 @@ static int start_run(int manual, char *error, size_t error_size) {
 void bfpilot_autoload_start(void) {
   char error[160];
   int rc = start_run(0, error, sizeof(error));
-  if(rc && rc != -ENODATA) bfpilot_log("autoload: not started (%d) %s", rc, error);
+  if(rc && rc != -ENOENT) bfpilot_log("autoload: not started (%d) %s", rc, error);
 }
 
 static int status_request(const http_request_t *req) {
@@ -359,7 +359,7 @@ int bfpilot_autoload_route(const http_request_t *req, const char *body, size_t b
     char error[160] = "";
     int rc = start_run(1, error, sizeof(error));
     if(rc == -EBUSY) return ex_send_error(req, 409, "Autoload is already running");
-    if(rc == -ENODATA) return ex_send_error(req, 400, "The list is empty");
+    if(rc == -ENOENT) return ex_send_error(req, 400, "The list is empty");
     if(rc) return ex_send_error(req, 500, error[0] ? error : "Could not start");
     return ex_send_ok(req, "Running the list now");
   }

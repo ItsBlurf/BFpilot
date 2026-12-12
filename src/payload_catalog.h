@@ -43,12 +43,8 @@ int bfpilot_catalog_parse(const char *text, size_t size, bfpilot_catalog_t *out,
                           char *error, size_t error_size);
 void bfpilot_catalog_free(bfpilot_catalog_t *catalog);
 
-/* Compare payload versions: <0 a older, 0 same, >0 a newer.
- * Leading v/V ignored; digit runs compare numerically, letter runs
- * case-insensitively; a number outranks letters; when one version ends,
- * a following letter run on the other means pre-release (older) and a
- * following number means newer (1.2 < 1.2.1, 1.2-beta < 1.2). */
-int bfpilot_version_compare(const char *a, const char *b);
+/* Version ordering lives in version_compare.h. */
+#include "version_compare.h"
 
 /* Validate an icons document {"icons":{key:"data:image/...;base64,..."}} and
  * write a cleaned copy (only valid entries) to out (caller frees).
