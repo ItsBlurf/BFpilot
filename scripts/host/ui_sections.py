@@ -169,6 +169,37 @@ finally:
     browser.close()
     pw.stop()
 
+# Leaving a view while it still waits for the console must not leave its timer running.
+pw, browser, page, errors = session(VIEWPORTS[0])
+try:
+    asked = []
+    page.on("request", lambda r: asked.append(r.url.split("5905")[-1]) if "/api/" in r.url else None)
+    def slow(route):
+        time.sleep(0.6)
+        route.continue_()
+    page.goto(URL, wait_until="load")
+    page.wait_for_selector("#list .file-row, #list [role=row]", timeout=10000)
+    page.route("**/api/system/processes*", slow)
+    page.route("**/api/settings/system", slow)
+    page.click('#sections [data-section="payloads"]')
+    page.wait_for_selector('#section-host [data-view="running"]')
+    page.evaluate("""() => { const open = (s) => document.querySelector(`#sections [data-section="${s}"]`).click();
+      document.querySelector('#section-host [data-view="running"]').click();
+      setTimeout(() => open('settings'), 60); setTimeout(() => open('storage'), 120); }""")
+    page.wait_for_timeout(3500)
+    asked.clear()
+    page.wait_for_timeout(7000)
+    left = [a for a in asked if "processes" in a or "/settings/system" in a or "payloads/job" in a]
+    check("no timers left from closed sections", not left, left)
+    check("storage stayed open", selected(page) == "storage" and
+          page.query_selector('#section-host [data-view="titles"]') is not None)
+    check("section switch no page errors", not errors, errors)
+except Exception as exc:
+    failures.append(f"section-switch: {exc}")
+finally:
+    browser.close()
+    pw.stop()
+
 results["failures"] = failures
 report(results, OUT / "results.json")
 print("FAILURES:", len(failures))
