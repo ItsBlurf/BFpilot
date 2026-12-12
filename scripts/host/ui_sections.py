@@ -1,0 +1,140 @@
+"""Browser checks for the 0.5.0 sections against the host server (ui-env).
+
+For each viewport: page loads without script errors; each section opens from the
+top bar, renders its main content, passes axe (WCAG 2.1 AA) and has no horizontal
+overflow; L2/R2 on a controller cycles sections and the D-pad moves focus inside
+one; Files keeps its own rows and controller behavior.
+Usage: python scripts/host/ui_sections.py [OUT_DIR]
+"""
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ui_harness import PAD, URL, VIEWPORTS, overflow, report, run_axe, session  # noqa: E402
+
+OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "ui-sections-out")
+OUT.mkdir(parents=True, exist_ok=True)
+
+# What each section must show once loaded (text that only real data produces).
+EXPECT = {
+    "packages": "Fixture Shooter",
+    "payloads": "Library",
+    "storage": "Fixture Racer",
+    "settings": "Fan target",
+}
+
+results, failures = {}, []
+
+
+def check(name, ok, detail=""):
+    if not ok:
+        failures.append(f"{name}: {detail}")
+    return ok
+
+
+def selected(page):
+    return page.eval_on_selector('#sections [aria-selected="true"]', "b => b.dataset.section")
+
+
+for vp in VIEWPORTS:
+    pw, browser, page, errors = session(vp)
+    vname = vp[0]
+    res = results[vname] = {}
+    try:
+        page.on("dialog", lambda d: d.dismiss())
+        page.goto(URL, wait_until="networkidle")
+        page.wait_for_selector("#list .file-row, #list [role=row]", timeout=10000)
+        check(f"{vname} files default", selected(page) == "files", selected(page))
+        for sec, text in EXPECT.items():
+            page.click(f'#sections [data-section="{sec}"]')
+            page.wait_for_function("t => document.getElementById('section-host').innerText.includes(t)",
+                                   arg=text, timeout=10000)
+            time.sleep(0.4)
+            check(f"{vname} {sec} shell hidden", page.is_hidden("main.shell"))
+            v = run_axe(page)
+            o = overflow(page)
+            check(f"{vname} {sec} axe", not v, v)
+            check(f"{vname} {sec} overflow", not o, o)
+            page.screenshot(path=str(OUT / f"{vname}-{sec}.png"))
+            res[sec] = {"axe": len(v), "overflow": o}
+        # Payloads sub-tabs render their data.
+        page.click('#sections [data-section="payloads"]')
+        page.click('.sx-tabs button:has-text("GitHub")')
+        page.wait_for_selector('select[aria-label="Repository"]')
+        if not page.query_selector('select[aria-label="Repository"] option[value="fixture/payloads"]'):
+            page.fill('input[aria-label="Add a repository"]', "fixture/payloads")
+            page.click('.sx-form button:has-text("Add")')
+        else:
+            page.select_option('select[aria-label="Repository"]', "fixture/payloads")
+        for tab, text in [("GitHub", "Release v1.1.0"), ("Catalogs", "Says hello"),
+                          ("Running", "Loader / service"), ("Autoload", "Run this list once")]:
+            page.click(f'.sx-tabs button:has-text("{tab}")')
+            page.wait_for_function("t => document.getElementById('section-host').innerText.includes(t)",
+                                   arg=text, timeout=10000)
+            time.sleep(0.3)
+            v = run_axe(page)
+            o = overflow(page)
+            check(f"{vname} payloads/{tab} axe", not v, v)
+            check(f"{vname} payloads/{tab} overflow", not o, o)
+            page.screenshot(path=str(OUT / f"{vname}-payloads-{tab.lower()}.png"))
+            res["payloads/" + tab] = {"axe": len(v), "overflow": o}
+        # Controller: R2 from Settings wraps to Files, L2 goes back.
+        page.click('#sections [data-section="settings"]')
+        page.wait_for_function("() => document.getElementById('section-host').innerText.includes('Fan target')")
+        page.evaluate(f"window.__pad.press({PAD['r2']})"); time.sleep(0.4)
+        check(f"{vname} R2 wraps to files", selected(page) == "files", selected(page))
+        check(f"{vname} files visible", page.is_visible("main.shell"))
+        page.evaluate(f"window.__pad.press({PAD['r2']})"); time.sleep(0.8)
+        check(f"{vname} R2 to packages", selected(page) == "packages", selected(page))
+        page.evaluate(f"window.__pad.press({PAD['l2']})"); time.sleep(0.4)
+        check(f"{vname} L2 back to files", selected(page) == "files", selected(page))
+        # D-pad inside a section moves focus between its controls.
+        page.evaluate(f"window.__pad.press({PAD['l2']})"); time.sleep(1.0)
+        check(f"{vname} L2 wraps to settings", selected(page) == "settings", selected(page))
+        before = page.evaluate("document.activeElement && document.activeElement.outerHTML.slice(0,80)")
+        page.evaluate(f"window.__pad.press({PAD['down']})"); time.sleep(0.3)
+        after = page.evaluate("document.activeElement && document.activeElement.outerHTML.slice(0,80)")
+        check(f"{vname} dpad moves focus", before != after, f"{before} -> {after}")
+        check(f"{vname} no page errors", not errors, errors)
+        res["errors"] = errors
+    except Exception as exc:  # keep going to the next viewport
+        failures.append(f"{vname}: {exc}")
+        page.screenshot(path=str(OUT / f"{vname}-failure.png"))
+    finally:
+        browser.close()
+        pw.stop()
+
+# Files: "Add to Payloads" copies the selected payload into the library.
+pw, browser, page, errors = session(VIEWPORTS[2])
+try:
+    page.on("dialog", lambda d: d.accept())   # replace when the name exists
+    page.goto(URL + "?path=/data/test/payload-src", wait_until="networkidle")
+    page.fill("#path", "/data/test/payload-src")
+    page.click("#go")
+    page.wait_for_selector('input[aria-label="Select receipt.elf"]', timeout=10000)
+    page.check('input[aria-label="Select receipt.elf"]')
+    page.wait_for_selector("#add-payload:not([hidden])", timeout=5000)
+    page.click("#add-payload")
+    page.wait_for_function("() => /Added to Payloads/.test(document.getElementById('toast').textContent)",
+                           timeout=10000)
+    page.check('input[aria-label="Select notes.txt"]')
+    page.uncheck('input[aria-label="Select receipt.elf"]')
+    time.sleep(0.3)
+    check("files add hidden for text file", page.is_hidden("#add-payload"))
+    lib = page.evaluate("fetch('/api/payloads/library').then(r => r.json())")
+    names = [p["name"] for p in lib["payloads"]]
+    check("files add in library", "receipt.elf" in names, names)
+    check("files add no page errors", not errors, errors)
+    results["files-add"] = {"library": names}
+except Exception as exc:
+    failures.append(f"files-add: {exc}")
+    page.screenshot(path=str(OUT / "files-add-failure.png"))
+finally:
+    browser.close()
+    pw.stop()
+
+results["failures"] = failures
+report(results, OUT / "results.json")
+print("FAILURES:", len(failures))
+sys.exit(1 if failures else 0)

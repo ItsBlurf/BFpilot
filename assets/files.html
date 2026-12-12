@@ -133,7 +133,7 @@
       margin: 0 auto;
       padding: 10px 14px;
       display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
+      grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto;
       gap: 12px;
       align-items: center;
     }
@@ -588,6 +588,18 @@
     .ps5 .brand { width: 38px; height: 38px; }
     .ps5 .title > h1 { font-size: 16px; }
     .ps5 .chk-col input { width: 16px; height: 16px; min-height: 0; }
+
+    /* Sections (0.5.0): Files stays the default view; others load on first open. */
+    .sections { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; }
+    .sections button { min-height: 32px; padding: 0 12px; }
+    .sections button[aria-selected="true"] {
+      border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600;
+    }
+    .sections .pad-hint { align-self: center; color: var(--muted); font-size: 11px; padding: 0 4px; }
+    .ps5 .sections button { min-height: 30px; padding: 0 10px; }
+    .section-host { width: min(1600px, 100%); margin: 0 auto; padding: 14px; min-height: 0; }
+    .ps5 .section-host { padding: 10px; }
+    .section-host[hidden], .shell[hidden], .controller-legend[hidden] { display: none !important; }
     @media (max-width: 1240px) {
       .ps5 .shell { grid-template-columns: 132px minmax(0, 1fr); }
     }
@@ -929,6 +941,7 @@
       .title { grid-row: 1; grid-column: 2; }
 
       #job-results { grid-row: 2; grid-column: 3 / -1; }
+      .sections { grid-row: 3; grid-column: 1 / -1; }
 
       #view-logs {
         grid-row: 1;
@@ -1164,6 +1177,14 @@
           <span>Storage: loading</span>
         </div>
       </div>
+      <nav class="sections" id="sections" role="tablist" aria-label="Sections">
+        <button type="button" role="tab" data-section="files" aria-selected="true">Files</button>
+        <button type="button" role="tab" data-section="packages" aria-selected="false">Packages</button>
+        <button type="button" role="tab" data-section="payloads" aria-selected="false">Payloads</button>
+        <button type="button" role="tab" data-section="storage" aria-selected="false">Storage</button>
+        <button type="button" role="tab" data-section="settings" aria-selected="false">Settings</button>
+        <span class="pad-hint" aria-hidden="true">L2/R2</span>
+      </nav>
       <div class="status" id="status"><span class="dot"></span><span>Connecting</span></div>
       <button id="job-results" type="button" title="View latest operation results">Results</button>
       <button id="view-logs" class="button" title="View System Logs">Logs</button>
@@ -1225,6 +1246,7 @@
           </span>
           <button id="edit-file" class="primary">Edit</button>
           <button id="load-payload" class="primary" title="Send selected .elf/.bin/.js to elfldr on port 9021">Load payload</button>
+          <button id="add-payload" title="Copy this payload into the Payloads library">Add to Payloads</button>
           <button id="pkg-info" class="primary" title="View PKG metadata and icon" hidden>PKG Info</button>
           <button id="install-pkg" class="warn" title="Install selected PS4/PS5 PKG files">Install PKG</button>
           <button id="extract" class="primary">Extract</button>
@@ -1387,6 +1409,8 @@
       </div>
     </section>
   </div>
+  <main id="section-host" class="section-host" hidden aria-live="polite"></main>
+
   <div id="toast" class="toast" role="status"></div>
 
   <div id="log-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9999; padding: 20px; box-sizing: border-box; flex-direction: column;">
@@ -2948,6 +2972,7 @@
       el('download').disabled = !canDownload || Boolean(state.downloadQueue);
       el('download-mode').disabled = Boolean(state.downloadQueue);
       setContextAction('load-payload', !!(one && canLaunchPayload(one)));
+      setContextAction('add-payload', !!(one && canLaunchPayload(one) && !one.remote && !/^\/((net|smb)(\/|$)|@)/.test(state.path)));
       setContextAction('open-ntfs', !!(one && canOpenNtfs(one)));
       setContextAction('close-ntfs', state.networkProtocol === 'ntfs' && !entries.length);
       const pkgCount = entries.filter((entry) => !entry.dir && isPkgName(entry.name)).length;
@@ -5323,13 +5348,14 @@
     }
 
     function fileNavigationAllowed(target = document.activeElement) {
-      return !pathNavigationBlocked() && !(target && target.closest &&
+      return currentSection === 'files' && !pathNavigationBlocked() && !(target && target.closest &&
         target.closest('input,textarea,select,button:not(.name),a,summary,[contenteditable="true"]'));
     }
 
     let lastR1Source = '';
     let lastR1At = -Infinity;
     function openFocusedFromR1(source) {
+      if (currentSection !== 'files') { if (window.BFSections) window.BFSections.activate(); return; }
       const target = document.activeElement;
       if (pathNavigationBlocked() || document.hidden || (target && target.closest &&
           target.closest('input:not([type="checkbox"]),textarea,select,[contenteditable="true"]'))) return;
@@ -5349,6 +5375,101 @@
       if (state.selected.has(key)) state.selected.delete(key);
       else state.selected.add(key);
       syncSelectionRows();
+    }
+
+    /* ---- Sections ---------------------------------------------------- */
+    const SECTIONS = ['files', 'packages', 'payloads', 'storage', 'settings'];
+    let currentSection = 'files';
+    let sectionsScript = null;
+
+    function sectionSwitchBlocked() {
+      // Never switch away while a Files dialog or job is in the way.
+      return currentSection === 'files' && pathNavigationBlocked();
+    }
+
+    function loadSectionsScript() {
+      if (!sectionsScript) {
+        sectionsScript = new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = '/sections.js';
+          s.onload = () => window.BFSections ? resolve(window.BFSections) : reject(new Error('sections failed to start'));
+          s.onerror = () => { sectionsScript = null; reject(new Error('could not load sections')); };
+          document.head.appendChild(s);
+        });
+      }
+      return sectionsScript;
+    }
+
+    async function showSection(name, options = {}) {
+      if (!SECTIONS.includes(name) || name === currentSection) return;
+      if (window.BFSections && currentSection !== 'files') window.BFSections.hide(currentSection);
+      currentSection = name;
+      for (const button of document.querySelectorAll('#sections [data-section]')) {
+        button.setAttribute('aria-selected', String(button.dataset.section === name));
+      }
+      const files = name === 'files';
+      document.querySelector('main.shell').hidden = !files;
+      el('controller-legend').hidden = !files;
+      el('section-host').hidden = files;
+      if (files) {
+        if (options.focus !== false) focusFileView();
+        return;
+      }
+      try {
+        const sections = await loadSectionsScript();
+        if (currentSection === name) sections.show(name, el('section-host'));
+      } catch (err) {
+        el('section-host').textContent = formatText('Could not open this section: ') + err.message;
+      }
+    }
+
+    function stepSection(delta) {
+      const i = SECTIONS.indexOf(currentSection);
+      showSection(SECTIONS[(i + delta + SECTIONS.length) % SECTIONS.length]);
+    }
+
+    function focusFileView() {
+      const list = el('list');
+      if (list && typeof list.focus === 'function') list.focus({ preventScroll: true });
+    }
+
+    /* Helpers the sections script uses. */
+    window.BF = {
+      api, toast, formatText, shortSize,
+      showSection,
+      installPaths(paths) {
+        return installSelectedPkgs(paths.map(path => ({ path, name: path.split('/').pop(), dir: false })));
+      },
+      async openInFiles(path) {
+        const slash = path.lastIndexOf('/');
+        await showSection('files');
+        await openPath(slash > 0 ? path.slice(0, slash) : '/', { historyMode: 'push' });
+      },
+      async refreshFiles() { if (state.path) await openPath(state.path, { historyMode: 'replace' }); }
+    };
+
+    async function addPayloadSelected() {
+      const entries = selectedEntries().filter(canLaunchPayload);
+      if (entries.length !== 1 || entries[0].remote) {
+        toast(formatText('Select one local .elf / .bin / .js payload'), 'err');
+        return;
+      }
+      const path = entryPath(entries[0]);
+      const post = (mode) => fetch('/api/payloads/import?' + new URLSearchParams({ path, mode }),
+        { method: 'POST', cache: 'no-store', headers: { 'X-BFpilot-Action': 'extras' } })
+        .then(async r => ({ status: r.status, body: await r.json().catch(() => ({})) }));
+      try {
+        let res = await post('');
+        if (res.status === 409 && res.body.conflict) {
+          if (!confirm(formatText('A payload named "{name}" is already in Payloads. Replace it? Choose Cancel to keep both.',
+            { name: entries[0].name }))) res = await post('keep');
+          else res = await post('replace');
+        }
+        if (!res.body.ok) throw new Error(res.body.error || ('HTTP ' + res.status));
+        toast(formatText('Added to Payloads: ') + res.body.name);
+      } catch (err) {
+        toast(formatText('Could not add to Payloads: ') + err.message, 'err');
+      }
     }
 
     let lastPadButtons = {};
@@ -5384,6 +5505,15 @@
         let moveUp = justPressed(12) || (axisY < -0.55 && now - lastAxisTime > 180);
         let moveDown = justPressed(13) || (axisY > 0.55 && now - lastAxisTime > 180);
 
+        // L2 / R2 switch sections (buttons 6 / 7).
+        if (!document.hidden && !sectionSwitchBlocked()) {
+          if (justPressed(6)) stepSection(-1);
+          else if (justPressed(7)) stepSection(1);
+        }
+        if (currentSection !== 'files' && window.BFSections && !document.hidden) {
+          if (moveUp) { lastAxisTime = now; window.BFSections.move(-1); }
+          else if (moveDown) { lastAxisTime = now; window.BFSections.move(1); }
+        }
         const allowed = fileNavigationAllowed() && !document.hidden;
         if (allowed && moveUp) {
           lastAxisTime = now;
@@ -5746,6 +5876,10 @@
         }
       });
       el('load-payload').addEventListener('click', loadPayloadSelected);
+      el('add-payload').addEventListener('click', addPayloadSelected);
+      for (const button of document.querySelectorAll('#sections [data-section]')) {
+        button.addEventListener('click', () => showSection(button.dataset.section));
+      }
       el('open-ntfs').addEventListener('click', openNtfsSelected);
       el('close-ntfs').addEventListener('click', closeNtfsVolume);
       el('install-pkg').addEventListener('click', () => installSelectedPkgs());
