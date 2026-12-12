@@ -266,14 +266,14 @@ ARCHIVE_SEVENZ_DEFINES := -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_UNIX
 ARCHIVE_SEVENZ_DEFINES += -DZ7_EXTRACT_ONLY -DZ7_PROG_VARIANT_R -DZ7_AFFINITY_DISABLE
 ARCHIVE_WORKER_INCLUDES := -Isrc -I$(UNRAR_SRC_DIR) -I$(MINIZ_DIR)
 ARCHIVE_WORKER_INCLUDES += -I$(LZMA_C_DIR) -I$(LZMA_CPP_DIR) -I$(SEVENZ_DIR)
-ARCHIVE_WORKER_CXXFLAGS := -O3 -std=c++11 -Wall -fexceptions
+ARCHIVE_WORKER_CXXFLAGS := -O2 -std=c++11 -Wall -fexceptions
 ARCHIVE_WORKER_CXXFLAGS += -MMD -MP -ffunction-sections -fdata-sections
 ARCHIVE_WORKER_CXXFLAGS += -Wno-logical-op-parentheses -Wno-switch
 ARCHIVE_WORKER_CXXFLAGS += -Wno-dangling-else -Wno-unused-parameter -Wno-reorder
 ARCHIVE_WORKER_CXXFLAGS += -Wno-unused-function
 ARCHIVE_WORKER_CXXFLAGS += -Wno-unused-variable -Wno-unused-but-set-variable
 ARCHIVE_WORKER_CXXFLAGS += -Wno-missing-braces -Wno-nontrivial-memcall
-ARCHIVE_WORKER_CFLAGS := -O3 -Wall -Wno-unused-parameter
+ARCHIVE_WORKER_CFLAGS := -O2 -Wall -Wno-unused-parameter
 ARCHIVE_WORKER_CFLAGS += -MMD -MP -ffunction-sections -fdata-sections
 ARCHIVE_WORKER_LDFLAGS := -pthread -lSceNotification
 

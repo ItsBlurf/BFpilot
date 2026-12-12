@@ -17,7 +17,7 @@ latest=max(p.stat().st_mtime_ns for p in headers+[stamp])
 def compile_one(name):
  obj=build/(name[:-2]+'.o');path=source/'lib'/name
  if obj.exists() and obj.stat().st_mtime_ns>=max(latest,path.stat().st_mtime_ns):return
- command=[compiler,'-O2','-fPIC','-ffunction-sections','-fdata-sections','-DHAVE_CONFIG_H','-D_U_=__attribute__((unused))','-D_FILE_OFFSET_BITS=64','-Ips5','-Iinclude','-Iinclude/smb2','-Ilib','-c','lib/'+name,'-o',Path(os.path.relpath(obj,source)).as_posix()]
+ command=[compiler,'-Os','-fPIC','-fno-asynchronous-unwind-tables','-fno-unwind-tables','-ffunction-sections','-fdata-sections','-DHAVE_CONFIG_H','-D_U_=__attribute__((unused))','-D_FILE_OFFSET_BITS=64','-Ips5','-Iinclude','-Iinclude/smb2','-Ilib','-c','lib/'+name,'-o',Path(os.path.relpath(obj,source)).as_posix()]
  process=subprocess.run(command,cwd=source,capture_output=True,text=True)
  if process.returncode:raise RuntimeError(name+'\n'+process.stdout+process.stderr)
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:list(pool.map(compile_one,names))

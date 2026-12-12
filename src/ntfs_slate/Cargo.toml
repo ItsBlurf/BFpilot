@@ -12,6 +12,7 @@ ntfs_rs = { package = "slate-ntfs", version = "=0.7.7", path = "../../third_part
 
 [profile.release]
 panic = "abort"
+opt-level = "s"
 codegen-units = 1
 lto = true
 overflow-checks = true
