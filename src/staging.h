@@ -17,7 +17,7 @@ int bfpilot_stage_process_alive(long pid);
 int bfpilot_stage_sweep_base(const char *base, const char *kind,
                              int (*remove)(const char *path),
                              int (*alive)(long pid));
-/* Sweep /data and USB/extended-storage stage folders. Returns count removed. */
+/* Both sweeps return a removal count or negative errno on interrupted cleanup. */
 int bfpilot_stage_sweep(const char *kind, int (*remove)(const char *path));
 #ifdef __cplusplus
 }

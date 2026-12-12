@@ -1190,7 +1190,8 @@ static int remove_stale_stage(const char *path) {
 static void *stale_stage_thread(void *unused) {
   (void)unused;
   int removed = bfpilot_stage_sweep("copy", remove_stale_stage);
-  bfpilot_log("stale copy stage sweep removed=%d", removed);
+  if(removed < 0) bfpilot_log("stale copy stage sweep stopped errno=%d", -removed);
+  else bfpilot_log("stale copy stage sweep removed=%d", removed);
   return NULL;
 }
 void transfer_recover_stale_stages(void) {
