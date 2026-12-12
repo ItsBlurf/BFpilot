@@ -14,6 +14,18 @@
   create folders and text files, rename, move and delete inside it.
 - Saved SMB folder shortcuts, manageable while offline.
 - Filter the current folder by name.
+- Sections in the top bar (Files, Packages, Payloads, Storage, Settings);
+  L2/R2 switches between them. Files stays the default.
+- Payloads: library with favorites, GitHub release downloads, the PLK payload
+  catalog and custom catalogs, update checks, "Add to Payloads" from Files,
+  autoload once per console start (5-second cancel window) and a running list
+  with stop. Downloads use HTTPS and are checked against published SHA-256.
+- Packages: PKGs on USB drives, the M.2 drive, `/data/pkg` and chosen folders,
+  marked as not installed, update, same or older than installed.
+- Storage: free space per drive, biggest files and folders from the search
+  index, installed games/updates/add-ons with uninstall.
+- Settings: fan target (50 °C up to the console default) with an optional
+  guard that reapplies it, restore default, and temperatures.
 
 ## Fixed
 

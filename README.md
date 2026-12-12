@@ -15,6 +15,14 @@ from the console browser or another device on the same network.
 - Queue multiple extractions, merge folders and review operation results.
 - Search indexed paths, edit text files and view images.
 - Load ELF/BIN/JS payloads and submit local or SMB-hosted PKGs for installation.
+- **Payloads:** keep a payload library, download from GitHub releases or the
+  PLK payload catalog, check for updates, autoload once after each console
+  start, and see or stop running payloads.
+- **Packages:** find PKGs on USB, M.2 and chosen folders and compare them with
+  what is installed.
+- **Storage:** drive space, biggest files and folders, installed titles and
+  uninstall.
+- **Settings:** fan target and temperatures.
 
 ## Usage
 
@@ -31,7 +39,9 @@ no separate installer is needed. Reload the browser page after updating.
 
 | Button | Action |
 | --- | --- |
-| R1 | Open the highlighted item |
+| L2 / R2 | Previous / next section |
+| R1 | Open the highlighted item (in other sections: press the focused button) |
+| D-pad | Move through items or controls |
 | Square | Toggle selection |
 | X | Normal browser interaction |
 
@@ -94,6 +104,13 @@ FTP text editing checks the original bytes before publishing a staged save.
 FTP rename has no server-side version check, so another editor can still
 change the file in the interval between BFpilot's final check and rename.
 The server must allow replacing the file.
+
+Payload downloads (GitHub and catalogs) need HTTPS. Download the official
+[Mbed TLS 3.6.8 archive](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8)
+and add `--tls mbedtls-3.6.8.tar.bz2` to the `build_net_curl.sh` command. A
+prefix built this way turns HTTPS on automatically. Optionally pass a curl
+prefix without TLS as `BFPILOT_PKG_SOURCE_CURL_PREFIX` to keep the internal
+PKG source helper smaller; it never uses HTTPS.
 
 Pass `--ftp-stou` as the fourth argument to `build_net_curl.sh` to enable
 **Upload with a server-generated name**. This action uploads one file into a

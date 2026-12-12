@@ -24,6 +24,16 @@ their own licenses and notices.
 - **Daniel Stenberg and curl contributors:** the optional FTP/WebDAV adapter
   was built with [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0).
   libcurl retains the [curl license](https://curl.se/docs/copyright.html).
+  The payload downloads use the same curl version with HTTPS.
+- **Mbed TLS contributors:** HTTPS in the main payload uses
+  [Mbed TLS 3.6.8](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8),
+  used under Apache-2.0 (its dual license); see `third_party/mbedtls/LICENSE`.
+- **Mozilla and the curl project:** `third_party/cacert/cacert.pem` is Mozilla's
+  root certificate list (MPL-2.0 data) as published at https://curl.se/ca/.
+- **ItsBlurf / Payload Manager+:** the GitHub release download in Payloads is
+  ported from the owner's own Payload Manager+ Hub code and relicensed here
+  under MIT. Payload Manager+'s other parts are upstream GPL code and are not
+  included.
 
 ## References and acknowledgments
 
@@ -46,6 +56,23 @@ their own licenses and notices.
   (GPLv3): payload building and launching payloads through the loader.
 - [seregonwar/zftpd](https://github.com/seregonwar/zftpd) (MIT): PS5 socket
   buffer tuning for high-throughput transfers.
+
+The 0.5.0 sections follow the public behavior of these projects. BFpilot's
+code for them is written from scratch; no source is copied.
+
+- [itsPLK/ps5-payload-manager](https://github.com/itsPLK/ps5-payload-manager)
+  v0.6.6 (GPLv3): payload library, autoload and running-payload management.
+- [itsPLK/ps5-payloads-mirror](https://github.com/itsPLK/ps5-payloads-mirror):
+  the default payload catalog (`payloads_v2.json`), fetched live.
+- [itsPLK/ps5-pkg-manager](https://github.com/itsPLK/ps5-pkg-manager) v1.5.1
+  (GPLv3): the Packages view and installed-version comparison.
+- [igorwojda/ps5-disk-space-analyzer](https://github.com/igorwojda/ps5-disk-space-analyzer)
+  v1.6.2 (GPLv3): Storage's biggest files and folders.
+- [leolobato/playden-ps5](https://github.com/leolobato/playden-ps5) v0.13.0
+  (GPLv3): uninstalling titles through the system installer.
+- [drakmor/fan_target](https://github.com/drakmor/fan_target) (GPLv3) and
+  [ItsJokerZz/nexHEN](https://github.com/ItsJokerZz/nexHEN) v1.05 (GPLv3):
+  the fan target device interface.
 
 These projects are credited as the original public work in areas BFpilot
 also implements, following the credits in
