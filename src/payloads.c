@@ -1101,6 +1101,7 @@ static int catalog_request(const http_request_t *req) {
   rc = bfpilot_catalog_parse(body, body_size, &cat, perr, sizeof(perr));
   free(doc);
   if(rc) return ex_send_error(req, 502, perr);
+  bfpilot_catalog_set_base(&cat, src.url);
   jw_buf b = {0};
   jw_raw(&b, "{\"ok\":true,\"source\":");
   jw_str(&b, src.name);
@@ -1167,6 +1168,7 @@ static int icons_request(const http_request_t *req) {
   int rc = bfpilot_catalog_parse(body, body_size, &cat, perr, sizeof(perr));
   free(doc);
   if(rc) return ex_send_error(req, 502, perr);
+  bfpilot_catalog_set_base(&cat, src.url);
   char icons_url[1024];
   snprintf(icons_url, sizeof(icons_url), "%s", cat.icons_url);
   bfpilot_catalog_free(&cat);

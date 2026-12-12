@@ -9,7 +9,29 @@ static int failures;
 #define LT(a, b) CHECK(bfpilot_version_compare(a, b) < 0 && bfpilot_version_compare(b, a) > 0)
 #define EQ(a, b) CHECK(bfpilot_version_compare(a, b) == 0)
 
+/* icons_url as written in the catalog -> as resolved against base ("" = dropped). */
+static void icons(const char *ref, const char *base, const char *want) {
+  char doc[1024];
+  snprintf(doc, sizeof(doc), "{\"icons_url\":\"%s\",\"payloads\":[]}", ref);
+  bfpilot_catalog_t c; char err[128];
+  if(bfpilot_catalog_parse(doc, strlen(doc), &c, err, sizeof(err))) { CHECK(!"parse"); return; }
+  bfpilot_catalog_set_base(&c, base);
+  if(strcmp(c.icons_url, want)) { printf("FAIL icons %s -> '%s' (want '%s')\n", ref, c.icons_url, want); failures++; }
+  bfpilot_catalog_free(&c);
+}
+
 int main(void) {
+  const char *plk = "https://itsplk.github.io/ps5-payloads-mirror/payloads_v2.json";
+  icons("icons.json", plk, "https://itsplk.github.io/ps5-payloads-mirror/icons.json"); /* PLK's real form */
+  icons("sub/i.json", plk, "https://itsplk.github.io/ps5-payloads-mirror/sub/i.json");
+  icons("/i.json", plk, "https://itsplk.github.io/i.json");
+  icons("icons.json", "https://h.example/list.json?x=1", "https://h.example/icons.json");
+  icons("https://cdn.example/i.json", plk, "https://cdn.example/i.json");
+  icons("//evil.example/i.json", plk, "");
+  icons("javascript:alert(1)", plk, "");
+  icons("http://x/i.json", plk, "");
+  icons("a b.json", plk, "");
+  icons("a\\\\b.json", plk, "");
   LT("1.2", "1.10"); LT("v1.2.0", "1.2.1"); LT("1.2-beta", "1.2"); LT("1.2", "1.2.1");
   LT("1.2a", "1.2b"); LT("0.9", "1.0"); LT("1.0-alpha", "1.0-beta"); LT("2.0-rc1", "2.0");
   LT("1.0.0-beta6", "1.0.0"); LT("1.0-beta", "1.0.0"); LT("", "1"); LT("1.9", "1.10-alpha");

@@ -72,6 +72,40 @@ static int parse_item(const jl_doc *d, const jl_node *n, bfpilot_catalog_item_t 
   return 0;
 }
 
+/* A path such as "icons.json", "sub/icons.json" or "/x/icons.json": no
+ * scheme, no "//" host part, no backslashes, spaces or control bytes. */
+static int relative_ref_ok(const char *ref) {
+  if(!ref[0] || !strncmp(ref, "//", 2) || strlen(ref) >= 512) return 0;
+  size_t colon = strcspn(ref, ":"), slash = strcspn(ref, "/");
+  if(ref[colon] && colon < slash) return 0;
+  for(const unsigned char *c = (const unsigned char *)ref; *c; c++)
+    if(*c <= 0x20 || *c == 0x7f || *c == '\\') return 0;
+  return 1;
+}
+
+void bfpilot_catalog_set_base(bfpilot_catalog_t *cat, const char *catalog_url) {
+  const char *ref = cat->icons_url;
+  if(!ref[0] || bfpilot_https_url_allowed(ref, BFPILOT_HTTPS_ANY)) return;
+  char out[sizeof(cat->icons_url)];
+  size_t keep;
+  if(ref[0] == '/') {
+    const char *host = strstr(catalog_url, "://");
+    keep = host ? (size_t)(host + 3 - catalog_url) + strcspn(host + 3, "/?#") : 0;
+  } else {
+    size_t end = strcspn(catalog_url, "?#");
+    keep = end;
+    while(keep && catalog_url[keep - 1] != '/') keep--;
+  }
+  if(!keep || keep + strlen(ref) >= sizeof(out)) {
+    cat->icons_url[0] = 0;
+    return;
+  }
+  memcpy(out, catalog_url, keep);
+  snprintf(out + keep, sizeof(out) - keep, "%s", ref);
+  if(bfpilot_https_url_allowed(out, BFPILOT_HTTPS_ANY)) memcpy(cat->icons_url, out, sizeof(out));
+  else cat->icons_url[0] = 0;
+}
+
 int bfpilot_catalog_parse(const char *text, size_t size, bfpilot_catalog_t *out,
                           char *error, size_t error_size) {
   memset(out, 0, sizeof(*out));
@@ -92,7 +126,10 @@ int bfpilot_catalog_parse(const char *text, size_t size, bfpilot_catalog_t *out,
     list = jl_get(&d, root, "payloads");
     jl_get_string(&d, root, "name", out->name, sizeof(out->name));
     jl_get_string(&d, root, "icons_url", out->icons_url, sizeof(out->icons_url));
-    if(out->icons_url[0] && !bfpilot_https_url_allowed(out->icons_url, BFPILOT_HTTPS_ANY))
+    /* Absolute https, or a plain path relative to the catalog (PLK's mirror
+     * uses "icons.json"); see bfpilot_catalog_set_base. */
+    if(out->icons_url[0] && !bfpilot_https_url_allowed(out->icons_url, BFPILOT_HTTPS_ANY) &&
+       !relative_ref_ok(out->icons_url))
       out->icons_url[0] = 0;
   }
   if(!list || list->type != JL_ARRAY) {

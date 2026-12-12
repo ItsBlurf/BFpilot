@@ -67,7 +67,7 @@ static int github_dns_pin(const char *url, struct curl_slist **resolve, bfpilot_
   char ip[64], entry[340];
   int rc = bfpilot_github_dns_lookup(host, ip, sizeof(ip));
   if(rc) {
-    snprintf(info->error, sizeof(info->error), "GitHub-only DNS could not look up %s (%s)", host,
+    snprintf(info->error, sizeof(info->error), "GitHub-only DNS could not look up %.64s (%s)", host,
              rc == -ETIMEDOUT ? "no answer from 1.1.1.1 or 8.8.8.8" : rc == -ENOENT ? "no such name" : "failed");
     return -EIO;
   }

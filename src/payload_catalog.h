@@ -41,6 +41,10 @@ typedef struct bfpilot_catalog {
 /* Parse a catalog document. 0 or negative errno; *error describes the problem. */
 int bfpilot_catalog_parse(const char *text, size_t size, bfpilot_catalog_t *out,
                           char *error, size_t error_size);
+
+/* Resolve a relative icons_url against the catalog's own https URL (or
+ * clear it). Call after bfpilot_catalog_parse. */
+void bfpilot_catalog_set_base(bfpilot_catalog_t *cat, const char *catalog_url);
 void bfpilot_catalog_free(bfpilot_catalog_t *catalog);
 
 /* Version ordering lives in version_compare.h. */

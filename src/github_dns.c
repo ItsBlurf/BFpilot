@@ -6,6 +6,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -18,7 +19,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "extras_util.h"
 #include "json_lite.h"
 #include "paths.h"
 #include "random_bytes.h"
@@ -45,22 +45,28 @@ int bfpilot_github_dns_host(const char *host) {
 }
 
 int bfpilot_github_dns_enabled(void) {
-  char *text = NULL;
-  size_t size = 0;
-  if(ex_read_file(GHDNS_PATH, 1024, &text, &size)) return 0;
+  char text[256];
+  int fd = open(GHDNS_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if(fd < 0) return 0;
+  ssize_t n = read(fd, text, sizeof(text) - 1);
+  close(fd);
+  if(n <= 0) return 0;
   int on = 0;
   jl_doc d;
-  if(!jl_parse(&d, text, size, 8)) on = jl_get_bool(&d, jl_root(&d), "enabled", 0);
+  if(!jl_parse(&d, text, (size_t)n, 8)) on = jl_get_bool(&d, jl_root(&d), "enabled", 0);
   jl_free(&d);
-  free(text);
   return on;
 }
 
 int bfpilot_github_dns_set(int enabled) {
-  jw_buf b = {0};
-  jw_fmt(&b, "{\"enabled\":%s}", enabled ? "true" : "false");
-  int rc = ex_write_json_atomic(GHDNS_PATH, &b);
-  jw_free(&b);
+  char text[32];
+  int len = snprintf(text, sizeof(text), "{\"enabled\":%s}\n", enabled ? "true" : "false");
+  int fd = open(GHDNS_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+  if(fd < 0) return -errno;
+  int rc = write(fd, text, (size_t)len) == len && !fsync(fd) ? 0 : -EIO;
+  if(close(fd) && !rc) rc = -EIO;
+  if(!rc && rename(GHDNS_PATH ".tmp", GHDNS_PATH)) rc = -errno;
+  if(rc) unlink(GHDNS_PATH ".tmp");
   return rc;
 }
 

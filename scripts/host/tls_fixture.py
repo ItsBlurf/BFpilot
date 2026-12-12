@@ -73,7 +73,7 @@ def release(repo, tag, assets, published="2026-12-01T10:00:00Z", body="Notes"):
 
 
 def catalog():
-    return {"name": "Fixture catalog", "icons_url": "https://catalog.example/icons.json",
+    return {"name": "Fixture catalog", "icons_url": "icons.json",  # relative, as PLK's mirror writes it
             "payloads": [
                 {"id": "hello", "name": "Hello", "filename": "hello.elf", "version": "1.2.0",
                  "url": "https://catalog.example/files/hello.elf", "checksum": SHA["hello.elf"],
@@ -212,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, catalog())
             if u.path == "/array.json":
                 return self.send(200, catalog()["payloads"][:2])
-            if u.path == "/icons.json":
+            if u.path in ("/icons.json", "/ps5-payloads-mirror/icons.json"):
                 return self.send(200, {"icons": {"hello": "data:image/png;base64,iVBORw0KGgo="}})
             if u.path.startswith("/files/"):
                 name = u.path.rsplit("/", 1)[-1]
