@@ -197,8 +197,31 @@ signalled = {line.split()[0] for line in sig.splitlines() if line.strip()}
 check(not signalled & {str(loader["pid"]), str(system["pid"]), "1", "55", "57", "75"},
       "no signal reached protected processes")
 
-# Another tool starting a payload right after ours: neither may be called ours.
+# A payload that renames itself right away is still ours.
+def rename_new():
+    time.sleep(0.35)
+    rows = open(proc_table).read().splitlines(keepends=True)
+    last = rows[-1].split()
+    last[4] = "nanodns.elf"
+    open(proc_table, "w").write("".join(rows[:-1]) + " ".join(last) + "\n")
 import threading
+t = threading.Thread(target=rename_new)
+t.start()
+call("/api/payloads/launch", post=True, name="receipt.elf")
+t.join()
+_, j = call("/api/system/processes")
+renamed = [p for p in j["processes"] if p["name"] == "nanodns.elf"]
+check(len(renamed) == 1 and renamed[0]["kind"] == "started" and renamed[0]["label"] == "receipt.elf", "renamed payload keeps its label")
+call("/api/system/processes/stop", post=True, pid=renamed[0]["pid"])
+# BFpilot's own named helpers are recognised and protected.
+with open(proc_table, "a") as f:
+    f.write("991 100 0 2048 bfpilot-7zip term\n")
+_, j = call("/api/system/processes")
+check([p["kind"] for p in j["processes"] if p["pid"] == 991] == ["helper"], "archive helper recognised by name")
+s, _ = call("/api/system/processes/stop", post=True, pid=991, foreign=1)
+check(s == 403, "archive helper cannot be stopped")
+
+# Another tool starting a payload right after ours: neither may be called ours.
 def second_launch():
     time.sleep(0.35)
     with open(os.path.join(FAKE, "procs.txt"), "a") as f:

@@ -37,100 +37,11 @@ static int name_is_payload(const char *name) {
   return n >= 4 && !strcmp(name + n - 4, ".elf");
 }
 
-static int snapshot_pids(int **out) {
-  bfpilot_proc_t *list = calloc(PROC_MAX, sizeof(*list));
-  if(!list) return -ENOMEM;
-  int n = bfpilot_platform_processes(list, PROC_MAX);
-  if(n < 0) { free(list); return n; }
-  int *pids = calloc((size_t)n + 1, sizeof(int));
-  if(!pids) { free(list); return -ENOMEM; }
-  for(int i = 0; i < n; i++) pids[i] = list[i].pid;
-  free(list);
-  *out = pids;
-  return n;
+/* Helpers of BFpilot that name themselves when they start (the archive and
+ * package source services). The package worker keeps the loader's name. */
+static int name_is_own_helper(const char *name) {
+  return !strcmp(name, "bfpilot-7zip") || !strcmp(name, "bf-pkg-source.elf");
 }
-
-void bfpilot_proc_launch_begin(bfpilot_launch_mark_t *mark) {
-  memset(mark, 0, sizeof(*mark));
-  /* One launch at a time so before/after windows never overlap. */
-  pthread_mutex_lock(&launch_lock);
-  int n = snapshot_pids(&mark->pids);
-  if(n >= 0) { mark->count = n; mark->valid = 1; }
-}
-
-static int same_process(const bfpilot_proc_t *a, const bfpilot_proc_t *b) {
-  return a->pid == b->pid && a->started_us && a->started_us == b->started_us &&
-         a->uid == b->uid && !strcmp(a->name, b->name);
-}
-
-static void remember(const bfpilot_proc_t *p, const char *label, int helper) {
-  pthread_mutex_lock(&attr_lock);
-  for(int i = 0; i < ATTR_MAX; i++)
-    if(attrs[i].process.pid == p->pid) attrs[i].process.pid = 0;
-  attribution_t *a = &attrs[attr_next];
-  attr_next = (attr_next + 1) % ATTR_MAX;
-  a->process = *p;
-  a->helper = helper;
-  snprintf(a->label, sizeof(a->label), "%s", label ? label : "payload");
-  pthread_mutex_unlock(&attr_lock);
-  bfpilot_log("processes: pid %d attributed to BFpilot launch (%s%s)", p->pid, label ? label : "payload",
-              helper ? ", helper" : "");
-}
-
-void bfpilot_proc_launch_end(bfpilot_launch_mark_t *mark, const char *label, int helper, int sent) {
-  if(mark->valid && sent) {
-    bfpilot_proc_t *list = calloc(PROC_MAX, sizeof(*list));
-    int found = 0;
-    /* The loader reports no pid, so ours is the only new payload.elf. It has to
-     * stay the only one, and the same one, for a moment: if another tool starts
-     * a payload too, neither gets the label and Stop asks twice. */
-    bfpilot_proc_t ours = {0};
-    int settled = 0;
-    for(int waited = 0; list && waited <= ATTR_WINDOW_MS + ATTR_SETTLE_MS; waited += 250) {
-      if(waited) usleep(250 * 1000);
-      int n = bfpilot_platform_processes(list, PROC_MAX);
-      const bfpilot_proc_t *candidate = NULL;
-      found = 0;
-      for(int i = 0; i < n; i++) {
-        int known = 0;
-        for(int j = 0; j < mark->count && !known; j++) known = mark->pids[j] == list[i].pid;
-        if(!known && list[i].started_us && !strcmp(list[i].name, "payload.elf")) {
-          candidate = &list[i];
-          found++;
-        }
-      }
-      if(found > 1) { bfpilot_log("processes: ambiguous launch, %d new payload processes", found); break; }
-      if(!ours.pid) {
-        if(found) ours = *candidate;
-        else if(waited >= ATTR_WINDOW_MS) break;
-        continue;
-      }
-      if(!found || !same_process(&ours, candidate)) break; /* ended or replaced */
-      settled += 250;
-      if(settled >= ATTR_SETTLE_MS) { remember(&ours, label, helper); break; }
-    }
-    free(list);
-  }
-  free(mark->pids);
-  mark->pids = NULL;
-  pthread_mutex_unlock(&launch_lock);
-}
-
-static int attribution(const bfpilot_proc_t *p, char *label, size_t label_size, int *helper) {
-  int found = 0;
-  pthread_mutex_lock(&attr_lock);
-  for(int i = 0; i < ATTR_MAX; i++) {
-    if(!same_process(&attrs[i].process, p)) continue;
-    snprintf(label, label_size, "%s", attrs[i].label);
-    if(helper) *helper = attrs[i].helper;
-    found = 1;
-  }
-  pthread_mutex_unlock(&attr_lock);
-  return found;
-}
-
-enum { KIND_SELF, KIND_HELPER, KIND_LOADER, KIND_OURS, KIND_PAYLOAD, KIND_SYSTEM };
-static const char *const kind_names[] = {"bfpilot", "helper", "loader", "started", "payload", "system"};
 
 /* The loader and the usual loader-hosted services keep the console usable. */
 static int name_is_loader(const char *name) {
@@ -166,12 +77,115 @@ static int is_payload(const bfpilot_proc_t *list, int n, const bfpilot_proc_t *p
   return depth < 4 && is_payload(list, n, parent, depth + 1);
 }
 
+static int snapshot_pids(int **out) {
+  bfpilot_proc_t *list = calloc(PROC_MAX, sizeof(*list));
+  if(!list) return -ENOMEM;
+  int n = bfpilot_platform_processes(list, PROC_MAX);
+  if(n < 0) { free(list); return n; }
+  int *pids = calloc((size_t)n + 1, sizeof(int));
+  if(!pids) { free(list); return -ENOMEM; }
+  for(int i = 0; i < n; i++) pids[i] = list[i].pid;
+  free(list);
+  *out = pids;
+  return n;
+}
+
+void bfpilot_proc_launch_begin(bfpilot_launch_mark_t *mark) {
+  memset(mark, 0, sizeof(*mark));
+  /* One launch at a time so before/after windows never overlap. */
+  pthread_mutex_lock(&launch_lock);
+  int n = snapshot_pids(&mark->pids);
+  if(n >= 0) { mark->count = n; mark->valid = 1; }
+}
+
+/* A payload may rename itself after it starts; pid and start time stay. */
+static int same_start(const bfpilot_proc_t *a, const bfpilot_proc_t *b) {
+  return a->pid == b->pid && a->started_us && a->started_us == b->started_us;
+}
+
+static int same_process(const bfpilot_proc_t *a, const bfpilot_proc_t *b) {
+  return same_start(a, b) && a->uid == b->uid && !strcmp(a->name, b->name);
+}
+
+static void remember(const bfpilot_proc_t *p, const char *label, int helper) {
+  pthread_mutex_lock(&attr_lock);
+  for(int i = 0; i < ATTR_MAX; i++)
+    if(attrs[i].process.pid == p->pid) attrs[i].process.pid = 0;
+  attribution_t *a = &attrs[attr_next];
+  attr_next = (attr_next + 1) % ATTR_MAX;
+  a->process = *p;
+  a->helper = helper;
+  snprintf(a->label, sizeof(a->label), "%s", label ? label : "payload");
+  pthread_mutex_unlock(&attr_lock);
+  bfpilot_log("processes: pid %d attributed to BFpilot launch (%s%s)", p->pid, label ? label : "payload",
+              helper ? ", helper" : "");
+}
+
+void bfpilot_proc_launch_end(bfpilot_launch_mark_t *mark, const char *label, int helper, int sent) {
+  if(mark->valid && sent) {
+    bfpilot_proc_t *list = calloc(PROC_MAX, sizeof(*list));
+    int found = 0;
+    /* The loader reports no pid, so ours is the only new payload. It has to
+     * stay the only one, and the same one, for a moment: if another tool starts
+     * a payload too, neither gets the label and Stop asks twice. */
+    bfpilot_proc_t ours = {0};
+    int settled = 0;
+    for(int waited = 0; list && waited <= ATTR_WINDOW_MS + ATTR_SETTLE_MS; waited += 250) {
+      if(waited) usleep(250 * 1000);
+      int n = bfpilot_platform_processes(list, PROC_MAX);
+      const bfpilot_proc_t *candidate = NULL;
+      int own_helper = 0;
+      found = 0;
+      for(int i = 0; i < n; i++) {
+        int known = 0;
+        for(int j = 0; j < mark->count && !known; j++) known = mark->pids[j] == list[i].pid;
+        if(known || !list[i].started_us) continue;
+        if(name_is_own_helper(list[i].name)) { own_helper = 1; continue; }
+        if(!is_payload(list, n, &list[i], 0)) continue;
+        candidate = &list[i];
+        found++;
+      }
+      if(helper && own_helper) break; /* recognised by its name from now on */
+      if(found > 1) { bfpilot_log("processes: ambiguous launch, %d new payload processes", found); break; }
+      if(!ours.pid) {
+        if(found) ours = *candidate;
+        else if(waited >= ATTR_WINDOW_MS) break;
+        continue;
+      }
+      if(!found || !same_start(&ours, candidate)) break; /* ended or replaced */
+      settled += 250;
+      if(settled >= ATTR_SETTLE_MS) { remember(&ours, label, helper); break; }
+    }
+    free(list);
+  }
+  free(mark->pids);
+  mark->pids = NULL;
+  pthread_mutex_unlock(&launch_lock);
+}
+
+static int attribution(const bfpilot_proc_t *p, char *label, size_t label_size, int *helper) {
+  int found = 0;
+  pthread_mutex_lock(&attr_lock);
+  for(int i = 0; i < ATTR_MAX; i++) {
+    if(!same_start(&attrs[i].process, p)) continue;
+    snprintf(label, label_size, "%s", attrs[i].label);
+    if(helper) *helper = attrs[i].helper;
+    found = 1;
+  }
+  pthread_mutex_unlock(&attr_lock);
+  return found;
+}
+
+enum { KIND_SELF, KIND_HELPER, KIND_LOADER, KIND_OURS, KIND_PAYLOAD, KIND_SYSTEM };
+static const char *const kind_names[] = {"bfpilot", "helper", "loader", "started", "payload", "system"};
+
 static int classify(const bfpilot_proc_t *list, int n, const bfpilot_proc_t *p, char *label, size_t label_size) {
   int helper = 0;
   label[0] = 0;
   if(p->pid == getpid()) return KIND_SELF;
   if(p->pid <= 1 || p->ppid <= 0 || name_is_sony(p->name)) return KIND_SYSTEM;
   if(name_is_loader(p->name)) return KIND_LOADER;
+  if(name_is_own_helper(p->name)) return KIND_HELPER;
   if(!is_payload(list, n, p, 0)) return KIND_SYSTEM;
   if(attribution(p, label, label_size, &helper)) return helper ? KIND_HELPER : KIND_OURS;
   return KIND_PAYLOAD;
