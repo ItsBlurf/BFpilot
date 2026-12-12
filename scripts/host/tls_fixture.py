@@ -62,7 +62,7 @@ def release(repo, tag, assets, published="2026-12-01T10:00:00Z", body="Notes"):
     for i, name in enumerate(assets):
         out.append({
             "name": name, "size": len(PAYLOADS[name]),
-            "url": f"https://api.github.com/repos/{owner_repo}/releases/assets/{1000 + i}",
+            "url": f"https://api.github.com/repos/{owner_repo}/releases/assets/{1000 + list(PAYLOADS).index(name)}",
             "browser_download_url": f"https://github.com/{owner_repo}/releases/download/{tag}/{name}",
             "digest": f"sha256:{SHA[name]}",
         })
@@ -156,10 +156,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404, {"message": "Not Found"}, headers=rl)
             if len(parts) == 6 and parts[3] == "releases" and parts[4] == "assets":
                 idx = int(parts[5]) - 1000
-                names = ["hello.elf", "tool.bin"]
+                names = list(PAYLOADS)
                 name = names[idx] if 0 <= idx < len(names) else None
                 if not name or "octet-stream" not in (self.headers.get("Accept") or ""):
                     return self.send(404, {"message": "Not Found"})
+                if mode.get("evilredirect"):
+                    return self.send(302, b"", headers={"Location": f"https://evil.example/{name}"})
+                if mode.get("httpredirect"):
+                    return self.send(302, b"", headers={"Location": f"http://objects.githubusercontent.com/{name}"})
                 return self.send(302, b"", headers={
                     "Location": f"https://objects.githubusercontent.com/blob/{name}"})
             return self.send(404, {"message": "Not Found"}, headers=rl)

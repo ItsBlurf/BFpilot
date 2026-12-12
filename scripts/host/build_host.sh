@@ -7,6 +7,11 @@ repo="$(cd "$(dirname "$0")/../.." && pwd)"
 out="${1:-/tmp/bfhost}"
 mkdir -p "$out/obj" "$out/gen/assets" "$out/build/internal" "$out/assets-app"
 cd "$out"
+# .incbin paths (CA bundle) resolve from the build directory.
+ln -sfn "$repo/third_party" "$out/third_party"
+# HTTPS: curl + mbedTLS built by scripts/build_net_curl.sh host ... --tls
+tls="${BFPILOT_HOST_TLS_PREFIX:-/tmp/bf-host-curl}"
+[ -f "$tls/lib/libcurl.a" ] || { echo "missing TLS curl at $tls" >&2; exit 1; }
 # Embedded helper ELFs are not used on the host: empty placeholders feed .incbin.
 for f in build/internal/bfpilot-pkg-worker.elf build/internal/bfpilot-full-archive.elf \
          build/internal/bfpilot-pkg-source.elf build/internal/bfpilot-archive.elf; do : > "$f"; done
@@ -17,13 +22,14 @@ for a in "$repo"/assets/*; do
 done
 cflags=(-std=gnu11 -O1 -g -Wall -Werror -Wno-unused-function -Wno-unused-result -Wno-format-truncation -Wno-stringop-truncation -Wno-misleading-indentation -D_GNU_SOURCE -DBFPILOT_HOST_BUILD=1
   -DBFPILOT_ENABLE_NET_READ=1 -DVERSION_TAG='"bfpilot-v0.5.0"' -DBUILD_VERSION='"v0.5.0-host"'
-  -DBFPILOT_SDK_PATH='"host"' -I"$repo/scripts/host/shim" -I"$repo/src"
+  -DBFPILOT_SDK_PATH='"host"' -DBFPILOT_ENABLE_HTTPS=1 -I"$tls/include" -I"$repo/scripts/host/shim" -I"$repo/src"
   -I"$repo/third_party/libsmb2/include" -I"$repo/third_party/yxml")
 srcs=(lite_main boot_marker diag websrv_lite asset fs mime notify search transfer
   archive_batch_codec archive_batch_store archive_merge text_format payload_launch tile_bootstrap
   path_ops tree_chmod tree_walk staging fs_at url_codec full_archive_client smb remote_io remote_walk
   pkg_install pkg_queue_store pkg_file pkg_remote pkg_worker_client pkg_source_client
-  pkg_source_codec pkg_source_wire_io net_io net_records)
+  pkg_source_codec pkg_source_wire_io net_io net_records
+  json_lite https_fetch extras_util extras_routes payload_catalog payloads processes)
 extra_srcs=(${BFPILOT_HOST_EXTRA_SRCS:-})
 objs=()
 for s in "${srcs[@]}" "${extra_srcs[@]}"; do
@@ -45,5 +51,5 @@ if [ ! -f "$out/smb/libsmb2.a" ]; then
   cmake --build "$out/smb-build" -j"$(nproc)" >/dev/null
   mkdir -p "$out/smb"; cp "$(find "$out/smb-build" -name libsmb2.a | head -1)" "$out/smb/libsmb2.a"
 fi
-gcc "${objs[@]}" "$out/smb/libsmb2.a" ${BFPILOT_HOST_LIBS:--lcurl} -pthread -o "$out/bfpilot-host"
+gcc "${objs[@]}" "$out/smb/libsmb2.a" "$tls/lib/libcurl.a" "$tls/lib/libmbedtls.a" "$tls/lib/libmbedx509.a" "$tls/lib/libmbedcrypto.a" -pthread -o "$out/bfpilot-host"
 echo "built $out/bfpilot-host"

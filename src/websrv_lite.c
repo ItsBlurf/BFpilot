@@ -25,6 +25,7 @@
 #include "asset.h"
 #include "appinst_direct.h"
 #include "diag.h"
+#include "extras_routes.h"
 #include "fs.h"
 #include "listener_start.h"
 #include "path_ops.h"
@@ -802,6 +803,9 @@ dispatch_request(const http_request_t *req, const char *initial_body,
   int ntfs_result;
   if (bfpilot_ntfs_route(req, &ntfs_result)) return ntfs_result;
 #endif
+  int extras_result;
+  if(bfpilot_extras_route(req, initial_body, initial_size, content_size, &extras_result))
+    return extras_result;
   if(!strcmp(req->method, "GET") || !strcmp(req->method, "HEAD")) {
     if(!strcmp(req->path, "/") || !strcmp(req->path, "/files") ||
        !strcmp(req->path, "/index.html")) {

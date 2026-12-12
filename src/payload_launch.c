@@ -19,6 +19,7 @@
 #include "diag.h"
 #include "notify.h"
 #include "payload_launch.h"
+#include "processes.h"
 #include "paths.h"
 #include "remote_io.h"
 #include "smb.h"
@@ -93,8 +94,8 @@ connect_elfldr_once(void) {
   return sock;
 }
 
-int
-bfpilot_launch_payload_memory(const void *data, size_t size,
+static int
+launch_payload_memory_raw(const void *data, size_t size,
                               const char *label) {
   if(!data || size < 4 || size > (size_t)(64U * 1024U * 1024U)) {
     return -EINVAL;
@@ -190,8 +191,8 @@ static int remote_payload_snapshot(const char *path) {
 
 static pthread_mutex_t remote_launch_mutex=PTHREAD_MUTEX_INITIALIZER;
 
-int
-bfpilot_launch_payload_path(const char *path) {
+static int
+launch_payload_path_raw(const char *path) {
   struct stat st;
   int fd = -1;
   int sock = -1;
@@ -305,4 +306,25 @@ bfpilot_launch_request(const http_request_t *req) {
              "{\"ok\":true,\"port\":%d}", BFPILOT_ELFLDR_PORT);
   }
   return websrv_send_text(req->fd, 200, "application/json", body);
+}
+
+/* Every launch is bracketed so the Running list can say what BFpilot started. */
+int
+bfpilot_launch_payload_path(const char *path) {
+  bfpilot_launch_mark_t mark;
+  bfpilot_proc_launch_begin(&mark);
+  int rc = launch_payload_path_raw(path);
+  const char *base = path ? strrchr(path, '/') : NULL;
+  bfpilot_proc_launch_end(&mark, base ? base + 1 : path, 0, rc == 0);
+  return rc;
+}
+
+int
+bfpilot_launch_payload_memory(const void *data, size_t size,
+                              const char *label) {
+  bfpilot_launch_mark_t mark;
+  bfpilot_proc_launch_begin(&mark);
+  int rc = launch_payload_memory_raw(data, size, label);
+  bfpilot_proc_launch_end(&mark, label, 1, rc == 0);
+  return rc;
 }

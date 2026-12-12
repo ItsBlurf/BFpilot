@@ -30,9 +30,10 @@
 #include "appinst_pkg_abi.h"
 #include "pkg_worker_uri.h"
 #include "firmware.h"
+#include "title_id.h"
 
 #define PKG_WORKER_PORT 9041
-#define PKG_WORKER_PROTOCOL "BFPKG/2"
+#define PKG_WORKER_PROTOCOL "BFPKG/3"
 #define PKG_PATH_CAPACITY 1040
 #define INIT_TIMEOUT_SECONDS 10
 #define INIT_TIMEOUT_SENTINEL (-0xDEAD)
@@ -40,6 +41,11 @@
 #define PS5_SYSTEM_INSTALL_AUTHID UINT64_C(0x4801000000000013)
 
 int sceAppInstUtilInitialize(void);
+int sceAppInstUtilAppUnInstall(const char *title_id);
+int sceAppInstUtilAppUnInstallPat(const char *title_id);
+int sceAppInstUtilAppUnInstallAddcont(const char *title_id, const char *label);
+int sceLncUtilGetAppIdOfRunningBigApp(void);
+int sceLncUtilKillApp(int app_id);
 int sceAppInstUtilInstallByPackage(const appinst_metadata_t *,
                                    appinst_pkg_info_t *,
                                    appinst_playgo_info_t *);
@@ -323,6 +329,35 @@ main(void) {
             snprintf(response, sizeof(response), "ERR INSTALL 0x%08X",
                      (unsigned)rc);
           }
+        }
+      } else if(!strncmp(request, "UNINSTALL ", 10)) {
+        /* UNINSTALL APP|PATCH <TITLEID> or UNINSTALL ADDCONT <TITLEID> <LABEL> */
+        char kind[8] = "", id[16] = "", label[40] = "", extra[4] = "";
+        int fields = sscanf(request + 10, "%7s %15s %39s %3s", kind, id, label, extra);
+        int is_addon = !strcmp(kind, "ADDCONT");
+        int valid = bfpilot_title_id_valid(id) &&
+                    ((fields == 2 && (!strcmp(kind, "APP") || !strcmp(kind, "PATCH"))) ||
+                     (fields == 3 && is_addon && bfpilot_addon_label_valid(label)));
+        int init_rc = valid ? wait_for_appinst_initialize(INIT_TIMEOUT_SECONDS) : 0;
+        if(!valid) {
+          snprintf(response, sizeof(response), "ERR PROTOCOL");
+        } else if(init_rc != 0) {
+          snprintf(response, sizeof(response), "ERR INIT 0x%08X", (unsigned)init_rc);
+        } else {
+          int rc = is_addon ? sceAppInstUtilAppUnInstallAddcont(id, label)
+                 : !strcmp(kind, "PATCH") ? sceAppInstUtilAppUnInstallPat(id)
+                 : sceAppInstUtilAppUnInstall(id);
+          if(rc == 0) snprintf(response, sizeof(response), "OK UNINSTALL %s", id);
+          else snprintf(response, sizeof(response), "ERR UNINSTALL 0x%08X", (unsigned)rc);
+        }
+      } else if(!strcmp(request, "CLOSEAPP")) {
+        int app = sceLncUtilGetAppIdOfRunningBigApp();
+        if(app <= 0) {
+          snprintf(response, sizeof(response), "ERR NOAPP");
+        } else {
+          int rc = sceLncUtilKillApp(app);
+          snprintf(response, sizeof(response), rc == 0 ? "OK CLOSEAPP 0x%08X" : "ERR CLOSEAPP 0x%08X",
+                   rc == 0 ? (unsigned)app : (unsigned)rc);
         }
       } else {
         snprintf(response, sizeof(response), "ERR PROTOCOL");

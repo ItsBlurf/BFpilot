@@ -12,6 +12,9 @@
 #include <unistd.h>
 
 #include "appinst_direct.h"
+#include "pkg_worker_client.h"
+#include "platform.h"
+#include "title_id.h"
 #include "diag.h"
 #include "payload_launch.h"
 #include "pkg_file.h"
@@ -22,7 +25,7 @@
 #include "remote_io.h"
 
 #define PKG_WORKER_PORT 9041
-#define PKG_WORKER_PROTOCOL "BFPKG/2"
+#define PKG_WORKER_PROTOCOL "BFPKG/3"
 #define PKG_WORKER_INIT_PENDING (-0xDEAD)
 
 #define INCASSET(name, file)                                                   \
@@ -135,7 +138,9 @@ worker_ping(bfpilot_appinst_result_t *result) {
   if(sscanf(response, "READY " PKG_WORKER_PROTOCOL
                      " fw=%d init=0x%x identity=%d",
             &major, &init, &identity) != 3) {
-    if (sscanf(response, "READY BFPKG/1 fw=%d init=0x%x identity=%d", &major, &init, &identity) == 3)
+    /* An older BFpilot's worker: retire it and start this build's copy. */
+    if (!strncmp(response, "READY BFPKG/", 12) &&
+        sscanf(response, "READY BFPKG/%*d fw=%d init=0x%x identity=%d", &major, &init, &identity) == 3)
       return -EPROTONOSUPPORT;
     bfpilot_log("pkg worker: unexpected handshake: %s", response);
     return -EPROTO;
@@ -299,4 +304,70 @@ bfpilot_appinst_install_pkg(const char *path, const char *content_name,
               path, result->firmware_major, result->authid_result,
               result->init_result, rc, result->content_id);
   return rc;
+}
+
+/* ---- 0.5.0: uninstall and close-app through the worker ---- */
+
+static int worker_simple(const char *request, int reply_seconds, char *response,
+                         size_t response_size, char *message, size_t message_size) {
+  bfpilot_appinst_result_t identity;
+  result_init(&identity);
+  int rc = ensure_worker(&identity);
+  if(rc != 0) {
+    snprintf(message, message_size, "The PKG helper is not ready (%d)", rc);
+    return rc < 0 ? rc : -EIO;
+  }
+  rc = worker_request_wait(request, response, response_size, NULL, reply_seconds);
+  if(rc != 0) snprintf(message, message_size, "The PKG helper did not answer (%d)", rc);
+  return rc;
+}
+
+int bfpilot_pkg_worker_uninstall(int kind, const char *title_id, const char *label,
+                                 int *sony_rc, char *message, size_t message_size) {
+  if(sony_rc) *sony_rc = 0;
+  const char *word = kind == BFPILOT_UNINSTALL_APP ? "APP"
+                   : kind == BFPILOT_UNINSTALL_PATCH ? "PATCH"
+                   : kind == BFPILOT_UNINSTALL_ADDCONT ? "ADDCONT" : NULL;
+  if(!word || !bfpilot_title_id_valid(title_id) ||
+     (kind == BFPILOT_UNINSTALL_ADDCONT) != (label && bfpilot_addon_label_valid(label))) {
+    snprintf(message, message_size, "Invalid title");
+    return -EINVAL;
+  }
+  char request[96], response[192];
+  if(kind == BFPILOT_UNINSTALL_ADDCONT) snprintf(request, sizeof(request), "UNINSTALL %s %s %s", word, title_id, label);
+  else snprintf(request, sizeof(request), "UNINSTALL %s %s", word, title_id);
+  int rc = worker_simple(request, 60, response, sizeof(response), message, message_size);
+  if(rc) return rc;
+  bfpilot_log("pkg worker: %s -> %s", request, response);
+  unsigned code = 0;
+  if(!strncmp(response, "OK UNINSTALL ", 13)) {
+    snprintf(message, message_size, "The console is removing %s", title_id);
+    return 0;
+  }
+  if(sscanf(response, "ERR UNINSTALL 0x%x", &code) == 1 || sscanf(response, "ERR INIT 0x%x", &code) == 1) {
+    if(sony_rc) *sony_rc = (int)code;
+    snprintf(message, message_size, "The console refused to uninstall %s (0x%08X). Nothing was deleted.",
+             title_id, code);
+    return -EREMOTEIO;
+  }
+  snprintf(message, message_size, "Unexpected helper answer");
+  return -EPROTO;
+}
+
+int bfpilot_pkg_worker_close_app(int *sony_rc, char *message, size_t message_size) {
+  if(sony_rc) *sony_rc = 0;
+  char response[192];
+  int rc = worker_simple("CLOSEAPP", 30, response, sizeof(response), message, message_size);
+  if(rc) return rc;
+  bfpilot_log("pkg worker: CLOSEAPP -> %s", response);
+  unsigned code = 0;
+  if(!strncmp(response, "OK CLOSEAPP", 11)) { snprintf(message, message_size, "Closed the running app"); return 0; }
+  if(!strcmp(response, "ERR NOAPP")) { snprintf(message, message_size, "No game or app is running"); return -ENOENT; }
+  if(sscanf(response, "ERR CLOSEAPP 0x%x", &code) == 1) {
+    if(sony_rc) *sony_rc = (int)code;
+    snprintf(message, message_size, "The console refused to close the app (0x%08X)", code);
+    return -EREMOTEIO;
+  }
+  snprintf(message, message_size, "Unexpected helper answer");
+  return -EPROTO;
 }

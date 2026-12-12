@@ -104,9 +104,11 @@ def main():
              "Too Deep", "01.000.000")
     # Payload files for the import/launch flows (not real ELFs; host launch is faked).
     os.makedirs(f"{root}/data/test/payload-src", exist_ok=True)
-    for name in ("hello.elf", "tool.bin", "script.js"):
+    for name in ("hello.elf", "tool.bin", "script.js", "receipt.elf"):
         with open(f"{root}/data/test/payload-src/{name}", "wb") as f:
             f.write(b"\x7fELF" + name.encode() + b"\x00" * 64)
+    with open(f"{root}/data/test/payload-src/notes.txt", "w") as f:
+        f.write("not a payload\n")
     # Some big files for the Storage "largest" view.
     os.makedirs(f"{root}/data/test/big/videos", exist_ok=True)
     for i, mb in enumerate((300, 120, 50)):

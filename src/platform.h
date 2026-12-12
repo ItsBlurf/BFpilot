@@ -1,0 +1,62 @@
+/*
+ * BFpilot - console-only operations used by the 0.5.0 extras.
+ *
+ * platform_ps5.c implements these on the console. The host test build links
+ * scripts/host/platform_fake.c instead, which keeps scriptable state in
+ * $BFPILOT_FAKE_DIR so every feature can be exercised on a PC first.
+ * All functions return 0 or a negative errno value unless noted.
+ */
+#pragma once
+
+#include <errno.h>
+#include <stddef.h>
+
+/* "The console refused" (FreeBSD has no EREMOTEIO; 121 is unused there). */
+#ifndef EREMOTEIO
+#define EREMOTEIO 121
+#endif
+#include <stdint.h>
+
+/* ---- fan (/dev/icc_fan) ---- */
+#define BFPILOT_FAN_OBJECT_SIZE 28
+#define BFPILOT_FAN_TARGET_BYTE 5
+
+/* GET the runtime autoservo object for selector 0 (ioctl 0xC01C8F08). */
+int bfpilot_platform_fan_get(uint8_t object[BFPILOT_FAN_OBJECT_SIZE]);
+/* SET a complete object (ioctl 0xC01C8F07). Callers only pass an object that
+ * was just read, with byte 5 changed. */
+int bfpilot_platform_fan_set(const uint8_t object[BFPILOT_FAN_OBJECT_SIZE]);
+/* Current fan duty in Q10 (1024 = 100%), ioctl 0xC0148F02. */
+int bfpilot_platform_fan_duty(unsigned *duty_q10);
+
+/* ---- temperatures ---- */
+int bfpilot_platform_cpu_temp(int *celsius);
+/* Sensor ids are probed from 0 upward; returns -ENOENT past the last one. */
+int bfpilot_platform_soc_temp(int sensor, int *celsius);
+
+/* ---- processes ---- */
+typedef struct bfpilot_proc {
+  int pid;
+  int ppid;
+  unsigned uid;
+  uint64_t rss_bytes;
+  char name[24];
+} bfpilot_proc_t;
+
+/* Fills up to max entries; returns the count (>= 0) or a negative errno. */
+int bfpilot_platform_processes(bfpilot_proc_t *out, int max);
+int bfpilot_platform_signal(int pid, int sig);
+/* 1 alive, 0 gone, negative errno when unknown. */
+int bfpilot_platform_alive(int pid);
+
+/* ---- boot identity ---- */
+/* kern.boottime: identical for every BFpilot start within one console boot. */
+int bfpilot_platform_boot_time(int64_t *sec, int64_t *usec);
+
+/* ---- titles (through the PKG worker, which holds installer identity) ---- */
+enum { BFPILOT_UNINSTALL_APP = 1, BFPILOT_UNINSTALL_PATCH, BFPILOT_UNINSTALL_ADDCONT };
+/* Asks the console to uninstall. *sony_rc receives the AppInstUtil result.
+ * Returns 0 when the console accepted the request (removal then continues
+ * in the background), -EREMOTEIO when it refused (see *sony_rc). */
+int bfpilot_platform_uninstall(int kind, const char *title_id, const char *label,
+                               int *sony_rc, char *message, size_t message_size);
