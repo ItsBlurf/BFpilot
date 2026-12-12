@@ -32,6 +32,7 @@
 #include "paths.h"
 #include "search.h"
 #include "tile_bootstrap.h"
+#include "extras_routes.h"
 #include "transfer.h"
 #include "version.h"
 #include "websrv.h"
@@ -304,6 +305,7 @@ on_web_ready(unsigned short port, void *arg) {
   if(!state->started) {
     bfpilot_notify("BFpilot started", url);
     state->started = 1;
+    bfpilot_extras_start();
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
     int archive_daemon_rc = bfpilot_archive_start_daemon();
     bfpilot_log("archive daemon start rc=%d", archive_daemon_rc);

@@ -10,8 +10,8 @@
 
 #define BFPILOT_PAYLOAD_DIR "/data/BFpilot/payloads"
 
-int bfpilot_payloads_route(const http_request_t *req, const char *initial_body,
-                           size_t initial_size, size_t content_size, int *handled);
+/* body: the request body (NUL-terminated, may be NULL). */
+int bfpilot_payloads_route(const http_request_t *req, const char *body, size_t body_size, int *handled);
 
 /* Launch a library file by name (used by autoload). 0 or negative errno. */
 int bfpilot_payloads_launch(const char *name);

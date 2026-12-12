@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "extras_util.h"
+#include "autoload.h"
 #include "payloads.h"
 #include "processes.h"
 
@@ -20,21 +21,22 @@ int bfpilot_extras_route(const http_request_t *req, const char *initial_body,
     *result = ex_send_error(req, 405, "method not allowed");
     return 1;
   }
-  /* Extras take their arguments from the query string; any body is read and
-   * dropped so the connection stays in step. */
+  /* Arguments come from the query string; settings that are lists arrive as
+   * a small JSON body. The body is always read so the connection stays in step. */
+  char *body = NULL;
   if(content_size) {
-    char *body = NULL;
     int rc = ex_read_body(req, initial_body, initial_size, content_size, 64 * 1024, &body);
-    free(body);
-    if(rc) { *result = ex_send_error(req, 413, "Request body is not accepted here"); return 1; }
+    if(rc) { free(body); *result = ex_send_error(req, 413, "Request body is too large"); return 1; }
   }
   int handled = 0;
-  *result = bfpilot_payloads_route(req, NULL, 0, 0, &handled);
-  if(handled) return 1;
-  *result = bfpilot_processes_route(req, &handled);
-  if(handled) return 1;
-  *result = ex_send_error(req, 404, "not found");
+  *result = bfpilot_payloads_route(req, body, content_size, &handled);
+  if(!handled) *result = bfpilot_autoload_route(req, body, content_size, &handled);
+  if(!handled) *result = bfpilot_processes_route(req, &handled);
+  if(!handled) *result = ex_send_error(req, 404, "not found");
+  free(body);
   return 1;
 }
 
-void bfpilot_extras_start(void) {}
+void bfpilot_extras_start(void) {
+  bfpilot_autoload_start();
+}

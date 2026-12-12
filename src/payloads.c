@@ -1332,9 +1332,8 @@ static int updates_request(const http_request_t *req) {
 
 /* ---------------------------------------------------------------- routing */
 
-int bfpilot_payloads_route(const http_request_t *req, const char *initial_body,
-                           size_t initial_size, size_t content_size, int *handled) {
-  (void)initial_body; (void)initial_size; (void)content_size;
+int bfpilot_payloads_route(const http_request_t *req, const char *body, size_t body_size, int *handled) {
+  (void)body; (void)body_size;
   *handled = 1;
   const char *p = req->path;
   int post = ex_is_post(req);
