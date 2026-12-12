@@ -109,17 +109,48 @@ int bfpilot_proc_attribution(int pid, char *label, size_t label_size, int *helpe
 enum { KIND_SELF, KIND_HELPER, KIND_LOADER, KIND_OURS, KIND_PAYLOAD, KIND_SYSTEM };
 static const char *const kind_names[] = {"bfpilot", "helper", "loader", "started", "payload", "system"};
 
-static int classify(const bfpilot_proc_t *p, char *label, size_t label_size) {
+/* The loader and the usual loader-hosted services keep the console usable. */
+static int name_is_loader(const char *name) {
+  static const char *const prefixes[] = {"elfldr", "websrv", "shsrv", "ftpsrv", "klogsrv",
+                                         "gdbsrv", "kstuff", "etaHEN", NULL};
+  for(int i = 0; prefixes[i]; i++)
+    if(!strncasecmp(name, prefixes[i], strlen(prefixes[i]))) return 1;
+  return 0;
+}
+
+/* Sony's own processes. Several system services are .elf files too
+ * (mini-syscore.elf, SceSysCore.elf, AgcCompositor.elf, orbis_audiod.elf,
+ * fs_cleaner.elf), so the name suffix alone never makes a payload. */
+static int name_is_sony(const char *name) {
+  return !strncmp(name, "Sce", 3) || !strncmp(name, "mini-syscore", 12);
+}
+
+static const bfpilot_proc_t *find_pid(const bfpilot_proc_t *list, int n, int pid) {
+  for(int i = 0; i < n; i++) if(list[i].pid == pid) return &list[i];
+  return NULL;
+}
+
+/* A payload is a .elf process that the loader (or another payload) started,
+ * or one that runs directly under the console's first process, as loader-
+ * started daemons do (seen on 11.60: pldmgr.elf, kstuff.elf under pid 1).
+ * Children of SceSysCore and everything else stay system processes. */
+static int is_payload(const bfpilot_proc_t *list, int n, const bfpilot_proc_t *p, int depth) {
+  if(p->pid <= 1 || p->ppid <= 0 || name_is_sony(p->name) || !name_is_payload(p->name)) return 0;
+  if(p->ppid == 1) return 1;
+  const bfpilot_proc_t *parent = find_pid(list, n, p->ppid);
+  if(!parent) return 0;
+  if(name_is_loader(parent->name)) return 1;
+  return depth < 4 && is_payload(list, n, parent, depth + 1);
+}
+
+static int classify(const bfpilot_proc_t *list, int n, const bfpilot_proc_t *p, char *label, size_t label_size) {
   int helper = 0;
   label[0] = 0;
   if(p->pid == getpid()) return KIND_SELF;
+  if(p->pid <= 1 || p->ppid <= 0 || name_is_sony(p->name)) return KIND_SYSTEM;
   if(bfpilot_proc_attribution(p->pid, label, label_size, &helper)) return helper ? KIND_HELPER : KIND_OURS;
-  /* The loader and the usual loader-hosted services keep the console usable. */
-  static const char *const protected_prefixes[] = {"elfldr", "websrv", "shsrv", "ftpsrv", "klogsrv",
-                                                   "gdbsrv", "kstuff", "etaHEN", NULL};
-  for(int i = 0; protected_prefixes[i]; i++)
-    if(!strncasecmp(p->name, protected_prefixes[i], strlen(protected_prefixes[i]))) return KIND_LOADER;
-  if(name_is_payload(p->name)) return KIND_PAYLOAD;
+  if(name_is_loader(p->name)) return KIND_LOADER;
+  if(is_payload(list, n, p, 0)) return KIND_PAYLOAD;
   return KIND_SYSTEM;
 }
 
@@ -134,7 +165,7 @@ static int list_request(const http_request_t *req) {
   int first = 1;
   for(int i = 0; i < n; i++) {
     char label[96];
-    int kind = classify(&list[i], label, sizeof(label));
+    int kind = classify(list, n, &list[i], label, sizeof(label));
     if(kind == KIND_SYSTEM && !show_system) continue;
     jw_raw(&b, first ? "{" : ",{");
     first = 0;
@@ -172,7 +203,7 @@ static int stop_request(const http_request_t *req) {
   for(int i = 0; i < n; i++) if(list[i].pid == pid) index = i;
   if(index < 0) { free(list); return ex_send_error(req, 404, "That process is no longer running"); }
   char label[96];
-  int kind = classify(&list[index], label, sizeof(label));
+  int kind = classify(list, n, &list[index], label, sizeof(label));
   char name[24];
   snprintf(name, sizeof(name), "%s", list[index].name);
   free(list);

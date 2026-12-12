@@ -61,6 +61,8 @@ typedef struct bfpilot_pkg_details {
 } bfpilot_pkg_details_t;
 
 int bfpilot_pkg_parse_details(const char *path, bfpilot_pkg_details_t *details);
+/* TITLE and APP_VER from a param.sfo file (PS4 titles' appmeta). 0 or -errno. */
+int bfpilot_sfo_read_file(const char *path, char *title, size_t title_size, char *version, size_t version_size);
 int bfpilot_pkg_read_icon(const char *path, void **icon_buf, size_t *icon_size);
 
 /* One request owns the reader. read_at must fill the complete bounded range

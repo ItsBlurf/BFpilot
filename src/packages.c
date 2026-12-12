@@ -97,6 +97,16 @@ static int has_pkg_ext(const char *name) {
   return n > 4 && !strcasecmp(name + n - 4, ".pkg");
 }
 
+/* Installed games keep their content as app.pkg files under the title
+ * folders; those are not packages to install. System mounts are skipped too. */
+static int installed_or_system(const char *path) {
+  static const char *const prefixes[] = {"/user/", "/mnt/ext0/user/", "/mnt/ext1/user/", "/system",
+                                         "/preinst", "/mnt/sandbox/", "/mnt/pfs/", "/mnt/rnps", NULL};
+  for(int i = 0; prefixes[i]; i++)
+    if(!strncmp(path, prefixes[i], strlen(prefixes[i]))) return 1;
+  return 0;
+}
+
 static int fatal_errno(int e) { return e == EIO || e == ESTALE || e == EBADF || e == EFAULT; }
 
 static void add_pkg(scan_t *s, const char *path, const struct stat *st) {
@@ -222,7 +232,8 @@ static void *scan_thread(void *arg) {
   size_t ic = cache.cancel ? 0 : bfpilot_search_pkg_paths(&indexed, BFPILOT_PACKAGES_MAX);
   for(size_t i = 0; i < ic; i++) {
     struct stat st;
-    if(!cache.cancel && !s.truncated && !lstat(indexed[i], &st) && S_ISREG(st.st_mode))
+    if(!cache.cancel && !s.truncated && !installed_or_system(indexed[i]) &&
+       !lstat(indexed[i], &st) && S_ISREG(st.st_mode))
       add_pkg(&s, indexed[i], &st);
     free(indexed[i]);
   }

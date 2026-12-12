@@ -78,6 +78,24 @@ def installed(root, base, tid, title, version, app_size=0, patch=None, addons=()
             f.truncate(1 << 20)
 
 
+def sfo(fields):
+    """A minimal param.sfo: string (type 2) entries only."""
+    import struct
+    keys = b"".join(k.encode() + b"\0" for k, _ in fields)
+    while len(keys) % 4:
+        keys += b"\0"
+    vals, entries, koff, voff = b"", b"", 0, 0
+    for k, v in fields:
+        raw = v.encode() + b"\0"
+        size = (len(raw) + 3) & ~3
+        entries += struct.pack("<HBBIII", koff, 4, 2, len(raw), size, voff)
+        vals += raw.ljust(size, b"\0")
+        koff += len(k) + 1
+        voff += size
+    key_table = 20 + len(entries)
+    return struct.pack("<IIIII", 0x46535000, 0x101, key_table, key_table + len(keys), len(fields)) + entries + keys + vals
+
+
 def main():
     root = os.path.abspath(sys.argv[1])
     for d in ("data/BFpilot", "data/test", "data/pkg", "user", "system_data/priv/appmeta",
@@ -88,6 +106,23 @@ def main():
               patch=8 << 20, addons=("SKINPACK0001", "MAPPACK00002"))
     installed(root, "user", "PPSA00002", "Fixture Puzzle", "02.010.000", 16 << 20)
     installed(root, "mnt/ext1/user", "PPSA00003", "Fixture Shooter", "01.005.000", 32 << 20)
+    # A homebrew tile: metadata only inside the app folder (as on real consoles).
+    hb = os.path.join(root, "user/app/HBRW00001/sce_sys")
+    os.makedirs(hb, exist_ok=True)
+    with open(os.path.join(hb, "param.json"), "w") as f:
+        json.dump({"titleId": "HBRW00001", "contentVersion": "01.000.000",
+                   "localizedParameters": {"defaultLanguage": "en-US",
+                                           "en-US": {"titleName": "Fixture Homebrew"}}}, f)
+    with open(os.path.join(hb, "icon0.png"), "wb") as f:
+        f.write(png((200, 60, 60)))
+    # A PS4 title: param.sfo in the system appmeta copy, icon in /user/appmeta.
+    os.makedirs(os.path.join(root, "user/app/CUSA00001"), exist_ok=True)
+    os.makedirs(os.path.join(root, "system_data/priv/appmeta/CUSA00001"), exist_ok=True)
+    with open(os.path.join(root, "system_data/priv/appmeta/CUSA00001/param.sfo"), "wb") as f:
+        f.write(sfo([("APP_VER", "01.05"), ("CATEGORY", "gd"), ("TITLE", "Fixture PS4 Game"), ("TITLE_ID", "CUSA00001")]))
+    os.makedirs(os.path.join(root, "user/appmeta/CUSA00001"), exist_ok=True)
+    with open(os.path.join(root, "user/appmeta/CUSA00001/icon0.png"), "wb") as f:
+        f.write(png((60, 200, 60)))
     # Packages on USB: older, same, newer, not installed; and a nested one.
     make_pkg(f"{root}/mnt/usb0/Fixture Racer v0.9.pkg", "UP0000-PPSA00001_00-FIXTURE000000001",
              "Fixture Racer", "00.900.000")

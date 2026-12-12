@@ -48,6 +48,6 @@ while True:
     # with SIGKILL).
     behavior = "kill" if data.startswith(b"STUCK") else "term"
     with open(os.path.join(fake, "procs.txt"), "a") as f:
-        f.write(f"{next_pid} 1 0 2048 payload.elf {behavior}\n")
+        f.write(f"{next_pid} 100 0 2048 payload.elf {behavior}\n")  # child of elfldr (100)
     print(f"received {len(data)} bytes sha {sha} pid {next_pid}", flush=True)
     next_pid += 1

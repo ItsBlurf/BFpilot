@@ -11,11 +11,14 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <netdb.h>
+#include <sys/socket.h>
 #include <pthread.h>
 
 #include <curl/curl.h>
 #include <mbedtls/sha256.h>
 
+#include "github_dns.h"
 #include "version.h"
 
 #define HTTPS_MAX_REDIRECTS 5
@@ -38,6 +41,40 @@ static const char *const github_hosts[] = {
   "api.github.com", "github.com", "codeload.github.com", "objects.githubusercontent.com",
   "release-assets.githubusercontent.com", "raw.githubusercontent.com", NULL,
 };
+
+static int url_host(const char *url, char *host, size_t size);
+
+/* Does the console's own DNS know this host? */
+static int system_resolves(const char *host) {
+#ifdef BFPILOT_HOST_BUILD
+  if(getenv("BFPILOT_TEST_SYSTEM_DNS_FAIL")) return 0;
+#endif
+  struct addrinfo hints, *res = NULL;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  int rc = getaddrinfo(host, "443", &hints, &res);
+  if(res) freeaddrinfo(res);
+  return rc == 0;
+}
+
+/* With GitHub-only DNS on, pin a GitHub host the console cannot look up. */
+static int github_dns_pin(const char *url, struct curl_slist **resolve, bfpilot_https_info_t *info) {
+  char host[256];
+  if(url_host(url, host, sizeof(host)) || !bfpilot_github_dns_host(host) || !bfpilot_github_dns_enabled() ||
+     system_resolves(host))
+    return 0;
+  char ip[64], entry[340];
+  int rc = bfpilot_github_dns_lookup(host, ip, sizeof(ip));
+  if(rc) {
+    snprintf(info->error, sizeof(info->error), "GitHub-only DNS could not look up %s (%s)", host,
+             rc == -ETIMEDOUT ? "no answer from 1.1.1.1 or 8.8.8.8" : rc == -ENOENT ? "no such name" : "failed");
+    return -EIO;
+  }
+  snprintf(entry, sizeof(entry), "%s:443:%s", host, ip);
+  *resolve = curl_slist_append(NULL, entry);
+  return *resolve ? 0 : -ENOMEM;
+}
 
 static int url_host(const char *url, char *host, size_t size) {
   if(strncasecmp(url, "https://", 8)) return -1;
@@ -195,8 +232,12 @@ static int fetch(const char *start_url, int policy, const char *accept, sink_t *
                                                      : "Only HTTPS links to allowed hosts can be used");
       return -EPERM;
     }
+    struct curl_slist *resolve = NULL;
+    int pin_rc = github_dns_pin(url, &resolve, info);
+    if(pin_rc) return pin_rc;
     CURL *curl = curl_easy_init();
     if(!curl) {
+      curl_slist_free_all(resolve);
       snprintf(info->error, sizeof(info->error), "Out of memory");
       return -ENOMEM;
     }
@@ -228,6 +269,7 @@ static int fetch(const char *start_url, int policy, const char *accept, sink_t *
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, on_xfer);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, s);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    if(resolve) curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve);
 #ifdef BFPILOT_HOST_BUILD
     /* Host tests only: send named hosts to the local TLS fixture. */
     struct curl_slist *connect_to = NULL;
@@ -253,6 +295,7 @@ static int fetch(const char *start_url, int policy, const char *accept, sink_t *
     char curl_error[128];
     snprintf(curl_error, sizeof(curl_error), "%s", curl_easy_strerror(rc));
     curl_slist_free_all(headers);
+    curl_slist_free_all(resolve);
 #ifdef BFPILOT_HOST_BUILD
     curl_slist_free_all(connect_to);
 #endif
@@ -275,6 +318,12 @@ static int fetch(const char *start_url, int policy, const char *accept, sink_t *
       if(rc == CURLE_PEER_FAILED_VERIFICATION || rc == CURLE_SSL_CACERT_BADFILE ||
          rc == CURLE_SSL_CONNECT_ERROR)
         snprintf(info->error, sizeof(info->error), "Secure connection failed: %s", curl_error);
+      else if(rc == CURLE_COULDNT_RESOLVE_HOST)
+        /* BFpilot uses the console's DNS only. Consoles set to DNS 127.0.0.1
+         * to block Sony updates need a local DNS payload such as nanoDNS. */
+        snprintf(info->error, sizeof(info->error), "%s",
+                 "The console could not look up the server name. If its DNS is 127.0.0.1, start nanoDNS "
+                 "or turn on GitHub-only DNS in Settings.");
       else
         snprintf(info->error, sizeof(info->error), "Network error: %s", curl_error);
       return -EIO;

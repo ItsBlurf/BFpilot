@@ -605,15 +605,31 @@
   async function renderSettings(root) {
     const fanBox = h('div', { class: 'sx-panel' });
     const temps = h('dl', { class: 'sx-kv' });
+    const dnsBox = h('div', { class: 'sx-panel' });
     put(root, h('div', { class: 'sx' },
       h('div', { class: 'sx-head' }, h('h2', { text: t('Settings') })),
       h('div', { class: 'sx-grid' }, fanBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures') }), temps)),
+      dnsBox,
       h('div', { class: 'sx-panel' }, h('h3', { text: t('About') }),
         h('p', { class: 'sx-note', text: t('BFpilot is MIT-licensed homebrew. Payload catalog from PLK\'s payload mirror; GitHub download from Payload Manager+ (ItsBlurf); fan device facts from drakmor\'s fan_target; HTTPS by curl and Mbed TLS with Mozilla\'s CA list. Full credits are in NOTICE.md.') }))));
-    let drawn = false, input, atStart;
+    let drawn = false, input, atStart, dnsCheck, dnsLast;
     async function tick() {
       let s;
       try { s = await get('/api/settings/system'); } catch (e) { return; }
+      const g = s.github_dns || { enabled: false, servers: [], last: '' };
+      if (!dnsCheck) {
+        dnsCheck = h('input', { type: 'checkbox', id: 'sx-gh-dns', checked: g.enabled });
+        dnsLast = h('p', { class: 'sx-note', id: 'sx-gh-dns-last' });
+        dnsCheck.addEventListener('change', async () => {
+          try { BF.toast((await post('/api/settings/github-dns', { enabled: dnsCheck.checked ? 1 : 0 })).message); }
+          catch (e) { dnsCheck.checked = !dnsCheck.checked; fail(e); }
+        });
+        put(dnsBox, h('h3', { text: t('Downloads') }),
+          h('div', { class: 'sx-form' }, h('label', { for: 'sx-gh-dns' }, dnsCheck, ' ', t('GitHub-only DNS'))),
+          h('p', { class: 'sx-note', text: t('For consoles whose DNS is set to 127.0.0.1. When the console cannot look up a GitHub download address, BFpilot asks {servers} for that address only. Every other name, and the rest of the console, keeps using the console\'s DNS. Off by default; nanoDNS or another DNS payload works too.', { servers: g.servers.join(' / ') }) }),
+          dnsLast);
+      }
+      dnsLast.textContent = g.last ? t('Last lookup: {m}', { m: g.last }) : '';
       const f = s.fan;
       put(temps, h('dt', { text: t('CPU') }), h('dd', { text: s.temps.cpu >= 0 ? `${s.temps.cpu} °C` : '—' }),
         ...s.temps.soc.flatMap((v, i) => [h('dt', { text: t('SoC sensor {n}', { n: i }) }), h('dd', { text: `${v} °C` })]),

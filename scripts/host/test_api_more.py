@@ -90,6 +90,21 @@ names = {os.path.basename(p["path"]) for p in j["packages"]}
 check("Copy.pkg" in names and "Linked.pkg" not in names, "user folder scanned, symlinks not followed")
 s, j = call("/api/packages/folders/remove", post=True, path="/data/test/mypkgs")
 check(s == 200 and j["folders"] == [], "folder removed")
+# Installed games' own app.pkg files never appear, even when indexed.
+shutil.copy(os.path.join(FIX, "data/pkg/Fixture Data Game.pkg"), os.path.join(FIX, "user/app/PPSA00001/app.pkg"))
+s, j = call("/api/fs/search/rebuild", action=None, root="/user")
+check(s == 200, "index of /user started")
+end = time.time() + 30
+while time.time() < end:
+    time.sleep(0.3)
+    _, st = call("/api/fs/search/status", action=None)
+    if not st.get("running"):
+        break
+s, j = call("/api/packages/list", refresh=1)
+while j.get("scanning"):
+    time.sleep(0.2)
+    _, j = call("/api/packages/list")
+check(not any(p["path"].startswith("/user/") for p in j["packages"]), "installed app.pkg files not listed")
 # PKGs from an index already in memory are listed too (elsewhere/ is in no scan root).
 s, j = call("/api/fs/search/rebuild", action=None, root="/data/test")
 check(s == 200, "index build started")
@@ -114,6 +129,14 @@ check(s == 200 and ("app", "PPSA00001", "") in t and ("patch", "PPSA00001", "") 
       and ("addcont", "PPSA00001", "SKINPACK0001") in t and ("app", "PPSA00003", "") in t, "installed titles listed")
 check(t[("app", "PPSA00001", "")]["name"] == "Fixture Racer" and t[("app", "PPSA00003", "")]["base"] == "/mnt/ext1/user",
       "names and storage location")
+hb, ps4 = t.get(("app", "HBRW00001", ""), {}), t.get(("app", "CUSA00001", ""), {})
+check(hb.get("name") == "Fixture Homebrew" and hb.get("version") == "01.000.000" and hb.get("icon"),
+      "homebrew tile metadata from its app folder")
+check(ps4.get("name") == "Fixture PS4 Game" and ps4.get("version") == "01.05" and ps4.get("icon"),
+      "PS4 title metadata from param.sfo")
+for tid in ("HBRW00001", "CUSA00001"):
+    s, icon = call("/api/storage/icon", id=tid)
+    check(s == 200 and icon[:4] == b"\x89PNG", f"{tid} icon served")
 s, icon = call("/api/storage/icon", id="PPSA00001")
 check(s == 200 and icon[:4] == b"\x89PNG", "title icon served")
 s, _ = call("/api/storage/icon", id="../../x")

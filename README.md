@@ -24,6 +24,13 @@ from the console browser or another device on the same network.
   uninstall.
 - **Settings:** fan target and temperatures.
 
+Payload downloads need working DNS on the console. If its DNS is set to
+`127.0.0.1` to block Sony servers, either run a DNS payload such as
+[nanoDNS](https://github.com/drakmor/nanoDNS), or turn on **GitHub-only DNS**
+in Settings. With that on, BFpilot asks 1.1.1.1 (then 8.8.8.8) only for
+GitHub's download addresses and the built-in catalog, and only when the
+console's own DNS cannot answer. It is off by default.
+
 ## Usage
 
 Load `bfpilot.elf` through your ELF loader on port **9021**:

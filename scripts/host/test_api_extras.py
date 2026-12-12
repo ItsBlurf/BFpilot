@@ -125,13 +125,23 @@ check(any(p["kind"] == "payload" and p["name"] == "payload.elf" for p in procs),
 check(not any(p["kind"] == "system" for p in procs), "system processes hidden by default")
 _, j2 = call("/api/system/processes", system=1)
 check(any(p["kind"] == "system" for p in j2["processes"]), "system processes listed on request")
+by_pid = {p["pid"]: p for p in j2["processes"]}
+for pid in (1, 55, 57, 75):   # Sony services, several named .elf
+    check(by_pid.get(pid, {}).get("kind") == "system" and not by_pid[pid]["stoppable"],
+          f"pid {pid} ({by_pid.get(pid, {}).get('name')}) is a protected system process")
+check(by_pid.get(86, {}).get("kind") == "payload", "loader-started daemon under pid 1 is a payload")
+check(by_pid.get(300, {}).get("kind") == "payload", "payload.elf under elfldr is a payload")
+s, _ = call("/api/system/processes/stop", post=True, pid=57, foreign=1)
+check(s == 403, "stopping a Sony .elf service refused even with confirmation")
+s, _ = call("/api/system/processes/stop", post=True, pid=1, foreign=1)
+check(s in (400, 403), "pid 1 refused")
 self_pid = j["self"]
 s, _ = call("/api/system/processes/stop", post=True, pid=self_pid)
 check(s == 403, "stopping BFpilot itself refused")
 loader = [p for p in procs if p["kind"] == "loader"][0]
 s, _ = call("/api/system/processes/stop", post=True, pid=loader["pid"])
 check(s == 403, "stopping the loader refused")
-system = [p for p in j2["processes"] if p["kind"] == "system"][0]
+system = [p for p in j2["processes"] if p["name"] == "SceShellUI"][0]
 s, _ = call("/api/system/processes/stop", post=True, pid=system["pid"])
 check(s == 403, "stopping a system process refused")
 foreign = [p for p in procs if p["kind"] == "payload"][0]
@@ -157,7 +167,9 @@ s, j = call("/api/system/processes/stop", post=True, pid=stuck[0]["pid"])
 check(s == 200 and "forced" in j.get("message", ""), "stuck payload is forced to stop")
 sig = open(os.path.join(FAKE, "signals.log")).read()
 check(f"{stuck[0]['pid']} 15" in sig and f"{stuck[0]['pid']} 9" in sig, "SIGTERM then SIGKILL sent")
-check(f"{loader['pid']} " not in sig and f"{system['pid']} " not in sig, "no signal reached protected processes")
+signalled = {line.split()[0] for line in sig.splitlines() if line.strip()}
+check(not signalled & {str(loader["pid"]), str(system["pid"]), "1", "55", "57", "75"},
+      "no signal reached protected processes")
 
 # ---- GitHub repositories
 s, j = call("/api/payloads/github/repos")

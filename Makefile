@@ -133,7 +133,7 @@ WEB_SRCS += src/platform_ps5.c src/json_lite.c src/extras_util.c src/extras_rout
 WEB_SRCS += src/processes.c src/payloads.c src/autoload.c src/version_compare.c
 WEB_SRCS += src/titles.c src/storage.c src/packages.c src/settings_system.c
 ifeq ($(BFPILOT_HTTPS),1)
-WEB_SRCS += src/https_fetch.c src/payload_catalog.c
+WEB_SRCS += src/https_fetch.c src/github_dns.c src/payload_catalog.c
 endif
 ifneq ($(NET_CURL_ROOT),)
 WEB_SRCS += src/net_io.c src/net_records.c third_party/yxml/yxml.c

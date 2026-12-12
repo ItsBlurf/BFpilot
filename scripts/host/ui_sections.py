@@ -6,7 +6,10 @@ overflow; L2/R2 on a controller cycles sections and the D-pad moves focus inside
 one; Files keeps its own rows and controller behavior.
 Usage: python scripts/host/ui_sections.py [OUT_DIR]
 """
+import json
 import sys
+import urllib.parse
+import urllib.request
 import time
 from pathlib import Path
 
@@ -79,6 +82,17 @@ for vp in VIEWPORTS:
             check(f"{vname} payloads/{tab} overflow", not o, o)
             page.screenshot(path=str(OUT / f"{vname}-payloads-{tab.lower()}.png"))
             res["payloads/" + tab] = {"axe": len(v), "overflow": o}
+        # Settings: the GitHub-only DNS switch saves and can be turned back off.
+        page.click('#sections [data-section="settings"]')
+        page.wait_for_selector('#sx-gh-dns')
+        api = urllib.parse.urljoin(URL, "/api/settings/system")
+        state = lambda: json.loads(urllib.request.urlopen(api).read())["github_dns"]["enabled"]
+        page.check('#sx-gh-dns')
+        time.sleep(0.6)
+        on = state()
+        page.uncheck('#sx-gh-dns')
+        time.sleep(0.6)
+        check(f"{vname} github-dns switch", on is True and state() is False, (on, state()))
         # Controller: R2 from Settings wraps to Files, L2 goes back.
         page.click('#sections [data-section="settings"]')
         page.wait_for_function("() => document.getElementById('section-host').innerText.includes('Fan target')")

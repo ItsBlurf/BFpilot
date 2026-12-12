@@ -15,7 +15,8 @@ typedef struct bfpilot_title_info {
   char base[32];      /* base holding app/<ID> */
   char name[160];
   char version[32];   /* appmeta contentVersion */
-  char meta_dir[96];  /* appmeta folder used (icon0.png lives there) */
+  char meta_dir[96];  /* metadata folder used, empty when none was readable */
+  char icon[128];     /* icon0.png path, empty when none exists */
 } bfpilot_title_info_t;
 
 /* Fills info for a valid title ID. Returns 0 (info->installed tells if found). */

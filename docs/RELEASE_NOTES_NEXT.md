@@ -26,6 +26,9 @@
   index, installed games/updates/add-ons with uninstall.
 - Settings: fan target (50 °C up to the console default) with an optional
   guard that reapplies it, restore default, and temperatures.
+- Optional GitHub-only DNS (Settings, off by default) for consoles whose DNS
+  is 127.0.0.1: only GitHub download addresses are looked up through 1.1.1.1
+  or 8.8.8.8, and only when the console's DNS cannot answer.
 
 ## Fixed
 

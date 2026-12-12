@@ -39,7 +39,7 @@ static void title_json(jw_buf *b, int *first, const char *kind, const char *id, 
   jw_key(b, &f, "folder"); jw_str(b, folder);
   jw_key(b, &f, "name"); jw_str(b, info->name[0] ? info->name : id);
   jw_key(b, &f, "version"); jw_str(b, info->version);
-  jw_key(b, &f, "icon"); jw_raw(b, info->meta_dir[0] ? "true" : "false");
+  jw_key(b, &f, "icon"); jw_raw(b, info->icon[0] ? "true" : "false");
   jw_raw(b, "}");
 }
 
@@ -91,11 +91,10 @@ static int icon_request(const http_request_t *req) {
   if(!ex_arg(req, "id", id, sizeof(id)) || !bfpilot_title_id_valid(id)) return ex_send_error(req, 400, "Invalid title");
   bfpilot_title_info_t info;
   bfpilot_title_lookup(id, &info);
-  if(!info.meta_dir[0]) return ex_send_error(req, 404, "No icon");
-  char path[160], *data = NULL;
+  if(!info.icon[0]) return ex_send_error(req, 404, "No icon");
+  char *data = NULL;
   size_t size = 0;
-  snprintf(path, sizeof(path), "%s/icon0.png", info.meta_dir);
-  if(ex_read_file(path, 4 << 20, &data, &size)) return ex_send_error(req, 404, "No icon");
+  if(ex_read_file(info.icon, 4 << 20, &data, &size)) return ex_send_error(req, 404, "No icon");
   int rc = websrv_send(req->fd, 200, "image/png", data, size);
   free(data);
   return rc;

@@ -697,3 +697,35 @@ bfpilot_pkg_read_icon(const char *path, void **icon_buf, size_t *icon_size) {
   return rc;
 }
 
+
+int
+bfpilot_sfo_read_file(const char *path, char *title, size_t title_size, char *version, size_t version_size) {
+  title[0] = version[0] = 0;
+  int fd = open(path, O_RDONLY | O_NOFOLLOW);
+  if(fd < 0) return -errno;
+  struct stat st;
+  if(fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 20 || st.st_size > 64 * 1024) {
+    close(fd);
+    return -EINVAL;
+  }
+  size_t size = (size_t)st.st_size, got = 0;
+  unsigned char *buf = malloc(size);
+  bfpilot_pkg_details_t *d = calloc(1, sizeof(*d));
+  int rc = (buf && d) ? 0 : -ENOMEM;
+  while(!rc && got < size) {
+    ssize_t n = read(fd, buf + got, size - got);
+    if(n < 0 && errno == EINTR) continue;
+    if(n <= 0) rc = n < 0 ? -errno : -EIO;
+    else got += (size_t)n;
+  }
+  close(fd);
+  if(!rc) {
+    parse_sfo(buf, size, d);
+    snprintf(title, title_size, "%s", d->title_name);
+    snprintf(version, version_size, "%s", d->app_ver);
+    if(!title[0]) rc = -ENOENT;
+  }
+  free(buf);
+  free(d);
+  return rc;
+}
