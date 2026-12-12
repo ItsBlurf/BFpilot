@@ -1,3 +1,5 @@
 *.sh text eol=lf
 /build.cmd text eol=crlf
 *.elf binary
+third_party/cacert/cacert.pem -text
+third_party/cacert/cacert.pem.sha256 -text
