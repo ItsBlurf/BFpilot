@@ -107,20 +107,32 @@ static int parse_target(const http_request_t *req, int *kind, char *id, char *la
   ex_arg(req, "id", id, 16);
   ex_arg(req, "label", label, 40);
   *error = "Invalid title";
-  if(!bfpilot_title_id_valid(id)) return -1;
+  if(!bfpilot_title_id_valid(id)) return 400;
   if(!strcmp(k, "app")) *kind = BFPILOT_UNINSTALL_APP;
   else if(!strcmp(k, "patch")) *kind = BFPILOT_UNINSTALL_PATCH;
   else if(!strcmp(k, "addcont")) {
     *kind = BFPILOT_UNINSTALL_ADDCONT;
-    if(!bfpilot_addon_label_valid(label)) { *error = "Invalid add-on"; return -1; }
-  } else return -1;
-  /* The matching folder must exist on some base. */
+    if(!bfpilot_addon_label_valid(label)) { *error = "Invalid add-on"; return 400; }
+  } else return 400;
+  /* An unreadable location cannot establish that the title is gone. */
   folder[0] = 0;
+  int lookup_error = 0;
   for(int i = 0; i < BFPILOT_TITLE_BASES && !folder[0]; i++) {
     char path[256];
     if(*kind == BFPILOT_UNINSTALL_ADDCONT) snprintf(path, sizeof(path), "%s/addcont/%s/%s", bfpilot_title_bases[i], id, label);
     else snprintf(path, sizeof(path), "%s/%s/%s", bfpilot_title_bases[i], k, id);
-    if(is_dir(path)) snprintf(folder, folder_size, "%s", path);
+    struct stat st;
+    if(lstat(path, &st) == 0) {
+      if(S_ISDIR(st.st_mode)) snprintf(folder, folder_size, "%s", path);
+      else lookup_error = EINVAL;
+    } else if(errno != ENOENT) {
+      lookup_error = errno;
+      bfpilot_log("storage: unable to verify title %s on base %d: errno=%d", id, i, lookup_error);
+    }
+  }
+  if(!folder[0] && lookup_error) {
+    *error = "Could not verify whether the title is installed. Check Storage before retrying.";
+    return 503;
   }
   return 0;
 }
@@ -129,7 +141,8 @@ static int exists_request(const http_request_t *req) {
   int kind;
   char id[16], label[40], folder[256];
   const char *error;
-  if(parse_target(req, &kind, id, label, folder, sizeof(folder), &error)) return ex_send_error(req, 400, error);
+  int status = parse_target(req, &kind, id, label, folder, sizeof(folder), &error);
+  if(status) return ex_send_error(req, status, error);
   jw_buf b = {0};
   jw_fmt(&b, "{\"ok\":true,\"exists\":%s}", folder[0] ? "true" : "false");
   return ex_send_json(req, 200, &b);
@@ -140,7 +153,8 @@ static int uninstall_request(const http_request_t *req) {
   int kind;
   char id[16], label[40], folder[256];
   const char *error;
-  if(parse_target(req, &kind, id, label, folder, sizeof(folder), &error)) return ex_send_error(req, 400, error);
+  int status = parse_target(req, &kind, id, label, folder, sizeof(folder), &error);
+  if(status) return ex_send_error(req, status, error);
   if(!folder[0]) return ex_send_error(req, 404, "It is not installed");
   int sony_rc = 0;
   char message[256] = "";

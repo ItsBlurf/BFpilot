@@ -23,8 +23,5 @@ typedef struct bfpilot_launch_mark {
 void bfpilot_proc_launch_begin(bfpilot_launch_mark_t *mark);
 void bfpilot_proc_launch_end(bfpilot_launch_mark_t *mark, const char *label, int helper, int sent);
 
-/* GET /api/system/processes, POST /api/system/processes/stop?pid=&confirm= */
+/* GET /api/system/processes, POST /api/system/processes/stop?pid=&identity= */
 int bfpilot_processes_route(const http_request_t *req, int *handled);
-
-/* Label of a pid BFpilot started: 1 and label copied, or 0. */
-int bfpilot_proc_attribution(int pid, char *label, size_t label_size, int *helper);

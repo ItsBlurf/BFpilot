@@ -187,6 +187,20 @@ s, j = call("/api/storage/largest", root="/data", kind="files", type="pkg")
 check(s == 200 and all(r["path"].endswith(".pkg") for r in j["results"]) and j["results"], "type filter")
 
 # ---------------------------------------------------------------- Settings / fan
+title_parent = os.path.join(FIX, "user/app")
+os.rename(title_parent, title_parent + "-held")
+os.symlink("app", title_parent)
+try:
+    s, j = call("/api/storage/exists", kind="app", id="CUSA00001")
+    check(s == 503 and "exists" not in j, "title lookup error does not report removal")
+finally:
+    os.unlink(title_parent)
+    os.rename(title_parent + "-held", title_parent)
+
+fake("fan_stock", 95)
+s, _ = call("/api/settings/fan", post=True, target=92)
+check(s == 503 and not fan_writes(), "implausible stock cannot authorize a target above 91")
+fake("fan_stock")
 s, j = call("/api/settings/system")
 f = j.get("fan", {})
 check(s == 200 and f["supported"] and f["target"] == 91 and f["stock"] == 91 and f["guard"] == "off", "fan read")

@@ -48,7 +48,8 @@ static int config_load(fan_config_t *c) {
   if(!jl_parse(&d, text, size, 32)) {
     const jl_node *r = jl_root(&d);
     c->enabled = jl_get_bool(&d, r, "enabled", 0);
-    c->target = (int)jl_get_int64(&d, r, "target", 0);
+    long long target = jl_get_int64(&d, r, "target", 0);
+    c->target = target >= BFPILOT_FAN_MIN_C && target <= BFPILOT_FAN_MAX_C ? (int)target : 0;
     c->apply_at_start = jl_get_bool(&d, r, "apply_at_start", 0);
   } else rc = -EINVAL;
   jl_free(&d);
@@ -78,7 +79,7 @@ static int stock_known(void) {
     if(!jl_parse(&d, text, size, 16)) {
       long long boot = jl_get_int64(&d, jl_root(&d), "boot_sec", -1);
       long long stock = jl_get_int64(&d, jl_root(&d), "stock", 0);
-      if(boot >= 0 && boot - sec <= 2 && sec - boot <= 2 && stock >= BFPILOT_FAN_MIN_C && stock <= 110)
+      if(boot >= 0 && boot - sec <= 2 && sec - boot <= 2 && stock >= BFPILOT_FAN_MIN_C && stock <= BFPILOT_FAN_MAX_C)
         fan.stock = (int)stock;
     }
     jl_free(&d);
@@ -88,7 +89,7 @@ static int stock_known(void) {
   uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
   if(bfpilot_platform_fan_get(obj)) return 0;
   int value = obj[BFPILOT_FAN_TARGET_BYTE];
-  if(value < BFPILOT_FAN_MIN_C || value > 110) return 0;
+  if(value < BFPILOT_FAN_MIN_C || value > BFPILOT_FAN_MAX_C) return 0;
   fan.stock = value;
   jw_buf b = {0};
   jw_fmt(&b, "{\"boot_sec\":%lld,\"stock\":%d}", (long long)sec, value);
@@ -100,6 +101,7 @@ static int stock_known(void) {
 
 /* Read, change byte 5, write the whole object, read back. Caller holds fan_lock. */
 static int fan_apply(int target, int *readback) {
+  if(target < BFPILOT_FAN_MIN_C || target > BFPILOT_FAN_MAX_C) return -EINVAL;
   uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
   int rc = bfpilot_platform_fan_get(obj);
   if(rc) return rc;
@@ -255,7 +257,7 @@ static int fan_request(const http_request_t *req) {
   int stock = stock_known();
   char msg[160];
   int status = 200;
-  if(!stock) { status = 503; snprintf(msg, sizeof(msg), "The fan device is not available"); }
+  if(!stock) { status = 503; snprintf(msg, sizeof(msg), "Could not verify the console's default fan target"); }
   else if(enabled && (target < BFPILOT_FAN_MIN_C || target > stock)) {
     status = 400;
     snprintf(msg, sizeof(msg), "Choose %d to %d C (never above this console's stock value)", BFPILOT_FAN_MIN_C, stock);

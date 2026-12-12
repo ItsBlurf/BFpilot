@@ -468,10 +468,10 @@
       const name = p.label || p.name;
       if (!confirm(t('Stop {name} (PID {pid})?', { name, pid: p.pid }))) return;
       try {
-        BF.toast((await post('/api/system/processes/stop', { pid: p.pid })).message);
+        BF.toast((await post('/api/system/processes/stop', { pid: p.pid, identity: p.identity })).message);
       } catch (e) {
         if (e.status === 409 && confirm(t('BFpilot did not start this payload. Stopping it can affect whatever it was doing. Stop it anyway?'))) {
-          try { BF.toast((await post('/api/system/processes/stop', { pid: p.pid, foreign: 1 })).message); } catch (e2) { fail(e2); }
+          try { BF.toast((await post('/api/system/processes/stop', { pid: p.pid, identity: p.identity, foreign: 1 })).message); } catch (e2) { fail(e2); }
         } else if (e.status !== 409) fail(e);
       }
       load();

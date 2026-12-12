@@ -29,6 +29,9 @@ def check(cond, label):
 
 
 def call(route, post=False, action="extras", body=None, **args):
+    if route == "/api/system/processes/stop" and "identity" not in args:
+        _, snapshot = call("/api/system/processes", system=1)
+        args["identity"] = next((p["identity"] for p in snapshot["processes"] if p["pid"] == args["pid"]), "")
     url = BASE + route + ("?" + urllib.parse.urlencode(args) if args else "")
     req = urllib.request.Request(url, data=(body if body is not None else (b"" if post else None)),
                                  method="POST" if post else "GET")
@@ -120,6 +123,29 @@ procs = j.get("processes", [])
 mine = [p for p in procs if p["kind"] == "started"]
 check(s == 200 and any(p["kind"] == "bfpilot" for p in procs), "process list includes BFpilot itself")
 check(len(mine) == 1 and mine[0]["label"] == "receipt.elf" and mine[0]["stoppable"], "launched payload attributed")
+proc_table = os.path.join(FAKE, "procs.txt")
+with open(proc_table) as f:
+    original = f.read()
+pid = mine[0]["pid"]
+identity = mine[0]["identity"]
+other_rows = "".join(line for line in original.splitlines(keepends=True) if line.split()[0] != str(pid))
+with open(proc_table, "w") as f:
+    f.write(other_rows + f"{pid} 100 0 2048 websrv.elf term 555555\n")
+_, snapshot = call("/api/system/processes")
+replacement = next(p for p in snapshot["processes"] if p["pid"] == pid)
+check(replacement["kind"] == "loader" and not replacement["stoppable"], "reused PID stays protected")
+s, _ = call("/api/system/processes/stop", post=True, pid=pid, foreign=1, identity=identity)
+check(s == 403, "reused protected PID cannot be stopped")
+with open(proc_table, "w") as f:
+    f.write(other_rows + f"{pid} 100 0 2048 payload.elf term 555556\n")
+s, _ = call("/api/system/processes/stop", post=True, pid=pid, foreign=1, identity=identity)
+check(s == 412, "same-name replacement cannot be stopped by a stale request")
+with open(proc_table, "w") as f:
+    f.write(other_rows + f"{pid} 100 0 2048 payload.elf reuse {pid}\n")
+s, _ = call("/api/system/processes/stop", post=True, pid=pid, identity=identity)
+check(s == 412, "PID reused after SIGTERM is spared SIGKILL")
+with open(proc_table, "w") as f:
+    f.write(original)
 check(any(p["kind"] == "loader" and not p["stoppable"] for p in procs), "loader shown and protected")
 check(any(p["kind"] == "payload" and p["name"] == "payload.elf" for p in procs), "foreign payload shown")
 check(not any(p["kind"] == "system" for p in procs), "system processes hidden by default")

@@ -123,6 +123,8 @@ int bfpilot_platform_processes(bfpilot_proc_t *out, int max) {
     p->pid = k->ki_pid;
     p->ppid = k->ki_ppid;
     p->uid = (unsigned)k->ki_uid;
+    if(k->ki_start.tv_sec > 0 && k->ki_start.tv_usec >= 0 && k->ki_start.tv_usec < 1000000)
+      p->started_us = (uint64_t)k->ki_start.tv_sec * 1000000 + (uint64_t)k->ki_start.tv_usec;
     p->rss_bytes = k->ki_rssize > 0 ? (uint64_t)k->ki_rssize * (uint64_t)page : 0;
     memcpy(p->name, k->ki_comm, 19);
     p->name[19] = 0;

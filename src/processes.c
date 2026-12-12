@@ -21,9 +21,8 @@
 #define ATTR_WINDOW_MS 3000
 
 typedef struct {
-  int pid;
+  bfpilot_proc_t process;
   int helper;
-  int64_t at;
   char label[96];
 } attribution_t;
 
@@ -58,18 +57,22 @@ void bfpilot_proc_launch_begin(bfpilot_launch_mark_t *mark) {
   if(n >= 0) { mark->count = n; mark->valid = 1; }
 }
 
-static void remember(int pid, const char *label, int helper) {
+static int same_process(const bfpilot_proc_t *a, const bfpilot_proc_t *b) {
+  return a->pid == b->pid && a->started_us && a->started_us == b->started_us &&
+         a->uid == b->uid && !strcmp(a->name, b->name);
+}
+
+static void remember(const bfpilot_proc_t *p, const char *label, int helper) {
   pthread_mutex_lock(&attr_lock);
   for(int i = 0; i < ATTR_MAX; i++)
-    if(attrs[i].pid == pid) attrs[i].pid = 0; /* pid reuse: newest wins */
+    if(attrs[i].process.pid == p->pid) attrs[i].process.pid = 0;
   attribution_t *a = &attrs[attr_next];
   attr_next = (attr_next + 1) % ATTR_MAX;
-  a->pid = pid;
+  a->process = *p;
   a->helper = helper;
-  a->at = ex_now();
   snprintf(a->label, sizeof(a->label), "%s", label ? label : "payload");
   pthread_mutex_unlock(&attr_lock);
-  bfpilot_log("processes: pid %d started by BFpilot (%s%s)", pid, label ? label : "payload",
+  bfpilot_log("processes: pid %d attributed to BFpilot launch (%s%s)", p->pid, label ? label : "payload",
               helper ? ", helper" : "");
 }
 
@@ -80,11 +83,17 @@ void bfpilot_proc_launch_end(bfpilot_launch_mark_t *mark, const char *label, int
     for(int waited = 0; list && waited <= ATTR_WINDOW_MS && !found; waited += 250) {
       if(waited) usleep(250 * 1000);
       int n = bfpilot_platform_processes(list, PROC_MAX);
+      const bfpilot_proc_t *candidate = NULL;
       for(int i = 0; i < n; i++) {
         int known = 0;
         for(int j = 0; j < mark->count && !known; j++) known = mark->pids[j] == list[i].pid;
-        if(!known && name_is_payload(list[i].name)) { remember(list[i].pid, label, helper); found++; }
+        if(!known && list[i].started_us && !strcmp(list[i].name, "payload.elf")) {
+          candidate = &list[i];
+          found++;
+        }
       }
+      if(found == 1) remember(candidate, label, helper);
+      if(found > 1) bfpilot_log("processes: ambiguous launch, %d new payload processes", found);
     }
     free(list);
   }
@@ -93,11 +102,11 @@ void bfpilot_proc_launch_end(bfpilot_launch_mark_t *mark, const char *label, int
   pthread_mutex_unlock(&launch_lock);
 }
 
-int bfpilot_proc_attribution(int pid, char *label, size_t label_size, int *helper) {
+static int attribution(const bfpilot_proc_t *p, char *label, size_t label_size, int *helper) {
   int found = 0;
   pthread_mutex_lock(&attr_lock);
-  for(int i = 0; i < ATTR_MAX && pid > 0; i++) {
-    if(attrs[i].pid != pid) continue;
+  for(int i = 0; i < ATTR_MAX; i++) {
+    if(!same_process(&attrs[i].process, p)) continue;
     snprintf(label, label_size, "%s", attrs[i].label);
     if(helper) *helper = attrs[i].helper;
     found = 1;
@@ -148,10 +157,14 @@ static int classify(const bfpilot_proc_t *list, int n, const bfpilot_proc_t *p, 
   label[0] = 0;
   if(p->pid == getpid()) return KIND_SELF;
   if(p->pid <= 1 || p->ppid <= 0 || name_is_sony(p->name)) return KIND_SYSTEM;
-  if(bfpilot_proc_attribution(p->pid, label, label_size, &helper)) return helper ? KIND_HELPER : KIND_OURS;
   if(name_is_loader(p->name)) return KIND_LOADER;
-  if(is_payload(list, n, p, 0)) return KIND_PAYLOAD;
-  return KIND_SYSTEM;
+  if(!is_payload(list, n, p, 0)) return KIND_SYSTEM;
+  if(attribution(p, label, label_size, &helper)) return helper ? KIND_HELPER : KIND_OURS;
+  return KIND_PAYLOAD;
+}
+
+static void process_identity(const bfpilot_proc_t *p, char *out, size_t size) {
+  snprintf(out, size, "%llu:%u:%s", (unsigned long long)p->started_us, p->uid, p->name);
 }
 
 static int list_request(const http_request_t *req) {
@@ -176,7 +189,11 @@ static int list_request(const http_request_t *req) {
     jw_str(&b, kind_names[kind]);
     jw_raw(&b, ",\"label\":");
     jw_str(&b, label);
-    jw_fmt(&b, ",\"stoppable\":%s}", kind == KIND_OURS || kind == KIND_PAYLOAD ? "true" : "false");
+    char identity[80];
+    process_identity(&list[i], identity, sizeof(identity));
+    jw_raw(&b, ",\"identity\":");
+    jw_str(&b, identity);
+    jw_fmt(&b, ",\"stoppable\":%s}", list[i].started_us && (kind == KIND_OURS || kind == KIND_PAYLOAD) ? "true" : "false");
   }
   jw_raw(&b, "]}");
   free(list);
@@ -200,24 +217,39 @@ static int stop_request(const http_request_t *req) {
   bfpilot_proc_t *list = calloc(PROC_MAX, sizeof(*list));
   if(!list) return ex_send_error(req, 500, "Out of memory");
   int n = bfpilot_platform_processes(list, PROC_MAX), index = -1;
+  if(n < 0) { free(list); return ex_send_error(req, 503, "Could not verify the process list"); }
   for(int i = 0; i < n; i++) if(list[i].pid == pid) index = i;
   if(index < 0) { free(list); return ex_send_error(req, 404, "That process is no longer running"); }
   char label[96];
   int kind = classify(list, n, &list[index], label, sizeof(label));
-  char name[24];
-  snprintf(name, sizeof(name), "%s", list[index].name);
+  bfpilot_proc_t target = list[index];
   free(list);
   if(kind == KIND_SELF) return ex_send_error(req, 403, "Use Exit to stop BFpilot");
   if(kind == KIND_HELPER) return ex_send_error(req, 403, "BFpilot needs this helper; it stops with BFpilot");
   if(kind == KIND_LOADER) return ex_send_error(req, 403, "The payload loader and its services are protected");
   if(kind == KIND_SYSTEM) return ex_send_error(req, 403, "System processes are protected");
+  char expected[80], requested[80];
+  process_identity(&target, expected, sizeof(expected));
+  if(!target.started_us || !ex_arg(req, "identity", requested, sizeof(requested)) || strcmp(expected, requested))
+    return ex_send_error(req, 412, "The process changed or could not be verified. Refresh Running.");
   if(kind == KIND_PAYLOAD && ex_arg_int(req, "foreign", 0) != 1)
     return ex_send_error(req, 409, "This payload was not started by BFpilot; confirm again to stop it");
-  bfpilot_log("processes: stop pid %lld (%s, %s)", pid, name, kind_names[kind]);
+  bfpilot_log("processes: stop pid %lld (%s, %s)", pid, target.name, kind_names[kind]);
   int rc = bfpilot_platform_signal((int)pid, SIGTERM);
   if(rc == -ESRCH) return ex_send_ok(req, "It had already stopped");
   if(rc) return ex_send_error(req, 500, "Could not signal the process");
   if(wait_gone((int)pid, 1500)) return ex_send_ok(req, "Stopped");
+  list = calloc(PROC_MAX, sizeof(*list));
+  if(!list) return ex_send_error(req, 503, "Could not verify the process before forcing stop");
+  n = bfpilot_platform_processes(list, PROC_MAX);
+  const bfpilot_proc_t *current = find_pid(list, n, (int)pid);
+  int present = current != NULL;
+  int verified = current && same_process(&target, current) &&
+                 classify(list, n, current, label, sizeof(label)) == kind;
+  free(list);
+  if(n < 0) return ex_send_error(req, 503, "Could not verify the process before forcing stop");
+  if(!present) return ex_send_ok(req, "Stopped");
+  if(!verified) return ex_send_error(req, 412, "The process changed. No forced stop was sent.");
   rc = bfpilot_platform_signal((int)pid, SIGKILL);
   if(rc && rc != -ESRCH) return ex_send_error(req, 500, "Could not force the process to stop");
   if(wait_gone((int)pid, 2000)) return ex_send_ok(req, "Stopped (forced)");

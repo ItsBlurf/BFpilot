@@ -177,7 +177,13 @@ int bfpilot_platform_soc_temp(int sensor, int *celsius) {
 
 /* ---- processes ---- */
 
-typedef struct { int pid, ppid; unsigned uid; long rss_kb; char name[24], behavior[12]; } fake_proc;
+typedef struct {
+  int pid, ppid;
+  unsigned uid;
+  long rss_kb;
+  char name[24], behavior[12];
+  unsigned long long started_us;
+} fake_proc;
 
 static int procs_load(fake_proc *out, int max) {
   char p[512];
@@ -189,9 +195,11 @@ static int procs_load(fake_proc *out, int max) {
   while(n < max && fgets(line, sizeof(line), f)) {
     fake_proc *x = &out[n];
     memset(x, 0, sizeof(*x));
-    if(sscanf(line, "%d %d %u %ld %23s %11s", &x->pid, &x->ppid, &x->uid, &x->rss_kb, x->name,
-              x->behavior) >= 5)
+    if(sscanf(line, "%d %d %u %ld %23s %11s %llu", &x->pid, &x->ppid, &x->uid, &x->rss_kb, x->name,
+              x->behavior, &x->started_us) >= 5) {
+      if(!x->started_us) x->started_us = (unsigned)x->pid;
       n++;
+    }
   }
   fclose(f);
   return n;
@@ -204,8 +212,8 @@ static void procs_store(const fake_proc *in, int n) {
   FILE *f = fopen(tmp, "w");
   if(!f) return;
   for(int i = 0; i < n; i++)
-    fprintf(f, "%d %d %u %ld %s %s\n", in[i].pid, in[i].ppid, in[i].uid, in[i].rss_kb, in[i].name,
-            in[i].behavior[0] ? in[i].behavior : "term");
+    fprintf(f, "%d %d %u %ld %s %s %llu\n", in[i].pid, in[i].ppid, in[i].uid, in[i].rss_kb, in[i].name,
+            in[i].behavior[0] ? in[i].behavior : "term", in[i].started_us);
   fclose(f);
   rename(tmp, p);
 }
@@ -230,6 +238,7 @@ int bfpilot_platform_processes(bfpilot_proc_t *out, int max) {
     p->pid = list[i].pid;
     p->ppid = list[i].ppid;
     p->uid = list[i].uid;
+    p->started_us = list[i].started_us;
     p->rss_bytes = (uint64_t)list[i].rss_kb << 10;
     snprintf(p->name, sizeof(p->name), "%s", list[i].name);
   }
@@ -251,6 +260,9 @@ int bfpilot_platform_signal(int pid, int sig) {
     if(dies) {
       memmove(&list[found], &list[found + 1], sizeof(list[0]) * (size_t)(n - found - 1));
       procs_store(list, n - 1);
+    } else if(sig == SIGTERM && !strcmp(b, "reuse")) {
+      list[found].started_us++;
+      procs_store(list, n);
     }
   }
   pthread_mutex_unlock(&fake_lock);

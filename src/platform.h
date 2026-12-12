@@ -39,6 +39,7 @@ typedef struct bfpilot_proc {
   int pid;
   int ppid;
   unsigned uid;
+  uint64_t started_us;
   uint64_t rss_bytes;
   char name[24];
 } bfpilot_proc_t;
