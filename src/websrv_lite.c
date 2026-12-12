@@ -300,14 +300,11 @@ websrv_request_exit(void) {
   pthread_mutex_lock(&g_websrv_lock);
   atomic_store(&g_websrv_exit_requested, 1);
   int srvfd = g_websrv_srvfd;
-  g_websrv_srvfd = -1;
   unsigned short port = g_websrv_port;
+  /* Wake accept while the listener still owns this descriptor. Only the
+     listener thread may close it, even when exit arrives between accepts. */
+  if(srvfd >= 0) shutdown(srvfd, SHUT_RDWR);
   pthread_mutex_unlock(&g_websrv_lock);
-
-  if(srvfd >= 0) {
-    shutdown(srvfd, SHUT_RDWR);
-    close(srvfd);
-  }
 
   if(port > 0) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -1145,10 +1142,11 @@ websrv_listen(unsigned short port, unsigned short last_port,
     struct sockaddr_in client_addr;
     socklen_t client_len = sizeof(client_addr);
     int connfd = accept(srvfd, (struct sockaddr *)&client_addr, &client_len);
+    if(atomic_load(&g_websrv_exit_requested)) {
+      if(connfd >= 0) close(connfd);
+      break;
+    }
     if(connfd < 0) {
-      if(atomic_load(&g_websrv_exit_requested)) {
-        return -ECANCELED;
-      }
       if(errno == EINTR || errno == ECONNABORTED || errno == ECONNRESET) {
         continue;
       }
@@ -1225,6 +1223,7 @@ websrv_listen(unsigned short port, unsigned short last_port,
 
   pthread_mutex_lock(&g_websrv_lock);
   g_websrv_srvfd = -1;
+  g_websrv_port = 0;
   pthread_mutex_unlock(&g_websrv_lock);
 
   return close(srvfd);

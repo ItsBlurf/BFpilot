@@ -117,7 +117,8 @@ worker_request(const char *request, char *response, size_t response_size,
 }
 
 static int
-worker_ping(bfpilot_appinst_result_t *result) {
+worker_ping_checked(bfpilot_appinst_result_t *result, int *recognized) {
+  if(recognized) *recognized = 0;
   char response[192];
   int rc = worker_request("PING", response, sizeof(response), NULL);
   if(rc != 0) return rc;
@@ -129,11 +130,14 @@ worker_ping(bfpilot_appinst_result_t *result) {
             &major, &init, &identity) != 3) {
     /* An older BFpilot's worker: retire it and start this build's copy. */
     if (!strncmp(response, "READY BFPKG/", 12) &&
-        sscanf(response, "READY BFPKG/%*d fw=%d init=0x%x identity=%d", &major, &init, &identity) == 3)
+        sscanf(response, "READY BFPKG/%*d fw=%d init=0x%x identity=%d", &major, &init, &identity) == 3) {
+      if(recognized) *recognized = 1;
       return -EPROTONOSUPPORT;
+    }
     bfpilot_log("pkg worker: unexpected handshake: %s", response);
     return -EPROTO;
   }
+  if(recognized) *recognized = 1;
   result->firmware_major = major;
   result->init_result = (int32_t)init;
   result->authid_result = identity;
@@ -141,6 +145,11 @@ worker_ping(bfpilot_appinst_result_t *result) {
   if(identity != 0) return -ENOTSUP;
   if((int32_t)init != 0) return (int32_t)init;
   return 0;
+}
+
+static int
+worker_ping(bfpilot_appinst_result_t *result) {
+  return worker_ping_checked(result, NULL);
 }
 
 static int
@@ -174,7 +183,9 @@ int
 bfpilot_pkg_worker_stop(void) {
   bfpilot_appinst_result_t identity;
   result_init(&identity);
-  int ping = worker_ping(&identity);
+  int recognized;
+  int ping = worker_ping_checked(&identity, &recognized);
+  if(!recognized) return worker_is_absent(ping) ? 0 : ping;
   if (worker_is_absent(ping)) return 0;
   if (ping == -EPROTO || ping == -ETIMEDOUT) return ping;
   char response[64];

@@ -251,7 +251,10 @@ out:
 /* Starts a run; returns 0, -EBUSY, -ENOENT (nothing to run) or -errno. */
 static int start_run(int manual, char *error, size_t error_size) {
   run_arg_t *a = calloc(1, sizeof(*a));
-  if(!a) return -ENOMEM;
+  if(!a) {
+    snprintf(error, error_size, "Out of memory starting autoload");
+    return -ENOMEM;
+  }
   pthread_mutex_lock(&config_lock);
   int rc = config_load(&a->config, error, error_size);
   pthread_mutex_unlock(&config_lock);
@@ -293,7 +296,7 @@ static int start_run(int manual, char *error, size_t error_size) {
 }
 
 void bfpilot_autoload_start(void) {
-  char error[160];
+  char error[160] = "";
   int rc = start_run(0, error, sizeof(error));
   if(rc && rc != -ENOENT) bfpilot_log("autoload: not started (%d) %s", rc, error);
 }
