@@ -30,6 +30,10 @@ if a.curl_prefix is not None:
     if not curl_library.is_file() or not (curl/'include/curl/curl.h').is_file():
         p.error('--curl-prefix must contain the configured static curl library and headers')
     libraries.append(str(curl_library))
+    # A curl prefix built with --tls also holds mbedTLS; link it after libcurl.
+    for tls_lib in ('libmbedtls.a', 'libmbedx509.a', 'libmbedcrypto.a'):
+        if (curl/'lib'/tls_lib).is_file():
+            libraries.append(str(curl/'lib'/tls_lib))
     feature_flags += ['-DBFPILOT_ENABLE_NET_READ=1', '-DCURL_STATICLIB',
                      '-I'+str(curl/'include'), '-Ithird_party/yxml']
     sources += ['src/net_io.c', 'src/net_records.c', 'third_party/yxml/yxml.c']
