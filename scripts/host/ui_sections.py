@@ -23,7 +23,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 EXPECT = {
     "packages": "Fixture Shooter",
     "payloads": "Library",
-    "storage": "Fixture Racer",
+    "storage": "Console storage",
     "settings": "Fan target",
 }
 
@@ -46,7 +46,7 @@ for vp in VIEWPORTS:
     res = results[vname] = {}
     try:
         page.on("dialog", lambda d: d.dismiss())
-        page.goto(URL, wait_until="networkidle")
+        page.goto(URL, wait_until="load")
         page.wait_for_selector("#list .file-row, #list [role=row]", timeout=10000)
         check(f"{vname} files default", selected(page) == "files", selected(page))
         for sec, text in EXPECT.items():
@@ -59,18 +59,21 @@ for vp in VIEWPORTS:
             o = overflow(page)
             check(f"{vname} {sec} axe", not v, v)
             check(f"{vname} {sec} overflow", not o, o)
+            if page.viewport_size["width"] > 760:
+                sh = page.evaluate("document.scrollingElement.scrollHeight - window.innerHeight")
+                check(f"{vname} {sec} page does not scroll", sh <= 2, sh)
             page.screenshot(path=str(OUT / f"{vname}-{sec}.png"))
             res[sec] = {"axe": len(v), "overflow": o}
         # Payloads sub-tabs render their data.
         page.click('#sections [data-section="payloads"]')
         page.click('.sx-tabs button:has-text("GitHub")')
-        page.wait_for_selector('select[aria-label="Repository"]')
-        if not page.query_selector('select[aria-label="Repository"] option[value="fixture/payloads"]'):
+        page.wait_for_selector('[aria-label="Repository"]')
+        if not page.query_selector('[aria-label="Repository"] button[data-key="fixture/payloads"]'):
             page.fill('input[aria-label="Add a repository"]', "fixture/payloads")
             page.click('.sx-form button:has-text("Add")')
         else:
-            page.select_option('select[aria-label="Repository"]', "fixture/payloads")
-        for tab, text in [("GitHub", "Release v1.1.0"), ("Catalogs", "Says hello"),
+            page.click('[aria-label="Repository"] button[data-key="fixture/payloads"]')
+        for tab, text in [("GitHub", "Release v1.1.0"), ("Catalog", "Says hello"),
                           ("Running", "Loader / service"), ("Autoload", "Run this list once")]:
             page.click(f'.sx-tabs button:has-text("{tab}")')
             page.wait_for_function("t => document.getElementById('section-host').innerText.includes(t)",
@@ -110,6 +113,24 @@ for vp in VIEWPORTS:
         page.evaluate(f"window.__pad.press({PAD['down']})"); time.sleep(0.3)
         after = page.evaluate("document.activeElement && document.activeElement.outerHTML.slice(0,80)")
         check(f"{vname} dpad moves focus", before != after, f"{before} -> {after}")
+        # The PS5 browser sends L2/R2 as F7/F8 (keyCode 118/119) and the D-pad as arrows.
+        if vname.startswith("ps5"):
+            page.keyboard.press("F8"); time.sleep(0.8)
+            check(f"{vname} F8 (R2 key) to files", selected(page) == "files", selected(page))
+            page.keyboard.press("F7"); time.sleep(0.8)
+            check(f"{vname} F7 (L2 key) back to settings", selected(page) == "settings", selected(page))
+            page.click('#sections [data-section="storage"]')
+            page.wait_for_selector('.sx-nav [data-view="titles"]')
+            page.focus('.sx-nav [data-view="overview"]')
+            page.keyboard.press("ArrowDown"); time.sleep(0.2)
+            check(f"{vname} arrow down moves in the view list",
+                  page.evaluate("document.activeElement.dataset.view") == "titles")
+            page.keyboard.press("Enter"); time.sleep(0.8)
+            page.keyboard.press("ArrowRight"); time.sleep(0.2)
+            check(f"{vname} arrow right enters the view",
+                  page.evaluate("!!document.activeElement.closest('.sx-pane')"),
+                  page.evaluate("document.activeElement.outerHTML.slice(0,80)"))
+            page.screenshot(path=str(OUT / f"{vname}-storage-titles.png"))
         check(f"{vname} no page errors", not errors, errors)
         res["errors"] = errors
     except Exception as exc:  # keep going to the next viewport

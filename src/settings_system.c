@@ -313,6 +313,19 @@ static int github_dns_request(const http_request_t *req) {
   return ex_send_ok(req, on ? "GitHub-only DNS is on" : "GitHub-only DNS is off");
 }
 
+/* Page-side facts for hardware checks (controller key codes, viewport):
+ * one short, printable line in the log, at most 200 per BFpilot run. */
+static int ui_event_request(const http_request_t *req) {
+  static unsigned logged;
+  if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
+  char text[96] = "";
+  ex_arg(req, "text", text, sizeof(text));
+  for(char *c = text; *c; c++)
+    if((unsigned char)*c < 0x20 || (unsigned char)*c > 0x7e) *c = '?';
+  if(text[0] && __atomic_fetch_add(&logged, 1, __ATOMIC_RELAXED) < 200) bfpilot_log("ui: %s", text);
+  return ex_send_ok(req, "");
+}
+
 int bfpilot_settings_route(const http_request_t *req, int *handled) {
   *handled = 1;
   const char *p = req->path;
@@ -320,6 +333,7 @@ int bfpilot_settings_route(const http_request_t *req, int *handled) {
   if(ex_is_post(req) && !strcmp(p, "/api/settings/fan")) return fan_request(req);
   if(ex_is_post(req) && !strcmp(p, "/api/settings/fan/restore")) return restore_request(req);
   if(ex_is_post(req) && !strcmp(p, "/api/settings/github-dns")) return github_dns_request(req);
+  if(ex_is_post(req) && !strcmp(p, "/api/settings/ui-event")) return ui_event_request(req);
   *handled = 0;
   return 0;
 }

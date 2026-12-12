@@ -3,6 +3,12 @@
  * Loaded on first use by files.html; Files stays the default view.
  * Uses window.BF (api, toast, formatText, shortSize, showSection, openInFiles,
  * installPaths) from files.html. MIT, written for BFpilot.
+ *
+ * Layout: each section fills the screen below the top bar. A list of views
+ * on the left (with counts), the open view on the right; only the right side
+ * scrolls. Items with pictures are cards in a grid so a TV screen shows many
+ * at once. The D-pad (arrow keys) moves focus to the nearest control in that
+ * direction; Cross presses it.
  */
 (function () {
   'use strict';
@@ -52,96 +58,180 @@
   function fail(err) { BF.toast(err.message || String(err), 'err'); }
   function when(sec) {
     if (!sec) return t('never');
-    const d = new Date(sec * 1000);
-    return d.toLocaleString();
+    return new Date(sec * 1000).toLocaleString();
   }
   /* Icon that falls back to the plain tile when the image cannot be decoded. */
-  function img(src) {
+  function img(src, glyph) {
     const node = h('img', { src, alt: '', loading: 'lazy' });
-    node.addEventListener('error', () => node.replaceWith(h('div', { class: 'sx-icon', 'aria-hidden': 'true' })), { once: true });
+    node.addEventListener('error', () => node.replaceWith(tile(glyph)), { once: true });
     return node;
   }
+  function tile(glyph) { return h('div', { class: 'sx-icon', 'aria-hidden': 'true' }, glyph || ''); }
   function empty(text) { return h('p', { class: 'sx-empty' }, text); }
+  function warn(text) { return h('p', { class: 'sx-warn' }, text); }
+  function note(text) { return h('p', { class: 'sx-note' }, text); }
   function badge(text, kind) { return h('span', { class: 'sx-badge ' + (kind || '') }, text); }
+  const ext = (name) => (String(name).split('.').pop() || '').toUpperCase().slice(0, 4);
 
-  /* Tabs inside a section. */
-  function tabs(names, current, onpick) {
-    return h('div', { class: 'sx-tabs', role: 'tablist' },
-      names.map(([key, label]) => button(label, () => onpick(key), null,
-        { role: 'tab', 'aria-selected': String(key === current) })));
+  /* Filter chips: [[key, label, count?]]; the picked one is pressed. */
+  function chips(label, items, current, onpick) {
+    return h('div', { class: 'sx-chips', role: 'group', 'aria-label': label },
+      items.map(([key, text, count]) => button([text, count !== undefined ? h('span', { class: 'sx-count' }, String(count)) : null],
+        () => onpick(key), null, { 'aria-pressed': String(key === current), dataset: { key: String(key) } })));
   }
 
-  /* Timers belong to the section that started them and stop when it hides. */
+  /* A card: picture, name line, detail lines, actions along the bottom. */
+  function card(pic, name, lines, acts, extra) {
+    return h('div', Object.assign({ class: 'sx-card' }, extra || {}),
+      pic, h('div', { class: 'sx-main' }, h('div', { class: 'sx-name' }, name), lines.filter(Boolean).map(l =>
+        typeof l === 'string' ? h('div', { class: 'sx-sub', text: l }) : l)),
+      h('div', { class: 'sx-acts' }, acts));
+  }
+  /* A full-width row for lists without pictures. */
+  function row(name, lines, acts) {
+    return h('div', { class: 'sx-row' }, h('div', { class: 'sx-main' }, h('div', { class: 'sx-name' }, name),
+      lines.filter(Boolean).map(l => typeof l === 'string' ? h('div', { class: 'sx-sub', text: l }) : l)),
+      h('div', { class: 'sx-acts' }, acts));
+  }
+
+  /* Timers belong to the open view and stop when it changes. */
   const timers = new Set();
   function every(ms, fn) { const id = setInterval(fn, ms); timers.add(id); return id; }
   function stopTimers() { for (const id of timers) clearInterval(id); timers.clear(); }
 
   /* ---------------------------------------------------------------- style */
   const css = `
-  .sx { display: grid; gap: 12px; }
-  .sx-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .sx-head h2 { margin: 0 8px 0 0; font-size: 17px; }
-  .sx-panel { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 12px;
+  .sx-page { --sx-fs: 15px; --sx-name: 16px; --sx-sub: 13.5px; --sx-ctl: 36px; --sx-pic: 64px;
+    display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; font-size: var(--sx-fs); min-height: 0; }
+  .sx-page.nonav { grid-template-columns: minmax(0, 1fr); }
+  .ps5 .sx-page { --sx-fs: 17px; --sx-name: 18px; --sx-sub: 15px; --sx-ctl: 42px; --sx-pic: 76px; }
+  .sx-page button, .sx-page select, .sx-page input:not([type="checkbox"]) { min-height: var(--sx-ctl); font-size: var(--sx-fs); }
+  .sx-page button { padding: 0 14px; }
+  .sx-nav { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: auto; }
+  .sx-tabs { display: contents; }
+  .sx-page [hidden] { display: none !important; }
+  .sx-scroll > * + * { margin-top: 12px; }
+  .sx-nav h2 { margin: 2px 0 8px; font-size: calc(var(--sx-name) + 4px); }
+  .sx-nav button { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; width: 100%; }
+  .sx-nav button[aria-selected="true"], .sx-chips button[aria-pressed="true"] {
+    border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600; }
+  .sx-count { color: var(--muted); font-weight: 400; font-size: var(--sx-sub); }
+  .sx-pane { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
+  .sx-bar-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .sx-bar-top h3 { margin: 0 6px 0 0; font-size: var(--sx-name); }
+  .sx-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 2px 4px 12px 2px; }
+  .sx-panel { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 14px;
     box-shadow: 0 8px 22px var(--shadow); min-width: 0; }
-  .sx-panel h3 { margin: 0 0 8px; font-size: 14px; }
-  .sx-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
-  .sx-tabs [aria-selected="true"] { border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600; }
-  .sx-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 10px; align-items: center;
-    padding: 8px 6px; border-top: 1px solid var(--line); }
-  .sx-row.noicon { grid-template-columns: minmax(0, 1fr) auto; }
-  .sx-row:first-child { border-top: 0; }
-  .sx-row img, .sx-icon { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; background: var(--soft); }
+  .sx-panel h3 { margin: 0 0 10px; font-size: var(--sx-name); }
+  .sx-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .sx-chips .sx-count { margin-left: 8px; }
+  .sx-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 10px; }
+  .sx-card { display: grid; grid-template-columns: var(--sx-pic) minmax(0, 1fr); gap: 10px 12px; align-content: start;
+    padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); min-width: 0; }
+  .sx-card > .sx-acts { grid-column: 1 / -1; }
+  .sx-card img, .sx-icon { width: var(--sx-pic); height: var(--sx-pic); border-radius: 8px; object-fit: cover; background: var(--soft); }
+  .sx-icon { display: grid; place-items: center; color: var(--muted); font-weight: 700; font-size: var(--sx-sub); letter-spacing: .04em; }
+  .sx-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+  .sx-rows { display: grid; gap: 8px; }
   .sx-main { min-width: 0; }
-  .sx-name { font-weight: 600; overflow-wrap: anywhere; }
-  .sx-sub { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; margin-top: 2px; }
-  .sx-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-  .sx-badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px;
-    font-size: 11px; color: var(--muted); margin-left: 6px; vertical-align: 1px; }
+  .sx-name { font-weight: 600; font-size: var(--sx-name); overflow-wrap: anywhere; line-height: 1.3; }
+  .sx-sub { color: var(--muted); font-size: var(--sx-sub); overflow-wrap: anywhere; margin-top: 3px; line-height: 1.35; }
+  .sx-sub.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .sx-acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .sx-row > .sx-acts { justify-content: flex-end; }
+  .sx-badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 1px 10px;
+    font-size: var(--sx-sub); font-weight: 400; color: var(--muted); margin-left: 8px; vertical-align: 1px; }
   .sx-badge.ok { color: #a9e2c4; border-color: #426f59; }
   .sx-badge.warn { color: #e6d79c; border-color: #6b6136; }
   .sx-badge.bad { color: var(--red); border-color: #71333a; }
-  .sx-empty { color: var(--muted); margin: 6px 0; }
-  .sx-note { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
-  .sx-warn { color: #e6d79c; font-size: 12px; margin: 4px 0 0; }
-  .sx-form { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-  .sx-form input[type="text"], .sx-form input[type="url"], .sx-form input[type="number"], .sx-form select, .sx select {
-    min-height: 34px; padding: 6px 8px; color: var(--ink); background: var(--paper); border: 1px solid #3b4d60;
+  .sx-empty { color: var(--muted); margin: 8px 0; }
+  .sx-note { color: var(--muted); font-size: var(--sx-sub); margin: 0; line-height: 1.4; }
+  .sx-warn { color: #e6d79c; font-size: var(--sx-sub); margin: 0; }
+  .sx-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .sx-page input[type="text"], .sx-page input[type="url"], .sx-page input[type="number"], .sx-page select {
+    padding: 6px 10px; color: var(--ink); background: var(--paper); border: 1px solid #3b4d60;
     border-radius: 4px; font: inherit; min-width: 0; }
-  .sx-form input[type="text"], .sx-form input[type="url"] { flex: 1 1 260px; }
-  .sx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
-  .sx-bar { height: 8px; border-radius: 4px; background: var(--soft); overflow: hidden; margin-top: 6px; }
-  .sx-bar > span { display: block; height: 100%; background: var(--deep-2); }
-  .sx-list { max-height: calc(100vh - 290px); overflow: auto; }
-  .sx-kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 13px; }
+  .sx-page input[type="text"], .sx-page input[type="url"] { flex: 1 1 260px; }
+  .sx-page input[type="number"] { width: 6em; }
+  .sx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; align-items: start; }
+  .sx-meter { height: 10px; border-radius: 5px; background: var(--soft); overflow: hidden; margin-top: 8px; }
+  .sx-meter > span { display: block; height: 100%; background: var(--deep-2); }
+  .sx-kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
   .sx-kv dt { color: var(--muted); }
-  .sx-kv dd { margin: 0; }
-  .sx input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0 4px 0 0; vertical-align: -3px; }
-  .sx :focus-visible { outline: none; border-color: var(--deep-2); box-shadow: 0 0 0 3px var(--focus); }
-  .ps5 .sx-head h2 { font-size: 15px; }
-  .ps5 .sx-row { padding: 6px 4px; }
-  .ps5 .sx-row img, .ps5 .sx-icon { width: 40px; height: 40px; }
-  .ps5 .sx-row { grid-template-columns: 40px minmax(0, 1fr) auto; }
-  .ps5 .sx-row.noicon { grid-template-columns: minmax(0, 1fr) auto; }
-  @media (max-width: 700px) {
-    .sx-row { grid-template-columns: 40px minmax(0, 1fr); }
-    .sx-row.noicon { grid-template-columns: minmax(0, 1fr); }
-    .sx-row .sx-acts { grid-column: 1 / -1; justify-content: flex-start; }
-    .sx-grid { grid-template-columns: minmax(0, 1fr); }
+  .sx-kv dd { margin: 0; font-weight: 600; }
+  .sx-big { font-size: calc(var(--sx-name) + 6px); font-weight: 700; }
+  .sx-size { font-weight: 700; white-space: nowrap; }
+  .sx-page label { display: inline-flex; align-items: center; gap: 8px; }
+  .sx-page input[type="checkbox"] { width: 22px; height: 22px; min-height: 0; margin: 0; }
+  .sx-page :focus-visible { outline: none; border-color: var(--deep-2); box-shadow: 0 0 0 3px var(--focus); }
+  .sx-page .sx-card:focus-within, .sx-page .sx-row:focus-within { border-color: #35594a; }
+  @media (max-width: 760px) {
+    .sx-page { grid-template-columns: minmax(0, 1fr); }
+    .sx-nav { flex-direction: row; flex-wrap: wrap; overflow: visible; }
+    .sx-nav h2 { width: 100%; }
+    .sx-nav button { width: auto; }
+    .sx-cards, .sx-grid { grid-template-columns: minmax(0, 1fr); }
+    .sx-row { grid-template-columns: minmax(0, 1fr); }
+    .sx-row > .sx-acts { justify-content: flex-start; }
   }`;
   document.head.appendChild(h('style', { id: 'sections-style' }, css));
 
+  /* ---------------------------------------------------------------- frame */
+  /* The page frame of one section: title + view list on the left, the open
+   * view on the right. views: [[key, label]]; counts are filled in later. */
+  function frame(title, views, currentView, onview) {
+    const pane = h('section', { class: 'sx-pane', 'aria-label': title });
+    let nav = null;
+    const navButtons = new Map();
+    if (views) {
+      nav = h('nav', { class: 'sx-nav', 'aria-label': title }, h('h2', { text: title }),
+        h('div', { class: 'sx-tabs', role: 'tablist', 'aria-label': title }, views.map(([key, label]) => {
+          const b = button([h('span', {}, label), h('span', { class: 'sx-count' })], () => onview(key), null,
+            { role: 'tab', 'aria-selected': String(key === currentView), dataset: { view: key } });
+          navButtons.set(key, b);
+          return b;
+        })));
+    }
+    const page = h('div', { class: 'sx-page' + (views ? '' : ' nonav') }, nav, pane);
+    return {
+      page, pane, nav,
+      select(key) { for (const [k, b] of navButtons) b.setAttribute('aria-selected', String(k === key)); },
+      count(key, n) { const b = navButtons.get(key); if (b) b.lastChild.textContent = n === undefined || n === null ? '' : String(n); }
+    };
+  }
+  /* Pane contents: a fixed top bar and a scrolling body. */
+  function paneParts(pane, top) {
+    const scroll = h('div', { class: 'sx-scroll' });
+    put(pane, top ? h('div', { class: 'sx-bar-top' }, top) : null, scroll);
+    return scroll;
+  }
+
   /* ================================================================ Payloads */
-  const pay = { tab: 'library', repo: '', source: 0, category: '', filter: '' };
+  const pay = { view: 'library', repo: '', source: 0, category: '', filter: '', showSystem: false };
 
   async function renderPayloads(root) {
-    const body = h('div', { class: 'sx-panel' });
-    const head = h('div', { class: 'sx-head' }, h('h2', { text: t('Payloads') }),
-      tabs([['library', t('Library')], ['github', t('GitHub')], ['catalog', t('Catalogs')],
-        ['running', t('Running')], ['autoload', t('Autoload')]], pay.tab,
-        (k) => { pay.tab = k; stopTimers(); render('payloads'); }));
-    put(root, h('div', { class: 'sx' }, head, jobBox(), body));
-    const fn = { library: payLibrary, github: payGithub, catalog: payCatalog, running: payRunning, autoload: payAutoload }[pay.tab];
-    await fn(body);
+    const f = frame(t('Payloads'), [['library', t('Library')], ['github', t('GitHub')], ['catalog', t('Catalog')],
+      ['running', t('Running')], ['autoload', t('Autoload')]], pay.view, (k) => { pay.view = k; f.select(k); openView(); });
+    put(root, f.page);
+    payFrame = f;
+    const job = jobBox();
+    async function openView() {
+      stopTimers();
+      every(700, job.tick);
+      const fn = { library: payLibrary, github: payGithub, catalog: payCatalog, running: payRunning, autoload: payAutoload }[pay.view];
+      try { await fn(f.pane, job.box); } catch (e) { put(f.pane, warn(e.message || String(e))); }
+    }
+    refreshPayCounts();
+    await openView();
+  }
+  let payFrame = null;
+  async function refreshPayCounts() {
+    const f = payFrame;
+    if (!f) return;
+    get('/api/payloads/library').then(l => f.count('library', l.payloads.length)).catch(() => {});
+    get('/api/payloads/autoload').then(a => f.count('autoload', a.config.entries.length || '')).catch(() => {});
+    get('/api/system/processes').then(p => f.count('running', p.processes.filter(x => x.kind === 'started' || x.kind === 'payload').length)).catch(() => {});
   }
 
   /* Download job status, shared by GitHub and catalog downloads. */
@@ -154,24 +244,30 @@
       const running = j.state === 'running';
       // Show a running job, and the result of one this view watched finish.
       if (!running && lastState !== 'running') { lastState = j.state; return; }
-      box.hidden = false;
+      box.hidden = !running;
       const pct = j.total ? Math.floor(j.done * 100 / j.total) : 0;
-      put(box, ...[
-        h('div', { class: 'sx-head' },
-          h('strong', { text: running ? t('Downloading {name}', { name: j.name }) : j.message }),
-          running ? button(t('Cancel'), () => post('/api/payloads/job/cancel').catch(fail), 'danger') : null),
-        running ? h('div', { class: 'sx-bar', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0,
-          'aria-valuemax': 100, 'aria-label': t('Download progress') }, h('span', { style: `width:${pct}%` })) : null,
-        running ? h('p', { class: 'sx-note', text: `${size(j.done)} / ${j.total ? size(j.total) : '?'}` }) : null].filter(Boolean));
+      if (running) {
+        put(box, h('div', { class: 'sx-bar-top' },
+          h('strong', { text: t('Downloading {name}', { name: j.name }) }),
+          h('span', { class: 'sx-note', text: `${size(j.done)} / ${j.total ? size(j.total) : '?'}` }),
+          button(t('Cancel'), () => post('/api/payloads/job/cancel').catch(fail), 'danger')),
+          h('div', { class: 'sx-meter', role: 'progressbar', 'aria-valuenow': pct, 'aria-valuemin': 0,
+            'aria-valuemax': 100, 'aria-label': t('Download progress') }, h('span', { style: `width:${pct}%` })));
+      }
       if (lastState === 'running' && !running) {
         BF.toast(j.message, j.state === 'done' ? '' : 'err');
-        if (pay.tab === 'library' || pay.tab === 'catalog') render('payloads');
+        refreshPayCounts();
+        if (pay.view === 'library' || pay.view === 'catalog') reopen();
       }
       lastState = j.state;
     };
-    every(700, tick);
     tick();
-    return box;
+    return { box, tick };
+  }
+  /* Re-open the current view of the current section (after a change). */
+  function reopen() {
+    const b = host && host.querySelector('.sx-nav [aria-selected="true"]');
+    if (b) b.click(); else render(current);
   }
 
   async function startDownload(url, params) {
@@ -199,37 +295,10 @@
     } catch (e) { fail(e); }
   }
 
-  async function payLibrary(body) {
-    const [lib, upd] = await Promise.all([get('/api/payloads/library'), Promise.resolve(null)]);
-    const updates = new Map((upd && upd.updates || []).map(u => [u.name, u]));
+  async function payLibrary(pane, jobBoxNode) {
+    const lib = await get('/api/payloads/library');
     const list = lib.payloads.slice().sort((a, b) => (b.favorite - a.favorite) || a.name.localeCompare(b.name));
-    const rows = h('div', { class: 'sx-list' });
-    const draw = (upMap) => {
-      put(rows, ...(list.length ? list.map(p => {
-        const m = p.meta || {};
-        const from = m.source === 'github' ? `GitHub ${m.repo} ${m.tag}` : m.source === 'catalog' ? `${m.catalog_name || t('Catalog')} ${m.version}` : t('Added from Files');
-        const up = upMap.get(p.name);
-        return h('div', { class: 'sx-row noicon' },
-          h('div', { class: 'sx-main' },
-            h('div', { class: 'sx-name' }, p.favorite ? '★ ' : '', p.name,
-              up ? badge(t('Update: {v}', { v: up.latest }), 'warn') : null),
-            h('div', { class: 'sx-sub', text: `${from} · ${size(p.size)}` })),
-          h('div', { class: 'sx-acts' },
-            button(t('Launch'), async () => {
-              if (!confirm(t('Send {name} to the payload loader?', { name: p.name }))) return;
-              try { BF.toast((await post('/api/payloads/launch', { name: p.name })).message); } catch (e) { fail(e); }
-            }, 'primary'),
-            up ? button(t('Update'), () => updatePayload(up)) : null,
-            button(p.favorite ? t('Unfavorite') : t('Favorite'), async () => {
-              try { await post('/api/payloads/favorite', { name: p.name, on: p.favorite ? 0 : 1 }); render('payloads'); } catch (e) { fail(e); }
-            }),
-            button(t('Delete'), async () => {
-              if (!confirm(t('Delete {name} from Payloads? The file is removed from {folder}.', { name: p.name, folder: lib.folder }))) return;
-              try { await post('/api/payloads/delete', { name: p.name }); render('payloads'); } catch (e) { fail(e); }
-            }, 'danger')));
-      }) : [empty(t('No payloads yet. Download one from GitHub or a catalog, or use "Add to Payloads" on a file in Files.'))]));
-    };
-    draw(updates);
+    const grid = h('div', { class: 'sx-cards' });
     const check = button(t('Check for updates'), async () => {
       check.disabled = true;
       try {
@@ -239,143 +308,161 @@
           u.failed ? t('Some sources could not be checked') : t('Everything is up to date'));
       } catch (e) { fail(e); } finally { check.disabled = false; }
     });
-    put(body, h('div', { class: 'sx-head' }, h('h3', { text: t('Library') }), check,
-      lib.https ? null : badge(t('Downloads unavailable in this build'), 'warn')),
-      h('p', { class: 'sx-note', text: t('Stored in {folder}.', { folder: lib.folder }) }), rows);
+    const scroll = paneParts(pane, [h('h3', { text: t('Library') }), check,
+      lib.https ? null : badge(t('Downloads unavailable in this build'), 'warn'),
+      h('span', { class: 'sx-note', text: t('Stored in {folder}', { folder: lib.folder }) })]);
+    put(scroll, jobBoxNode, grid);
+    function draw(upMap) {
+      put(grid, ...(list.length ? list.map(p => {
+        const m = p.meta || {};
+        const from = m.source === 'github' ? `GitHub · ${m.repo} ${m.tag}` : m.source === 'catalog' ? `${m.catalog_name || t('Catalog')} · ${m.version}` : t('Added from Files');
+        const up = upMap.get(p.name);
+        return card(tile(ext(p.name)), [p.favorite ? '★ ' : '', p.name, up ? badge(t('Update: {v}', { v: up.latest }), 'warn') : null],
+          [from, size(p.size)],
+          [button(t('Launch'), async () => {
+            if (!confirm(t('Send {name} to the payload loader?', { name: p.name }))) return;
+            try { BF.toast((await post('/api/payloads/launch', { name: p.name })).message); refreshPayCounts(); } catch (e) { fail(e); }
+          }, 'primary'),
+          up ? button(t('Update'), () => updatePayload(up)) : null,
+          button(p.favorite ? t('Unfavorite') : t('Favorite'), async () => {
+            try { await post('/api/payloads/favorite', { name: p.name, on: p.favorite ? 0 : 1 }); reopen(); } catch (e) { fail(e); }
+          }),
+          button(t('Delete'), async () => {
+            if (!confirm(t('Delete {name} from Payloads? The file is removed from {folder}.', { name: p.name, folder: lib.folder }))) return;
+            try { await post('/api/payloads/delete', { name: p.name }); refreshPayCounts(); reopen(); } catch (e) { fail(e); }
+          }, 'danger')]);
+      }) : [empty(t('No payloads yet. Download one from GitHub or the Catalog, or use "Add to Payloads" on a file in Files.'))]));
+    }
+    draw(new Map());
   }
 
-  async function payGithub(body) {
+  async function payGithub(pane, jobBoxNode) {
     const r = await get('/api/payloads/github/repos');
     if (!pay.repo || !r.repos.includes(pay.repo)) pay.repo = r.repos[0] || '';
-    const select = h('select', { 'aria-label': t('Repository'), onchange: (e) => { pay.repo = e.target.value; render('payloads'); } },
-      r.repos.map(x => h('option', { value: x, selected: x === pay.repo }, x)));
     const input = h('input', { type: 'text', placeholder: 'owner/repo', 'aria-label': t('Add a repository') });
     const add = button(t('Add'), async () => {
-      try { const res = await post('/api/payloads/github/repos/add', { repo: input.value }); pay.repo = res.repos[res.repos.length - 1]; render('payloads'); }
+      try { const res = await post('/api/payloads/github/repos/add', { repo: input.value }); pay.repo = res.repos[res.repos.length - 1]; reopen(); }
       catch (e) { fail(e); }
     });
     const remove = button(t('Remove'), async () => {
       if (!pay.repo || !confirm(t('Remove {repo} from the list?', { repo: pay.repo }))) return;
-      try { await post('/api/payloads/github/repos/remove', { repo: pay.repo }); pay.repo = ''; render('payloads'); } catch (e) { fail(e); }
+      try { await post('/api/payloads/github/repos/remove', { repo: pay.repo }); pay.repo = ''; reopen(); } catch (e) { fail(e); }
     });
-    const list = h('div', { class: 'sx-list' }, empty(t('Loading releases…')));
-    const refresh = button(t('Refresh'), () => loadReleases(1));
-    put(body, h('div', { class: 'sx-form' }, select, refresh, remove),
-      h('div', { class: 'sx-form' }, input, add),
-      h('p', { class: 'sx-note', text: t('Release lists are kept for an hour to stay within GitHub\'s limits.') }), list);
+    const list = h('div', { class: 'sx-rows' }, empty(t('Loading releases…')));
+    const repos = chips(t('Repository'), r.repos.map(x => [x, x]), pay.repo, (k) => { pay.repo = k; reopen(); });
+    const scroll = paneParts(pane, [h('h3', { text: t('GitHub releases') }), button(t('Refresh'), () => loadReleases(1)), remove]);
+    put(scroll, jobBoxNode, h('div', { class: 'sx-panel' }, repos,
+      h('div', { class: 'sx-form', style: 'margin-top:10px' }, input, add),
+      note(t('Release lists are kept for an hour to stay within GitHub\'s limits.'))), list);
+    let shown = 8, last = null;
+    function draw() {
+      const d = last;
+      const parts = [];
+      if (d.stale) parts.push(warn(t('Showing the saved list: {w}', { w: d.warning })));
+      if (!d.releases.length) parts.push(empty(t('No releases.')));
+      for (const rel of d.releases.slice(0, shown)) {
+        parts.push(row([rel.name || rel.tag, rel.prerelease ? badge(t('pre-release'), 'warn') : null],
+          [`${rel.tag} · ${rel.published_at ? rel.published_at.slice(0, 10) : ''}`,
+            rel.body ? h('div', { class: 'sx-sub clamp', text: rel.body.slice(0, 400) }) : null],
+          rel.assets.length ? rel.assets.map(a =>
+            button(`${a.name} (${size(a.size)})`, () => startDownload('/api/payloads/github/download',
+              { repo: pay.repo, tag: rel.tag, asset: a.name }), 'primary',
+              { title: a.checksum ? t('Checked against GitHub\'s SHA-256 after download') : t('GitHub published no checksum for this file') }))
+            : [h('span', { class: 'sx-note', text: t('No payload files') })]));
+      }
+      if (d.releases.length > shown) parts.push(button(t('Show older releases ({n})', { n: d.releases.length - shown }), () => { shown += 20; draw(); }));
+      put(list, ...parts);
+    }
     async function loadReleases(force) {
       if (!pay.repo) { put(list, empty(t('Add a repository to start.'))); return; }
       put(list, empty(t('Loading releases…')));
       try {
-        const d = await get('/api/payloads/github/releases?' + new URLSearchParams({ repo: pay.repo, refresh: force ? 1 : 2 }));
-        const parts = [];
-        if (d.stale) parts.push(h('p', { class: 'sx-warn', text: t('Showing the saved list: {w}', { w: d.warning }) }));
-        if (!d.releases.length) parts.push(empty(t('No releases.')));
-        for (const rel of d.releases) {
-          parts.push(h('div', { class: 'sx-row noicon' },
-            h('div', { class: 'sx-main' },
-              h('div', { class: 'sx-name' }, rel.name || rel.tag, rel.prerelease ? badge(t('pre-release'), 'warn') : null),
-              h('div', { class: 'sx-sub', text: `${rel.tag} · ${rel.published_at ? rel.published_at.slice(0, 10) : ''}` }),
-              rel.body ? h('div', { class: 'sx-sub', text: rel.body.slice(0, 300) }) : null),
-            h('div', { class: 'sx-acts' }, rel.assets.length ? rel.assets.map(a =>
-              button(`${a.name} (${size(a.size)})`, () => startDownload('/api/payloads/github/download',
-                { repo: pay.repo, tag: rel.tag, asset: a.name }), 'primary',
-                { title: a.checksum ? t('Checked against GitHub\'s SHA-256 after download') : t('GitHub published no checksum for this file') }))
-              : h('span', { class: 'sx-note', text: t('No payload files') }))));
-        }
-        put(list, ...parts);
-      } catch (e) {
-        put(list, h('p', { class: 'sx-warn', text: e.message }));
-      }
+        last = await get('/api/payloads/github/releases?' + new URLSearchParams({ repo: pay.repo, refresh: force ? 1 : 2 }));
+        draw();
+      } catch (e) { put(list, warn(e.message)); }
     }
     loadReleases(0);
   }
 
-  async function payCatalog(body) {
+  async function payCatalog(pane, jobBoxNode) {
     const s = await get('/api/payloads/catalogs');
     if (pay.source >= s.sources.length) pay.source = 0;
-    const select = h('select', { 'aria-label': t('Catalog'), onchange: (e) => { pay.source = Number(e.target.value); render('payloads'); } },
-      s.sources.map((x, i) => h('option', { value: i, selected: i === pay.source }, x.name)));
     const url = h('input', { type: 'url', placeholder: 'https://…/payloads_v2.json', 'aria-label': t('Catalog link') });
-    const add = button(t('Add catalog'), async () => {
-      try { const r = await post('/api/payloads/catalogs/add', { url: url.value }); pay.source = r.sources.length - 1; render('payloads'); }
+    const addRow = h('div', { class: 'sx-form', hidden: true }, url, button(t('Add catalog'), async () => {
+      try { const r = await post('/api/payloads/catalogs/add', { url: url.value }); pay.source = r.sources.length - 1; reopen(); }
       catch (e) { fail(e); }
-    });
-    const remove = button(t('Remove'), async () => {
+    }));
+    const remove = s.sources[pay.source] && !s.sources[pay.source].default ? button(t('Remove this catalog'), async () => {
       if (!confirm(t('Remove this catalog from the list?'))) return;
-      try { await post('/api/payloads/catalogs/remove', { index: pay.source }); pay.source = 0; render('payloads'); } catch (e) { fail(e); }
-    });
-    const search = h('input', { type: 'text', placeholder: t('Filter'), 'aria-label': t('Filter payloads'), value: pay.filter });
-    const cat = h('select', { 'aria-label': t('Category') });
-    const list = h('div', { class: 'sx-list' }, empty(t('Loading catalog…')));
-    put(body, 
-      h('div', { class: 'sx-form' }, select, button(t('Refresh'), () => load(1)), remove),
-      h('div', { class: 'sx-form' }, url, add),
-      h('div', { class: 'sx-form' }, search, cat),
-      h('p', { class: 'sx-note', text: t('The default list is PLK\'s payload mirror (itsPLK/ps5-payloads-mirror). Files are checked against the listed SHA-256 when there is one.') }),
-      list);
+      try { await post('/api/payloads/catalogs/remove', { index: pay.source }); pay.source = 0; reopen(); } catch (e) { fail(e); }
+    }) : null;
+    const search = h('input', { type: 'text', placeholder: t('Search'), 'aria-label': t('Filter payloads'), value: pay.filter });
+    const cats = h('div');
+    const grid = h('div', { class: 'sx-cards' }, empty(t('Loading catalog…')));
+    const info = h('div');
+    const scroll = paneParts(pane, [h('h3', { text: t('Catalog') }),
+      chips(t('Catalog'), s.sources.map((x, i) => [i, x.name]), pay.source, (k) => { pay.source = Number(k); pay.category = ''; reopen(); }),
+      button(t('Refresh'), () => load(1)),
+      button(t('Add a catalog…'), () => { addRow.hidden = !addRow.hidden; if (!addRow.hidden) url.focus(); }), remove]);
+    put(scroll, jobBoxNode, addRow, h('div', { class: 'sx-form' }, search), cats, info, grid,
+      note(t('The default list is PLK\'s payload mirror (itsPLK/ps5-payloads-mirror). Files are checked against the listed SHA-256 when there is one.')));
     let data = null, icons = {};
+    function drawCats() {
+      const counts = {};
+      for (const p of data.payloads) counts[p.category] = (counts[p.category] || 0) + 1;
+      put(cats, chips(t('Category'), [['', t('All'), data.payloads.length], ...Object.keys(counts).sort().map(c => [c, c, counts[c]])],
+        pay.category, (k) => { pay.category = k; drawCats(); draw(); }));
+    }
     function draw() {
       if (!data) return;
       const q = search.value.trim().toLowerCase();
       pay.filter = search.value;
-      pay.category = cat.value;
-      const items = data.payloads.filter(p => (!cat.value || p.category === cat.value) &&
+      const items = data.payloads.filter(p => (!pay.category || p.category === pay.category) &&
         (!q || (p.name + ' ' + p.description + ' ' + p.author).toLowerCase().includes(q)));
-      const parts = [];
-      if (data.stale) parts.push(h('p', { class: 'sx-warn', text: t('Showing the saved list: {w}', { w: data.warning }) }));
-      if (data.rejected) parts.push(h('p', { class: 'sx-note', text: t('{n} entries were skipped (missing file name, not HTTPS, or invalid checksum).', { n: data.rejected }) }));
-      for (const p of items) {
+      put(info, data.stale ? warn(t('Showing the saved list: {w}', { w: data.warning })) : null,
+        data.rejected ? note(t('{n} entries were skipped (missing file name, not HTTPS, or invalid checksum).', { n: data.rejected })) : null);
+      put(grid, ...(items.length ? items.map(p => {
         const icon = icons[p.icon_key || p.id];
-        parts.push(h('div', { class: 'sx-row' },
-          icon ? img(icon) : h('div', { class: 'sx-icon', 'aria-hidden': 'true' }),
-          h('div', { class: 'sx-main' },
-            h('div', { class: 'sx-name' }, p.name, p.version ? badge(p.version) : null,
-              p.installed ? badge(p.update ? t('update available') : t('in library'), p.update ? 'warn' : 'ok') : null),
-            h('div', { class: 'sx-sub', text: [p.category, p.author, p.last_update].filter(Boolean).join(' · ') }),
-            p.description ? h('div', { class: 'sx-sub', text: p.description }) : null),
-          h('div', { class: 'sx-acts' }, button(p.installed ? (p.update ? t('Update') : t('Download again')) : t('Download'),
-            () => startDownload('/api/payloads/catalog/download', { source: pay.source, id: p.id, mode: p.installed ? 'replace' : '' }), 'primary'))));
-      }
-      if (!items.length) parts.push(empty(t('Nothing matches.')));
-      put(list, ...parts);
+        return card(icon ? img(icon, ext(p.filename)) : tile(ext(p.filename)),
+          [p.name, p.installed ? badge(p.update ? t('update available') : t('in library'), p.update ? 'warn' : 'ok') : null],
+          [[p.version, p.category, p.author].filter(Boolean).join(' · '),
+            p.description ? h('div', { class: 'sx-sub clamp', text: p.description }) : null],
+          [button(p.installed ? (p.update ? t('Update') : t('Download again')) : t('Download'),
+            () => startDownload('/api/payloads/catalog/download', { source: pay.source, id: p.id, mode: p.installed ? 'replace' : '' }), 'primary')]);
+      }) : [empty(t('Nothing matches.'))]));
     }
     search.addEventListener('input', draw);
-    cat.addEventListener('change', draw);
     async function load(force) {
-      put(list, empty(t('Loading catalog…')));
+      put(grid, empty(t('Loading catalog…')));
       try {
         data = await get('/api/payloads/catalog?' + new URLSearchParams({ source: pay.source, refresh: force ? 1 : 2 }));
-        const cats = [...new Set(data.payloads.map(p => p.category))].sort();
-        put(cat, h('option', { value: '' }, t('All categories')),
-          ...cats.map(c => h('option', { value: c, selected: c === pay.category }, c)));
+        if (pay.category && !data.payloads.some(p => p.category === pay.category)) pay.category = '';
+        drawCats();
         draw();
         if (data.has_icons) {
           fetch('/api/payloads/catalog/icons?source=' + pay.source).then(r => r.json()).then(j => { icons = j.icons || {}; draw(); }).catch(() => {});
         }
-      } catch (e) { put(list, h('p', { class: 'sx-warn', text: e.message })); }
+      } catch (e) { put(grid, warn(e.message)); }
     }
     load(0);
   }
 
-  async function payRunning(body) {
-    let showSystem = false;
-    const list = h('div', { class: 'sx-list' });
-    const toggle = h('input', { type: 'checkbox', id: 'sx-system', onchange: (e) => { showSystem = e.target.checked; load(); } });
+  async function payRunning(pane) {
+    const list = h('div', { class: 'sx-rows' });
     const kinds = { bfpilot: t('BFpilot'), helper: t('BFpilot helper'), loader: t('Loader / service'), started: t('Started by BFpilot'), payload: t('Other payload'), system: t('System') };
-    put(body, h('div', { class: 'sx-form' }, button(t('Refresh'), () => load()),
-      h('label', { for: 'sx-system' }, toggle, ' ', t('Show system processes'))),
-      h('p', { class: 'sx-note', text: t('Every payload is named payload.elf by the loader; BFpilot labels the ones it started.') }), list);
+    const toggle = h('input', { type: 'checkbox', id: 'sx-system', checked: pay.showSystem, onchange: (e) => { pay.showSystem = e.target.checked; load(); } });
+    const scroll = paneParts(pane, [h('h3', { text: t('Running') }), button(t('Refresh'), () => load()),
+      h('label', { for: 'sx-system' }, toggle, t('Show system processes'))]);
+    put(scroll, note(t('Every payload is named payload.elf by the loader; BFpilot labels the ones it started.')), list);
     async function load() {
       let d;
-      try { d = await get('/api/system/processes' + (showSystem ? '?system=1' : '')); } catch (e) { put(list, h('p', { class: 'sx-warn', text: e.message })); return; }
+      try { d = await get('/api/system/processes' + (pay.showSystem ? '?system=1' : '')); } catch (e) { put(list, warn(e.message)); return; }
       const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.pid;
-      put(list, ...d.processes.map(p => h('div', { class: 'sx-row noicon' },
-        h('div', { class: 'sx-main' },
-          h('div', { class: 'sx-name' }, p.label || p.name, badge(kinds[p.kind] || p.kind, p.kind === 'started' ? 'ok' : '')),
-          h('div', { class: 'sx-sub', text: `PID ${p.pid} · ${size(p.rss)}` })),
-        h('div', { class: 'sx-acts' }, p.stoppable ? button(t('Stop'), () => stop(p), 'danger', { dataset: { pid: String(p.pid) } }) : null))));
+      put(list, ...d.processes.map(p => row([p.label || p.name, badge(kinds[p.kind] || p.kind, p.kind === 'started' ? 'ok' : '')],
+        [`PID ${p.pid}` + (p.rss ? ` · ${size(p.rss)}` : '')],
+        [p.stoppable ? button(t('Stop'), () => stop(p), 'danger', { dataset: { pid: String(p.pid) } }) : null])));
       if (focused) { const b = list.querySelector(`[data-pid="${focused}"]`); if (b) b.focus(); }
+      if (payFrame) payFrame.count('running', d.processes.filter(x => x.kind === 'started' || x.kind === 'payload').length);
     }
     async function stop(p) {
       const name = p.label || p.name;
@@ -393,46 +480,44 @@
     every(3000, load);
   }
 
-  async function payAutoload(body) {
+  async function payAutoload(pane) {
     const [a, lib] = await Promise.all([get('/api/payloads/autoload'), get('/api/payloads/library')]);
     const cfg = JSON.parse(JSON.stringify(a.config));
     const status = h('div');
-    const rows = h('div');
+    const rows = h('div', { class: 'sx-rows' });
     const enabled = h('input', { type: 'checkbox', id: 'sx-al-on', checked: cfg.enabled, onchange: (e) => { cfg.enabled = e.target.checked; } });
     const pick = h('select', { 'aria-label': t('Payload to add') }, lib.payloads.filter(p => !/^bfpilot/i.test(p.name)).map(p => h('option', { value: p.name }, p.name)));
     function draw() {
-      put(rows, ...(cfg.entries.length ? cfg.entries.map((e, i) => h('div', { class: 'sx-row noicon' },
-        h('div', { class: 'sx-main' },
-          h('div', { class: 'sx-name' }, `${i + 1}. ${e.name}`, e.exists === false ? badge(t('missing'), 'bad') : null),
-          h('div', { class: 'sx-form' },
-            h('label', {}, t('Wait before (s) '), h('input', { type: 'number', min: 0, max: a.limits.delay_ms / 1000, step: 0.5,
-              value: e.delay_ms / 1000, 'aria-label': t('Delay for {name}', { name: e.name }),
-              onchange: (ev) => { e.delay_ms = Math.round(Number(ev.target.value || 0) * 1000); } })),
-            h('label', {}, h('input', { type: 'checkbox', checked: e.enabled !== false, onchange: (ev) => { e.enabled = ev.target.checked; } }), ' ', t('On')))),
-        h('div', { class: 'sx-acts' },
-          button('↑', () => { if (i) { cfg.entries.splice(i - 1, 0, cfg.entries.splice(i, 1)[0]); draw(); } }, null, { 'aria-label': t('Move up') }),
+      put(rows, ...(cfg.entries.length ? cfg.entries.map((e, i) => row([`${i + 1}. ${e.name}`, e.exists === false ? badge(t('missing'), 'bad') : null],
+        [h('div', { class: 'sx-form', style: 'margin-top:6px' },
+          h('label', {}, t('Wait before (s)'), h('input', { type: 'number', min: 0, max: a.limits.delay_ms / 1000, step: 0.5,
+            value: e.delay_ms / 1000, 'aria-label': t('Delay for {name}', { name: e.name }),
+            onchange: (ev) => { e.delay_ms = Math.round(Number(ev.target.value || 0) * 1000); } })),
+          h('label', {}, h('input', { type: 'checkbox', checked: e.enabled !== false, 'aria-label': t('Run {name}', { name: e.name }), onchange: (ev) => { e.enabled = ev.target.checked; } }), t('On')))],
+        [button('↑', () => { if (i) { cfg.entries.splice(i - 1, 0, cfg.entries.splice(i, 1)[0]); draw(); } }, null, { 'aria-label': t('Move up') }),
           button('↓', () => { if (i < cfg.entries.length - 1) { cfg.entries.splice(i + 1, 0, cfg.entries.splice(i, 1)[0]); draw(); } }, null, { 'aria-label': t('Move down') }),
-          button(t('Remove'), () => { cfg.entries.splice(i, 1); draw(); })))) : [empty(t('The list is empty.'))]));
+          button(t('Remove'), () => { cfg.entries.splice(i, 1); draw(); })])) : [empty(t('The list is empty.'))]));
     }
     draw();
-    put(body, 
-      h('div', { class: 'sx-form' }, h('label', { for: 'sx-al-on' }, enabled, ' ', t('Run this list once after each console start'))),
-      h('p', { class: 'sx-note', text: t('Starts {s} seconds after BFpilot is ready (cancel here). Restarting BFpilot does not run it again. If you also use another autoloader, do not list the same payloads twice.', { s: 5 }) }),
-      a.config_error ? h('p', { class: 'sx-warn', text: a.config_error }) : null,
-      status, rows,
-      h('div', { class: 'sx-form' }, pick, button(t('Add'), () => {
-        if (!pick.value) return;
-        if (cfg.entries.length >= a.limits.entries) { BF.toast(t('At most {n} payloads', { n: a.limits.entries }), 'err'); return; }
-        cfg.entries.push({ name: pick.value, delay_ms: cfg.entries.length ? 1000 : 0, enabled: true, exists: true }); draw();
-      })),
-      h('div', { class: 'sx-form' },
-        button(t('Save'), async () => {
-          try {
-            await post('/api/payloads/autoload/save', null, { enabled: cfg.enabled, entries: cfg.entries.map(e => ({ name: e.name, delay_ms: e.delay_ms, enabled: e.enabled !== false })) });
-            BF.toast(t('Saved'));
-          } catch (e) { fail(e); }
-        }, 'primary'),
-        button(t('Run now'), async () => { try { BF.toast((await post('/api/payloads/autoload/run')).message); } catch (e) { fail(e); } })));
+    const scroll = paneParts(pane, [h('h3', { text: t('Autoload') }),
+      button(t('Save'), async () => {
+        try {
+          await post('/api/payloads/autoload/save', null, { enabled: cfg.enabled, entries: cfg.entries.map(e => ({ name: e.name, delay_ms: e.delay_ms, enabled: e.enabled !== false })) });
+          BF.toast(t('Saved'));
+          refreshPayCounts();
+        } catch (e) { fail(e); }
+      }, 'primary'),
+      button(t('Run now'), async () => { try { BF.toast((await post('/api/payloads/autoload/run')).message); } catch (e) { fail(e); } })]);
+    put(scroll, h('div', { class: 'sx-panel' },
+      h('label', { for: 'sx-al-on' }, enabled, t('Run this list once after each console start')),
+      note(t('Starts {s} seconds after BFpilot is ready (cancel here). Restarting BFpilot does not run it again. If you also use another autoloader, do not list the same payloads twice.', { s: 5 })),
+      a.config_error ? warn(a.config_error) : null),
+    status, rows,
+    h('div', { class: 'sx-form' }, pick, button(t('Add to the list'), () => {
+      if (!pick.value) return;
+      if (cfg.entries.length >= a.limits.entries) { BF.toast(t('At most {n} payloads', { n: a.limits.entries }), 'err'); return; }
+      cfg.entries.push({ name: pick.value, delay_ms: cfg.entries.length ? 1000 : 0, enabled: true, exists: true }); draw();
+    })), note(t('Changes apply after Save.')));
     async function tick() {
       let s;
       try { s = await get('/api/payloads/autoload'); } catch (e) { return; }
@@ -442,176 +527,258 @@
         disabled: t('Off'), failed: t('Problem') }[r.state] || r.state;
       if (!label && !r.items.length) { put(status); return; }
       put(status, h('div', { class: 'sx-panel' },
-        h('div', { class: 'sx-head' }, h('strong', { text: label }), r.message ? h('span', { class: 'sx-note', text: r.message }) : null,
+        h('div', { class: 'sx-bar-top' }, h('strong', { text: label }), r.message ? h('span', { class: 'sx-note', text: r.message }) : null,
           (r.state === 'countdown' || r.state === 'running') ? button(t('Cancel'), () => post('/api/payloads/autoload/cancel').catch(fail), 'danger') : null),
-        r.items.length ? h('p', { class: 'sx-note', text: r.items.map(i => `${i.name}: ${i.status}${i.message ? ' (' + i.message + ')' : ''}`).join(' · ') }) : null));
+        r.items.length ? note(r.items.map(i => `${i.name}: ${i.status}${i.message ? ' (' + i.message + ')' : ''}`).join(' · ')) : null));
     }
     tick();
     every(1000, tick);
   }
 
   /* ================================================================ Packages */
-  const pk = { filter: 'all' };
+  const pk = { view: 'all' };
   async function renderPackages(root) {
-    const list = h('div', { class: 'sx-list' }, empty(t('Looking for packages…')));
-    const info = h('p', { class: 'sx-note' });
-    const filter = h('select', { 'aria-label': t('Show'), onchange: (e) => { pk.filter = e.target.value; draw(); } },
-      [['all', t('All packages')], ['update', t('Updates for installed games')], ['not_installed', t('Not installed')], ['same', t('Already installed')]]
-        .map(([v, l]) => h('option', { value: v, selected: v === pk.filter }, l)));
-    const folderInput = h('input', { type: 'text', placeholder: '/data/my-packages', 'aria-label': t('Folder to scan') });
-    const folders = h('div', { class: 'sx-form' });
-    put(root, h('div', { class: 'sx' },
-      h('div', { class: 'sx-head' }, h('h2', { text: t('Packages') }), button(t('Scan again'), () => load(1)), filter),
-      h('div', { class: 'sx-panel' }, info, list),
-      h('div', { class: 'sx-panel' }, h('h3', { text: t('Also scan these folders') }), folders,
-        h('div', { class: 'sx-form' }, folderInput, button(t('Add folder'), async () => {
-          try { await post('/api/packages/folders/add', { path: folderInput.value }); folderInput.value = ''; drawFolders(); load(1); } catch (e) { fail(e); }
-        })),
-        h('p', { class: 'sx-note', text: t('Always scanned: the top of each USB and M.2 drive and its pkg folder, /data/pkg, and packages found by Index All in Files.') }))));
+    const f = frame(t('Packages'), [['all', t('All packages')], ['update', t('Updates')], ['not_installed', t('Not installed')],
+      ['same', t('Already installed')], ['folders', t('Scan folders')]], pk.view, (k) => { pk.view = k; f.select(k); open(); });
+    put(root, f.page);
     let data = null;
     const stateText = { not_installed: [t('Not installed'), ''], older: [t('Update for installed game'), 'warn'],
       same: [t('Same version installed'), 'ok'], newer: [t('Installed version is newer'), 'bad'], unknown: [t('Unknown'), ''] };
-    function draw() {
+    const match = (p, v) => v === 'all' || (v === 'update' ? p.state === 'older' : v === 'same' ? (p.state === 'same' || p.state === 'newer') : p.state === v);
+    function counts() {
       if (!data) return;
-      const items = data.packages.filter(p => pk.filter === 'all' || (pk.filter === 'update' ? p.state === 'older' : p.state === pk.filter))
-        .sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
-      info.textContent = data.scanning ? t('Scanning…') : t('{n} packages · scanned {when}', { n: data.packages.length, when: when(data.scanned_at) }) +
-        (data.note ? ' · ' + data.note : '');
-      put(list, ...(items.length ? items.map(p => {
-        const [label, kind] = stateText[p.state] || stateText.unknown;
-        return h('div', { class: 'sx-row' },
-          p.has_icon ? img('/api/fs/pkg/icon?path=' + encodeURIComponent(p.path)) : h('div', { class: 'sx-icon', 'aria-hidden': 'true' }),
-          h('div', { class: 'sx-main' },
-            h('div', { class: 'sx-name' }, p.title || p.path.split('/').pop(), badge(label, kind)),
-            h('div', { class: 'sx-sub', text: [p.title_id, p.version && t('version {v}', { v: p.version }),
-              p.installed_version && p.state !== 'not_installed' && t('installed {v}', { v: p.installed_version }), size(p.size), p.platform].filter(Boolean).join(' · ') }),
-            h('div', { class: 'sx-sub', text: p.path })),
-          h('div', { class: 'sx-acts' },
-            button(t('Show in Files'), () => BF.openInFiles(p.path)),
-            button(t('Install'), () => {
+      for (const v of ['all', 'update', 'not_installed', 'same']) f.count(v, data.packages.filter(p => match(p, v)).length);
+    }
+    function open() {
+      if (pk.view === 'folders') return openFolders();
+      const grid = h('div', { class: 'sx-cards' });
+      const info = h('span', { class: 'sx-note' });
+      const scroll = paneParts(f.pane, [h('h3', { text: f.nav.querySelector('[aria-selected="true"] span').textContent }),
+        button(t('Scan again'), () => load(1)), info]);
+      put(scroll, grid);
+      draw();
+      function draw() {
+        if (!data) { put(grid, empty(t('Looking for packages…'))); return; }
+        info.textContent = data.scanning ? t('Scanning…') : t('Scanned {when}', { when: when(data.scanned_at) }) + (data.note ? ' · ' + data.note : '');
+        const items = data.packages.filter(p => match(p, pk.view)).sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
+        put(grid, ...(items.length ? items.map(p => {
+          const [label, kind] = stateText[p.state] || stateText.unknown;
+          return card(p.has_icon ? img('/api/fs/pkg/icon?path=' + encodeURIComponent(p.path), 'PKG') : tile('PKG'),
+            [p.title || p.path.split('/').pop()],
+            [h('div', {}, badge(label, kind)),
+              [p.title_id, p.version && t('version {v}', { v: p.version }),
+                p.installed_version && p.state !== 'not_installed' && t('installed {v}', { v: p.installed_version }), size(p.size)].filter(Boolean).join(' · '),
+              p.path],
+            [button(t('Install'), () => {
               if ((p.state === 'same' || p.state === 'newer') &&
                 !confirm(t('{what}. Install this package anyway?', { what: label }))) return;
               BF.installPaths([p.path]);
-            }, 'warn')));
-      }) : [empty(data.scanning ? t('Scanning…') : t('No packages found.'))]));
+            }, 'warn'),
+            button(t('Show in Files'), () => BF.openInFiles(p.path))]);
+        }) : [empty(data.scanning ? t('Scanning…') : t('No packages here. Packages on USB or M.2 drives, in /data/pkg, in your scan folders and those found by Index All in Files are listed.'))]));
+      }
+      drawPackages = draw;
     }
-    async function drawFolders() {
-      try {
-        const f = await get('/api/packages/folders');
-        put(folders, ...(f.folders.length ? f.folders.map(x => h('span', { class: 'sx-badge' }, x, ' ',
-          button('×', async () => { try { await post('/api/packages/folders/remove', { path: x }); drawFolders(); } catch (e) { fail(e); } }, null, { 'aria-label': t('Remove {f}', { f: x }) }))) : [h('span', { class: 'sx-note', text: t('None') })]));
-      } catch (e) { fail(e); }
+    let drawPackages = () => {};
+    async function openFolders() {
+      const folderInput = h('input', { type: 'text', placeholder: '/data/my-packages', 'aria-label': t('Folder to scan') });
+      const list = h('div', { class: 'sx-rows' });
+      const scroll = paneParts(f.pane, [h('h3', { text: t('Scan folders') })]);
+      put(scroll, h('div', { class: 'sx-form' }, folderInput, button(t('Add folder'), async () => {
+        try { await post('/api/packages/folders/add', { path: folderInput.value }); folderInput.value = ''; drawFolders(); load(1); } catch (e) { fail(e); }
+      }, 'primary')), list,
+      note(t('Always scanned: the top of each USB and M.2 drive and its pkg folder, /data/pkg, and packages found by Index All in Files.')));
+      async function drawFolders() {
+        try {
+          const d = await get('/api/packages/folders');
+          put(list, ...(d.folders.length ? d.folders.map(x => row(x, [], [button(t('Remove'), async () => {
+            try { await post('/api/packages/folders/remove', { path: x }); drawFolders(); load(1); } catch (e) { fail(e); }
+          }, null, { 'aria-label': t('Remove {f}', { f: x }) })])) : [empty(t('No extra folders.'))]));
+        } catch (e) { fail(e); }
+      }
+      drawFolders();
     }
     async function load(force) {
       try {
         data = await get('/api/packages/list' + (force ? '?refresh=1' : ''));
-        draw();
+        counts();
+        drawPackages();
         if (data.scanning) setTimeout(() => { if (current === 'packages') load(0); }, 800);
-      } catch (e) { put(list, h('p', { class: 'sx-warn', text: e.message })); }
+      } catch (e) { BF.toast(e.message, 'err'); }
     }
-    drawFolders();
+    open();
     load(0);
   }
 
   /* ================================================================ Storage */
-  const st = { kind: 'files', type: 'all', root: '/data' };
+  const st = { view: 'overview', kind: 'all', search: '', bigType: 'all', root: '/' };
+  const kindName = () => ({ app: t('Game / app'), patch: t('Update'), addcont: t('Add-on') });
   async function renderStorage(root) {
-    const drives = h('div', { class: 'sx-grid' });
-    const big = h('div', { class: 'sx-list' }, empty(t('Loading…')));
-    const bigInfo = h('p', { class: 'sx-note' });
-    const titles = h('div', { class: 'sx-list' }, empty(t('Loading…')));
-    const rootSel = h('select', { 'aria-label': t('Drive'), onchange: (e) => { st.root = e.target.value; loadBig(); } });
-    const kindSel = h('select', { 'aria-label': t('Files or folders'), onchange: (e) => { st.kind = e.target.value; loadBig(); } },
-      [['files', t('Biggest files')], ['folders', t('Biggest folders')]].map(([v, l]) => h('option', { value: v, selected: v === st.kind }, l)));
-    const typeSel = h('select', { 'aria-label': t('Type'), onchange: (e) => { st.type = e.target.value; loadBig(); } },
-      [['all', t('All types')], ['pkg', 'PKG'], ['image', t('Disk images')], ['video', t('Videos')], ['archive', t('Archives')], ['save', t('Saves')]]
-        .map(([v, l]) => h('option', { value: v, selected: v === st.type }, l)));
-    put(root, h('div', { class: 'sx' },
-      h('div', { class: 'sx-head' }, h('h2', { text: t('Storage') })),
-      drives,
-      h('div', { class: 'sx-panel' }, h('div', { class: 'sx-head' }, h('h3', { text: t('What takes space') }), rootSel, kindSel, typeSel),
-        bigInfo, big),
-      h('div', { class: 'sx-panel' }, h('h3', { text: t('Installed games and apps') }),
-        h('p', { class: 'sx-note', text: t('Uninstalling asks the console to remove the title, the same way the home screen does.') }), titles)));
-    try {
-      const p = await get('/api/fs/places');
+    const f = frame(t('Storage'), [['overview', t('Overview')], ['titles', t('Games and apps')],
+      ['files', t('Biggest files')], ['folders', t('Biggest folders')]], st.view, (k) => { st.view = k; f.select(k); open(); });
+    put(root, f.page);
+    let titles = null, places = null;
+    const titlesReady = get('/api/storage/titles').then(d => { titles = d.titles; f.count('titles', titles.length); return titles; })
+      .catch(e => { titles = []; throw e; });
+    titlesReady.catch(() => {});
+    const placesReady = get('/api/fs/places').then(p => { places = p.places || []; return places; });
+    function open() {
+      stopTimers();
+      ({ overview: overview, titles: openTitles, files: () => openBig('files'), folders: () => openBig('folders') })[st.view]();
+    }
+
+    function drives(list) {
       const seen = new Set();
-      const places = (p.places || []).filter(x => x.statvfs && x.totalBytes > 0 &&
-        !['root', 'mounts', 'network'].includes(x.kind)).filter(x => {
+      return list.filter(x => x.statvfs && x.totalBytes > 0 && !['root', 'mounts', 'network'].includes(x.kind)).filter(x => {
         const key = x.dev + ':' + x.totalBytes;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       });
-      put(drives, ...places.map(x => {
-        const total = Number(x.usableTotalBytes || x.totalBytes);
-        const free = Number(x.availableBytes ?? x.freeBytes);
-        const pct = total ? Math.min(100, Math.round((total - free) * 100 / total)) : 0;
-        const label = ['user', 'internal'].includes(x.kind) ? t('Console storage') : (x.label || x.path);
-        return h('div', { class: 'sx-panel' }, h('div', { class: 'sx-name', text: label }),
-          h('div', { class: 'sx-sub', text: t('{free} free of {total}', { free: size(free), total: size(total) }) }),
-          h('div', { class: 'sx-bar', role: 'meter', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': t('{p}% used', { p: pct }) }, h('span', { style: `width:${pct}%` })));
-      }));
-      const roots = [['/', t('Everything indexed')], ...(p.places || [])
-        .filter(x => x.mounted !== false && !['root', 'mounts', 'network'].includes(x.kind)).map(x => [x.path, `${x.label} (${x.path})`])];
-      if (!roots.some(([v]) => v === st.root)) st.root = '/';
-      put(rootSel, ...roots.map(([v, l]) => h('option', { value: v, selected: v === st.root }, l)));
-    } catch (e) { put(drives, h('p', { class: 'sx-warn', text: e.message })); }
-    async function loadBig() {
-      put(big, empty(t('Loading…')));
+    }
+    function driveCard(x) {
+      const total = Number(x.usableTotalBytes || x.totalBytes);
+      const free = Number(x.availableBytes ?? x.freeBytes);
+      const pct = total ? Math.min(100, Math.round((total - free) * 100 / total)) : 0;
+      const label = ['user', 'internal'].includes(x.kind) ? t('Console storage') : (x.label || x.path);
+      return h('div', { class: 'sx-panel' }, h('div', { class: 'sx-name', text: label }),
+        h('div', { class: 'sx-big', text: t('{free} free', { free: size(free) }) }),
+        h('div', { class: 'sx-sub', text: t('of {total} · {p}% used', { total: size(total), p: pct }) }),
+        h('div', { class: 'sx-meter', role: 'meter', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': t('{p}% used', { p: pct }) }, h('span', { style: `width:${pct}%` })));
+    }
+
+    async function overview() {
+      const driveGrid = h('div', { class: 'sx-grid' }, empty(t('Loading…')));
+      const summary = h('div', { class: 'sx-panel' }, h('h3', { text: t('Installed') }), empty(t('Loading…')));
+      const top = h('div', { class: 'sx-panel' }, h('h3', { text: t('Biggest files') }), empty(t('Loading…')));
+      const scroll = paneParts(f.pane, [h('h3', { text: t('Overview') })]);
+      put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:12px' }, summary, top));
+      placesReady.then(list => put(driveGrid, ...drives(list).map(driveCard))).catch(e => put(driveGrid, warn(e.message)));
+      titlesReady.then(list => {
+        const by = { app: 0, patch: 0, addcont: 0 };
+        for (const x of list) by[x.kind] = (by[x.kind] || 0) + 1;
+        put(summary, h('h3', { text: t('Installed') }), h('dl', { class: 'sx-kv' },
+          h('dt', { text: t('Games and apps') }), h('dd', { text: String(by.app) }),
+          h('dt', { text: t('Updates') }), h('dd', { text: String(by.patch) }),
+          h('dt', { text: t('Add-ons') }), h('dd', { text: String(by.addcont) })),
+          h('div', { class: 'sx-form', style: 'margin-top:12px' }, button(t('Show games and apps'), () => f.nav.querySelector('[data-view="titles"]').click())));
+      }).catch(e => put(summary, warn(e.message)));
       try {
-        const d = await get('/api/storage/largest?' + new URLSearchParams({ root: st.root, kind: st.kind, type: st.type, limit: 50 }));
-        bigInfo.textContent = t('From the search index of {when}.', { when: when(d.builtAt) }) + (d.stale ? ' ' + t('Files changed since; rebuild the index in Files (Index All) for fresh numbers.') : '');
-        put(big, ...(d.results.length ? d.results.map(r => h('div', { class: 'sx-row noicon' },
-          h('div', { class: 'sx-main' }, h('div', { class: 'sx-name', text: r.path.split('/').pop() || r.path }), h('div', { class: 'sx-sub', text: r.path })),
-          h('div', { class: 'sx-acts' }, h('strong', { text: size(r.size) }), button(t('Show in Files'), () => BF.openInFiles(st.kind === 'folders' ? r.path + '/' : r.path))))) : [empty(t('Nothing found.'))]));
-      } catch (e) {
-        bigInfo.textContent = '';
-        put(big, h('p', { class: 'sx-warn', text: /empty/.test(e.message) ? t('The search index is empty. Use Index All in Files first.') : e.message }));
+        const d = await get('/api/storage/largest?' + new URLSearchParams({ root: '/', kind: 'files', type: 'all', limit: 6 }));
+        put(top, h('h3', { text: t('Biggest files') }), bigRows(d.results, 'files'),
+          h('div', { class: 'sx-form', style: 'margin-top:10px' }, button(t('See more'), () => f.nav.querySelector('[data-view="files"]').click())));
+      } catch (e) { put(top, h('h3', { text: t('Biggest files') }), indexProblem(e)); }
+    }
+    function indexProblem(e) {
+      return /empty/.test(e.message) ? warn(t('The search index is empty. Use Index All in Files first.')) : warn(e.message);
+    }
+    function bigRows(results, kind) {
+      if (!results.length) return empty(t('Nothing found.'));
+      const max = Math.max(...results.map(r => Number(r.size) || 0), 1);
+      return h('div', { class: 'sx-rows' }, results.map(r => row([r.path.split('/').pop() || r.path],
+        [r.path, h('div', { class: 'sx-meter', 'aria-hidden': 'true' }, h('span', { style: `width:${Math.max(1, Math.round(Number(r.size) * 100 / max))}%` }))],
+        [h('span', { class: 'sx-size', text: size(r.size) }), button(t('Show in Files'), () => BF.openInFiles(kind === 'folders' ? r.path + '/' : r.path))])));
+    }
+
+    async function openBig(kind) {
+      const list = h('div', {}, empty(t('Loading…')));
+      const info = h('span', { class: 'sx-note' });
+      const types = [['all', t('All types')], ['pkg', 'PKG'], ['image', t('Disk images')], ['video', t('Videos')], ['archive', t('Archives')], ['save', t('Saves')]];
+      const typeChips = h('div');
+      const rootChips = h('div');
+      const scroll = paneParts(f.pane, [h('h3', { text: kind === 'files' ? t('Biggest files') : t('Biggest folders') }), info]);
+      put(scroll, rootChips, typeChips, list);
+      const drawTypes = () => put(typeChips, chips(t('Type'), types, st.bigType, (k) => { st.bigType = k; drawTypes(); load(); }));
+      drawTypes();
+      placesReady.then(all => {
+        const roots = [['/', t('Everywhere')], ...all.filter(x => x.mounted !== false && !['root', 'mounts', 'network'].includes(x.kind))
+          .map(x => [x.path, ['user', 'internal'].includes(x.kind) ? `${t('Console storage')} (${x.path})` : (x.label || x.path)])];
+        if (!roots.some(([v]) => v === st.root)) st.root = '/';
+        const drawRoots = () => put(rootChips, chips(t('Drive'), roots, st.root, (k) => { st.root = k; drawRoots(); load(); }));
+        drawRoots();
+      }).catch(() => {});
+      async function load() {
+        put(list, empty(t('Loading…')));
+        try {
+          const d = await get('/api/storage/largest?' + new URLSearchParams({ root: st.root, kind, type: st.bigType, limit: 50 }));
+          info.textContent = t('From the search index of {when}.', { when: when(d.builtAt) }) + (d.stale ? ' ' + t('Files changed since; run Index All in Files for fresh numbers.') : '');
+          put(list, bigRows(d.results, kind));
+        } catch (e) { info.textContent = ''; put(list, indexProblem(e)); }
+      }
+      load();
+    }
+
+    async function openTitles() {
+      const grid = h('div', { class: 'sx-cards' }, empty(t('Loading…')));
+      const search = h('input', { type: 'text', placeholder: t('Search by name or ID'), 'aria-label': t('Search titles'), value: st.search });
+      const kindChips = h('div');
+      const scroll = paneParts(f.pane, [h('h3', { text: t('Games and apps') }), search]);
+      put(scroll, kindChips, note(t('Uninstalling asks the console to remove the title, the same way the home screen does. Saved data is kept.')), grid);
+      let list = [];
+      try { list = await titlesReady; } catch (e) { put(grid, warn(e.message)); return; }
+      const order = { app: 0, patch: 1, addcont: 2 };
+      function drawKinds() {
+        const by = { app: 0, patch: 0, addcont: 0 };
+        for (const x of list) by[x.kind]++;
+        put(kindChips, chips(t('Show'), [['all', t('All'), list.length], ['app', t('Games and apps'), by.app],
+          ['patch', t('Updates'), by.patch], ['addcont', t('Add-ons'), by.addcont]], st.kind, (k) => { st.kind = k; drawKinds(); draw(); }));
+      }
+      function draw() {
+        const q = search.value.trim().toLowerCase();
+        st.search = search.value;
+        const names = kindName();
+        const items = list.filter(x => (st.kind === 'all' || x.kind === st.kind) &&
+          (!q || (x.name + ' ' + x.id + ' ' + (x.label || '')).toLowerCase().includes(q)))
+          .sort((a, b) => a.name.localeCompare(b.name) || order[a.kind] - order[b.kind]);
+        put(grid, ...(items.length ? items.map(x => card(
+          x.icon ? img('/api/storage/icon?id=' + encodeURIComponent(x.id), x.id.slice(0, 4)) : tile(x.id.slice(0, 4)),
+          [x.name],
+          [h('div', {}, badge(names[x.kind], x.kind === 'app' ? '' : 'warn')),
+            [x.id, x.label, x.version && t('version {v}', { v: x.version }), x.base === '/user' ? t('internal') : x.base].filter(Boolean).join(' · ')],
+          [button(t('Uninstall'), () => uninstall(x, names[x.kind]), 'danger'),
+            button(t('Show in Files'), () => BF.openInFiles(x.folder + '/'))])) : [empty(t('Nothing matches.'))]));
+      }
+      search.addEventListener('input', draw);
+      drawKinds();
+      draw();
+      async function uninstall(x, kindLabel) {
+        const what = `${x.name} (${x.id}${x.label ? ' ' + x.label : ''}, ${kindLabel})`;
+        if (!confirm(t('Uninstall {what}?', { what }))) return;
+        if (!confirm(t('This removes {what} from the console. Saved data is kept. Uninstall now?', { what }))) return;
+        try {
+          const r = await post('/api/storage/uninstall', { kind: x.kind, id: x.id, label: x.label || '' });
+          BF.toast(r.message);
+          for (let i = 0; i < 120; i++) {
+            await new Promise(res => setTimeout(res, 1000));
+            const e = await get('/api/storage/exists?' + new URLSearchParams({ kind: x.kind, id: x.id, label: x.label || '' }));
+            if (!e.exists) {
+              BF.toast(t('Removed {name}', { name: x.name }));
+              list = list.filter(y => y !== x);
+              titles = list;
+              f.count('titles', list.length);
+              drawKinds();
+              draw();
+              return;
+            }
+          }
+          BF.toast(t('The console is still removing it.'));
+        } catch (e) { fail(e); }
       }
     }
-    async function loadTitles() {
-      try {
-        const d = await get('/api/storage/titles');
-        const kindName = { app: t('Game / app'), patch: t('Update'), addcont: t('Add-on') };
-        put(titles, ...(d.titles.length ? d.titles.map(x => h('div', { class: 'sx-row' },
-          x.icon ? img('/api/storage/icon?id=' + encodeURIComponent(x.id)) : h('div', { class: 'sx-icon', 'aria-hidden': 'true' }),
-          h('div', { class: 'sx-main' }, h('div', { class: 'sx-name' }, x.name, badge(kindName[x.kind])),
-            h('div', { class: 'sx-sub', text: [x.id, x.label, x.version && t('version {v}', { v: x.version }), x.base === '/user' ? t('internal') : x.base].filter(Boolean).join(' · ') })),
-          h('div', { class: 'sx-acts' }, button(t('Show in Files'), () => BF.openInFiles(x.folder + '/')),
-            button(t('Uninstall'), () => uninstall(x, kindName[x.kind]), 'danger')))) : [empty(t('No installed titles found.'))]));
-      } catch (e) { put(titles, h('p', { class: 'sx-warn', text: e.message })); }
-    }
-    async function uninstall(x, kindLabel) {
-      const what = `${x.name} (${x.id}${x.label ? ' ' + x.label : ''}, ${kindLabel})`;
-      if (!confirm(t('Uninstall {what}?', { what }))) return;
-      if (!confirm(t('This removes {what} from the console. Saved data is kept. Uninstall now?', { what }))) return;
-      try {
-        const r = await post('/api/storage/uninstall', { kind: x.kind, id: x.id, label: x.label || '' });
-        BF.toast(r.message);
-        for (let i = 0; i < 120; i++) {
-          await new Promise(res => setTimeout(res, 1000));
-          const e = await get('/api/storage/exists?' + new URLSearchParams({ kind: x.kind, id: x.id, label: x.label || '' }));
-          if (!e.exists) { BF.toast(t('Removed {name}', { name: x.name })); loadTitles(); return; }
-        }
-        BF.toast(t('The console is still removing it.'));
-      } catch (e) { fail(e); }
-    }
-    loadBig();
-    loadTitles();
+    open();
   }
 
   /* ================================================================ Settings */
   async function renderSettings(root) {
+    const f = frame(t('Settings'), null);
+    put(root, f.page);
     const fanBox = h('div', { class: 'sx-panel' });
     const temps = h('dl', { class: 'sx-kv' });
     const dnsBox = h('div', { class: 'sx-panel' });
-    put(root, h('div', { class: 'sx' },
-      h('div', { class: 'sx-head' }, h('h2', { text: t('Settings') })),
-      h('div', { class: 'sx-grid' }, fanBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures') }), temps)),
-      dnsBox,
+    const scroll = paneParts(f.pane, [h('h2', { text: t('Settings'), style: 'margin:0' })]);
+    put(scroll, h('div', { class: 'sx-grid' }, fanBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures') }), temps), dnsBox,
       h('div', { class: 'sx-panel' }, h('h3', { text: t('About') }),
-        h('p', { class: 'sx-note', text: t('BFpilot is MIT-licensed homebrew. Payload catalog from PLK\'s payload mirror; GitHub download from Payload Manager+ (ItsBlurf); fan device facts from drakmor\'s fan_target; HTTPS by curl and Mbed TLS with Mozilla\'s CA list. Full credits are in NOTICE.md.') }))));
+        note(t('BFpilot is MIT-licensed homebrew. Payload catalog from PLK\'s payload mirror; GitHub download from Payload Manager+ (ItsBlurf); fan device facts from drakmor\'s fan_target; HTTPS by curl and Mbed TLS with Mozilla\'s CA list. Full credits are in NOTICE.md.')))));
     let drawn = false, input, atStart, dnsCheck, dnsLast;
     async function tick() {
       let s;
@@ -625,36 +792,36 @@
           catch (e) { dnsCheck.checked = !dnsCheck.checked; fail(e); }
         });
         put(dnsBox, h('h3', { text: t('Downloads') }),
-          h('div', { class: 'sx-form' }, h('label', { for: 'sx-gh-dns' }, dnsCheck, ' ', t('GitHub-only DNS'))),
-          h('p', { class: 'sx-note', text: t('For consoles whose DNS is set to 127.0.0.1. When the console cannot look up a GitHub download address, BFpilot asks {servers} for that address only. Every other name, and the rest of the console, keeps using the console\'s DNS. Off by default; nanoDNS or another DNS payload works too.', { servers: g.servers.join(' / ') }) }),
+          h('label', { for: 'sx-gh-dns' }, dnsCheck, t('GitHub-only DNS')),
+          note(t('For consoles whose DNS is set to 127.0.0.1. When the console cannot look up a GitHub download address, BFpilot asks {servers} for that address only. Every other name, and the rest of the console, keeps using the console\'s DNS. Off by default; nanoDNS or another DNS payload works too.', { servers: g.servers.join(' / ') })),
           dnsLast);
       }
       dnsLast.textContent = g.last ? t('Last lookup: {m}', { m: g.last }) : '';
-      const f = s.fan;
+      const fan = s.fan;
       put(temps, h('dt', { text: t('CPU') }), h('dd', { text: s.temps.cpu >= 0 ? `${s.temps.cpu} °C` : '—' }),
         ...s.temps.soc.flatMap((v, i) => [h('dt', { text: t('SoC sensor {n}', { n: i }) }), h('dd', { text: `${v} °C` })]),
-        h('dt', { text: t('Fan') }), h('dd', { text: f.duty_pct >= 0 ? `${f.duty_pct}%` : '—' }));
-      const guard = { off: t('Off'), guarding: t('On (kept at {n} °C)', { n: f.saved_target }), stopped: t('Stopped'),
-        conflict: t('Stopped: another tool changes it'), failed: t('Stopped: {m}', { m: f.message }) }[f.guard] || f.guard;
+        h('dt', { text: t('Fan speed') }), h('dd', { text: fan.duty_pct >= 0 ? `${fan.duty_pct}%` : '—' }));
+      const guard = { off: t('Off'), guarding: t('On (kept at {n} °C)', { n: fan.saved_target }), stopped: t('Stopped'),
+        conflict: t('Stopped: another tool changes it'), failed: t('Stopped: {m}', { m: fan.message }) }[fan.guard] || fan.guard;
       const status = h('dl', { class: 'sx-kv', id: 'sx-fan-status' },
-        h('dt', { text: t('Current target') }), h('dd', { text: f.supported ? `${f.target} °C` : t('unavailable') }),
-        h('dt', { text: t('Console default') }), h('dd', { text: f.stock ? `${f.stock} °C` : '—' }),
+        h('dt', { text: t('Current target') }), h('dd', { text: fan.supported ? `${fan.target} °C` : t('unavailable') }),
+        h('dt', { text: t('Console default') }), h('dd', { text: fan.stock ? `${fan.stock} °C` : '—' }),
         h('dt', { text: t('BFpilot control') }), h('dd', { text: guard }));
       if (!drawn) {
         drawn = true;
-        input = h('input', { type: 'number', min: f.min, max: f.stock || 91, value: f.saved_target || Math.max(f.min, (f.stock || 91) - 10), 'aria-label': t('Target in °C') });
-        atStart = h('input', { type: 'checkbox', id: 'sx-fan-start', checked: f.apply_at_start });
+        input = h('input', { type: 'number', min: fan.min, max: fan.stock || 91, value: fan.saved_target || Math.max(fan.min, (fan.stock || 91) - 10), 'aria-label': t('Target in °C') });
+        atStart = h('input', { type: 'checkbox', id: 'sx-fan-start', checked: fan.apply_at_start });
         put(fanBox, h('h3', { text: t('Fan target') }), status,
-          h('p', { class: 'sx-note', text: t('The fan speeds up sooner when the target is lower. Allowed: {min}–{max} °C (never above the console default). The console resets the value when games start; while this is on, BFpilot sets it again.', { min: f.min, max: f.stock || '?' }) }),
-          h('div', { class: 'sx-form' }, h('label', {}, t('Target °C '), input),
+          h('div', { class: 'sx-form', style: 'margin-top:12px' }, h('label', {}, t('Target °C'), input),
             button(t('Apply'), async () => {
               if (!confirm(t('Set the fan target to {n} °C?', { n: input.value }))) return;
               try { BF.toast((await post('/api/settings/fan', { target: input.value, enabled: 1, apply_at_start: atStart.checked ? 1 : 0 })).message); tick(); } catch (e) { fail(e); }
             }, 'primary'),
             button(t('Turn off'), async () => { try { BF.toast((await post('/api/settings/fan', { enabled: 0 })).message); tick(); } catch (e) { fail(e); } }),
             button(t('Restore default'), async () => { try { BF.toast((await post('/api/settings/fan/restore')).message); tick(); } catch (e) { fail(e); } })),
-          h('div', { class: 'sx-form' }, h('label', { for: 'sx-fan-start' }, atStart, ' ', t('Apply when BFpilot starts'))));
-        if (!f.supported) fanBox.append(h('p', { class: 'sx-warn', text: t('The fan device is not available on this console or firmware.') }));
+          h('div', { class: 'sx-form', style: 'margin-top:10px' }, h('label', { for: 'sx-fan-start' }, atStart, t('Apply when BFpilot starts'))),
+          note(t('The fan speeds up sooner when the target is lower. Allowed: {min}–{max} °C (never above the console default). The console resets the value when games start; while this is on, BFpilot sets it again.', { min: fan.min, max: fan.stock || '?' })));
+        if (!fan.supported) fanBox.append(warn(t('The fan device is not available on this console or firmware.')));
       } else {
         fanBox.querySelector('#sx-fan-status').replaceWith(status);
       }
@@ -663,7 +830,7 @@
     every(2000, tick);
   }
 
-  /* ================================================================ frame */
+  /* ================================================================ shell */
   let current = '';
   let host = null;
   const renderers = { payloads: renderPayloads, packages: renderPackages, storage: renderStorage, settings: renderSettings };
@@ -674,14 +841,75 @@
     try {
       await renderers[name](host);
     } catch (err) {
-      put(host, h('div', { class: 'sx-panel' }, h('p', { class: 'sx-warn', text: err.message || String(err) })));
+      put(host, h('div', { class: 'sx-panel' }, warn(err.message || String(err))));
     }
+    fit();
   }
+
+  /* Make the page exactly fill the screen below the top bar, so only the
+   * view's own list scrolls (narrow screens scroll the page instead). */
+  function fit() {
+    if (!host) return;
+    const page = host.querySelector('.sx-page');
+    if (!page) return;
+    if (window.innerWidth <= 760) { page.style.height = ''; return; }
+    const top = page.getBoundingClientRect().top + window.scrollY;
+    const pad = parseFloat(getComputedStyle(host).paddingBottom) || 0;
+    const height = Math.max(320, window.innerHeight - top - pad);
+    page.style.height = height + 'px';
+    // Anything below the section (footer, status) still counts: take it off.
+    const extra = document.scrollingElement.scrollHeight - window.innerHeight;
+    if (extra > 0) page.style.height = Math.max(320, height - extra) + 'px';
+  }
+  window.addEventListener('resize', fit);
 
   function focusables() {
     return Array.from(host.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),a[href]'))
-      .filter(n => n.offsetParent !== null);
+      .filter(n => n.offsetParent !== null && !n.closest('[hidden]'));
   }
+
+  /* Move focus to the nearest control in a direction (dx, dy). */
+  function spatial(dx, dy) {
+    const list = focusables();
+    if (!list.length) return false;
+    const a = document.activeElement;
+    if (!a || !host.contains(a)) { list[0].focus(); list[0].scrollIntoView({ block: 'nearest' }); return true; }
+    const r = a.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    let best = null, bestScore = Infinity;
+    for (const n of list) {
+      if (n === a) continue;
+      const b = n.getBoundingClientRect();
+      const nx = b.left + b.width / 2, ny = b.top + b.height / 2;
+      // Must lie in the direction pressed (edges, not centers, so wide rows work).
+      const ahead = dy > 0 ? b.top >= r.bottom - 4 : dy < 0 ? b.bottom <= r.top + 4 : dx > 0 ? b.left >= r.right - 4 : b.right <= r.left + 4;
+      if (!ahead) continue;
+      const main = dy ? Math.abs(ny - cy) : Math.abs(nx - cx);
+      const side = dy ? Math.max(0, Math.max(b.left - r.right, r.left - b.right)) : Math.max(0, Math.max(b.top - r.bottom, r.top - b.bottom));
+      const score = main + side * 3;
+      if (score < bestScore) { bestScore = score; best = n; }
+    }
+    if (!best) return false;
+    best.focus({ preventScroll: true });
+    best.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    return true;
+  }
+
+  /* Arrow keys (the PS5 D-pad) inside an open section. Text fields keep
+   * left/right for the caret; lists and number fields keep their own keys. */
+  document.addEventListener('keydown', (event) => {
+    if (!current || !host || host.hidden || event.defaultPrevented) return;
+    const code = event.keyCode || 0;
+    const dir = { 37: [-1, 0], 38: [0, -1], 39: [1, 0], 40: [0, 1] }[code] ||
+      { ArrowLeft: [-1, 0], ArrowUp: [0, -1], ArrowRight: [1, 0], ArrowDown: [0, 1] }[event.key];
+    if (!dir) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && !host.contains(a)) return;
+    const tag = a ? a.tagName : '';
+    if (tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (tag === 'INPUT' && a.type !== 'checkbox' && (dir[0] !== 0 || a.type === 'number')) return;
+    if (spatial(dir[0], dir[1])) event.preventDefault();
+  });
 
   window.BFSections = {
     async show(name, root) {
@@ -689,22 +917,16 @@
       current = name;
       put(host, h('p', { class: 'sx-empty', text: t('Loading…') }));
       await render(name);
-      const first = host.querySelector('.sx-tabs [aria-selected="true"]') || focusables()[0];
+      const first = host.querySelector('.sx-nav [aria-selected="true"]') || focusables()[0];
       if (first) first.focus({ preventScroll: true });
     },
     hide() {
       stopTimers();
       current = '';
+      payFrame = null;
     },
-    /* D-pad: move focus through the controls of the open section. */
-    move(delta) {
-      const list = focusables();
-      if (!list.length) return;
-      const i = list.indexOf(document.activeElement);
-      const next = list[Math.max(0, Math.min(list.length - 1, i < 0 ? 0 : i + delta))];
-      next.focus();
-      next.scrollIntoView({ block: 'nearest' });
-    },
+    /* Gamepad D-pad (when the browser offers the Gamepad API). */
+    move(delta) { spatial(0, delta); },
     /* R1: press the focused control. */
     activate() {
       const a = document.activeElement;
