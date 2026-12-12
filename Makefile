@@ -88,7 +88,10 @@ PKG_SOURCE_INPUTS := $(wildcard src/pkg_source*.[ch]) src/remote_io.c src/remote
 ifneq ($(NET_CURL_ROOT),)
 PKG_SOURCE_INPUTS += src/net_io.c src/net_io.h src/net_records.c src/net_records.h
 PKG_SOURCE_INPUTS += third_party/yxml/yxml.c third_party/yxml/yxml.h $(NET_CURL_PREREQ)
-PKG_SOURCE_CURL_ARG := --curl-prefix "$(NET_CURL_ROOT)"
+# The package source never uses HTTPS: it can link a curl prefix without TLS.
+PKG_SOURCE_CURL_ROOT := $(if $(strip $(BFPILOT_PKG_SOURCE_CURL_PREFIX)),$(subst \,/,$(BFPILOT_PKG_SOURCE_CURL_PREFIX)),$(NET_CURL_ROOT))
+PKG_SOURCE_INPUTS += $(subst $(space),\$(space),$(PKG_SOURCE_CURL_ROOT)/lib/libcurl.a)
+PKG_SOURCE_CURL_ARG := --curl-prefix "$(PKG_SOURCE_CURL_ROOT)"
 endif
 LEGACY_HELPER_BINS := bfpilot-launcher-installer.elf
 LEGACY_HELPER_BINS += bfpilot-archive-worker.elf bfpilot-pkg-installer.elf
