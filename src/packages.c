@@ -22,6 +22,7 @@
 #include "extras_util.h"
 #include "paths.h"
 #include "pkg_file.h"
+#include "search.h"
 #include "titles.h"
 #include "title_id.h"
 #include "version_compare.h"
@@ -215,6 +216,17 @@ static void *scan_thread(void *arg) {
   folders_load(folders, &fc);
   for(int i = 0; i < fc && !cache.cancel; i++) scan_root(&s, folders[i], 1);
   pthread_mutex_unlock(&folders_lock);
+  /* PKGs the search index already knows about elsewhere (no index is loaded
+   * or built for this). Each is checked again: regular file, no symlink. */
+  char **indexed = NULL;
+  size_t ic = cache.cancel ? 0 : bfpilot_search_pkg_paths(&indexed, BFPILOT_PACKAGES_MAX);
+  for(size_t i = 0; i < ic; i++) {
+    struct stat st;
+    if(!cache.cancel && !s.truncated && !lstat(indexed[i], &st) && S_ISREG(st.st_mode))
+      add_pkg(&s, indexed[i], &st);
+    free(indexed[i]);
+  }
+  free(indexed);
   for(int i = 0; i < s.count && !cache.cancel; i++) fill_details(&s.items[i]);
   bfpilot_log("packages: scan found %d (dirs %d, errors %d, %llds)", s.count, s.dirs, s.errors,
               (long long)(ex_now() - started));

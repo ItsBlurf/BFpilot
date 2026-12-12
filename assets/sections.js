@@ -467,7 +467,7 @@
         h('div', { class: 'sx-form' }, folderInput, button(t('Add folder'), async () => {
           try { await post('/api/packages/folders/add', { path: folderInput.value }); folderInput.value = ''; drawFolders(); load(1); } catch (e) { fail(e); }
         })),
-        h('p', { class: 'sx-note', text: t('USB drives, the M.2 drive and /data/pkg are always scanned (5 folders deep).') }))));
+        h('p', { class: 'sx-note', text: t('Always scanned: the top of each USB and M.2 drive and its pkg folder, /data/pkg, and packages found by Index All in Files.') }))));
     let data = null;
     const stateText = { not_installed: [t('Not installed'), ''], older: [t('Update for installed game'), 'warn'],
       same: [t('Same version installed'), 'ok'], newer: [t('Installed version is newer'), 'bad'], unknown: [t('Unknown'), ''] };

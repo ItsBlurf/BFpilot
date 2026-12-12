@@ -90,6 +90,22 @@ names = {os.path.basename(p["path"]) for p in j["packages"]}
 check("Copy.pkg" in names and "Linked.pkg" not in names, "user folder scanned, symlinks not followed")
 s, j = call("/api/packages/folders/remove", post=True, path="/data/test/mypkgs")
 check(s == 200 and j["folders"] == [], "folder removed")
+# PKGs from an index already in memory are listed too (elsewhere/ is in no scan root).
+s, j = call("/api/fs/search/rebuild", action=None, root="/data/test")
+check(s == 200, "index build started")
+end = time.time() + 30
+while time.time() < end:
+    time.sleep(0.3)
+    _, st = call("/api/fs/search/status", action=None)
+    if not st.get("running"):
+        break
+s, j = call("/api/packages/list", refresh=1)
+while j.get("scanning"):
+    time.sleep(0.2)
+    _, j = call("/api/packages/list")
+names = {os.path.basename(p["path"]) for p in j["packages"]}
+check("Linked.pkg" in names and "Copy.pkg" in names, "indexed packages listed")
+check(sum(1 for p in j["packages"] if p["path"].endswith("/Fixture Data Game.pkg")) == 1, "no duplicate from index")
 
 # ---------------------------------------------------------------- Storage
 s, j = call("/api/storage/titles")

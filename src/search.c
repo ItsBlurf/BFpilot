@@ -1915,3 +1915,25 @@ bfpilot_search_largest_request(const http_request_t *req) {
   }
   return serve_owned(req, 200, b.data, b.len);
 }
+
+size_t
+bfpilot_search_pkg_paths(char ***out, size_t max) {
+  *out = NULL;
+  if(!max) return 0;
+  char **list = calloc(max, sizeof(*list));
+  if(!list) return 0;
+  size_t n = 0;
+  pthread_mutex_lock(&g_search.lock);
+  const search_index_t *idx = g_search.index;
+  for(size_t i = 0; idx && i < idx->count && n < max; i++) {
+    const search_entry_t *e = &idx->entries[i];
+    size_t len = e->dir ? 0 : strlen(e->path);
+    if(len < 5 || strcasecmp(e->path + len - 4, ".pkg")) continue;
+    if(!(list[n] = strdup(e->path))) break;
+    n++;
+  }
+  pthread_mutex_unlock(&g_search.lock);
+  if(!n) { free(list); return 0; }
+  *out = list;
+  return n;
+}
