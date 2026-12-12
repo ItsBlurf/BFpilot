@@ -16,6 +16,10 @@ static int started(void *context,uint64_t id){(void)context;task_id=id;return 0;
 static void accepted(void *context){(void)context;admitted=1;}
 int main(int argc,char **argv){
  signal(SIGPIPE,SIG_IGN);if(argc!=2)return 2;cancel_test=!strcmp(argv[1],"cancel");
+ if(!strncmp(argv[1],"stop_",5)) {
+   printf("stop=%d\n",bfpilot_full_archive_stop());
+   return 0;
+ }
  bfpilot_full_archive_callbacks_t callbacks={.started=started,.accepted=accepted,.cancelled=cancelled,.progress=progress,.current=current};
  char error[1024]={0};int quiet=-1;
  int rc=bfpilot_full_archive_extract("/owned/input.zip","/owned/private-stage","test-password",&callbacks,error,sizeof(error),&quiet);

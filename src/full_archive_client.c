@@ -141,12 +141,17 @@ static int connect_service(connection_t *c) {
   if(connect(fd,(struct sockaddr *)&address,sizeof(address))!=0){int rc=-errno;close(fd);return rc;}
   c->fd=fd;c->id=next_id();c->activity_ms=now_ms();return 0;
 }
+static int check_service(connection_t *c) {
+  unsigned char payload[128];frame_t frame;
+  int rc=send_frame(c,1,NULL,0);
+  if(!rc)rc=receive_frame(c,&frame,payload,sizeof(payload));
+  if(!rc && (frame.type!=2 || frame.size!=sizeof(FULL_VERSION)-1 ||
+             memcmp(payload,FULL_VERSION,frame.size)))rc=-EPROTO;
+  return rc;
+}
 static int ping_service(void) {
   connection_t c;int rc=connect_service(&c);if(rc)return rc;
-  unsigned char payload[128];frame_t frame;
-  rc=send_frame(&c,1,NULL,0);
-  if(!rc)rc=receive_frame(&c,&frame,payload,sizeof(payload));
-  if(!rc && (frame.type!=2 || strcmp((char *)payload,FULL_VERSION)))rc=-EPROTO;
+  rc=check_service(&c);
   close(c.fd);return rc;
 }
 int bfpilot_full_archive_probe(void) { return ping_service(); }
@@ -193,15 +198,32 @@ static int ensure_service(const bfpilot_full_archive_callbacks_t *callbacks) {
   return rc;
 #endif
 }
+/* STOPPED acknowledges the request. The helper releases its lock only
+   after it has removed the old socket. Wait at most two seconds. */
+static int wait_service_unlock(void) {
+  int fd=open(BFPILOT_FULL_ARCHIVE_LOCK,O_RDWR|O_NOFOLLOW|O_NONBLOCK);
+  if(fd<0)return -errno;
+  struct stat st;
+  int rc=fstat(fd,&st)<0?-errno:(!S_ISREG(st.st_mode)?-EINVAL:0);
+  for(int i=0;!rc;i++) {
+    if(!flock(fd,LOCK_EX|LOCK_NB))break;
+    if(errno!=EWOULDBLOCK){rc=-errno;break;}
+    if(i>=40){rc=-ETIMEDOUT;break;}
+    usleep(50000);
+  }
+  close(fd);
+  return rc;
+}
 int bfpilot_full_archive_stop(void) {
   connection_t c;int rc=connect_service(&c);
   if(rc==-ENOENT || rc==-ECONNREFUSED)return 0;
   if(rc)return rc;
   unsigned char payload[1024];frame_t frame;
-  rc=send_frame(&c,100,NULL,0);
+  rc=check_service(&c);
+  if(!rc){c.id=next_id();rc=send_frame(&c,100,NULL,0);}
   if(!rc)rc=receive_frame(&c,&frame,payload,sizeof(payload));
-  if(!rc && frame.type!=101)rc=frame.type==25?-EBUSY:-EPROTO;
-  close(c.fd);return rc;
+  if(!rc && (frame.type!=101 || frame.size))rc=frame.type==25?-EBUSY:-EPROTO;
+  close(c.fd);return rc?rc:wait_service_unlock();
 }
 static int engine_error(const unsigned char *payload,size_t length,char *error,size_t capacity) {
   if(length<8)return -EPROTO;

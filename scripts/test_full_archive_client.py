@@ -30,7 +30,8 @@ def snapshot(source,destination):
  current=b'finished-file'
  return struct.pack('>IIIIQQIII',2,1,0,1,100,73,len(current),0,0)+current+struct.pack('>II',len(source),len(destination))+source+destination
 results=[]
-for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_magic']:
+for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_magic',
+             'stop_delay','stop_timeout','stop_unknown']:
  if endpoint.exists():endpoint.unlink()
  listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);listener.bind(str(endpoint));listener.listen(4);listener.settimeout(.2)
  lock_file=lock.open('w');fcntl.flock(lock_file,fcntl.LOCK_EX)
@@ -44,8 +45,18 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
    try:
     client.settimeout(4);kind,identifier,payload=read_frame(client)
     if kind==1:
-     pong=frame(2,identifier,b'BF7Z/1 26.03-2-bf2')
+     pong=frame(2,identifier,b'unknown' if case=='stop_unknown' else b'BF7Z/1 26.03-2-bf2')
      fragmented(client,(b'BAD!'+pong[4:]) if case=='wrong_magic' else pong)
+     if case.startswith('stop_') and case!='stop_unknown':
+      kind,identifier,payload=read_frame(client)
+      assert kind==100 and not payload
+    if kind==1:continue
+    elif kind==100:
+     counts['stop']=counts.get('stop',0)+1
+     fragmented(client,frame(101,identifier))
+     if case=='stop_delay':
+      time.sleep(.25)
+      fcntl.flock(lock_file,fcntl.LOCK_UN)
     elif kind==10:
      counts['extract']+=1;task=identifier
      assert struct.unpack('>IIII',payload[:16])==(0,13,1,0)
@@ -80,8 +91,18 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
    except BaseException as exc:errors.append(repr(exc))
    finally:client.close()
  thread=threading.Thread(target=server);thread.start()
+ start=time.monotonic()
  process=subprocess.run([str(binary),case],capture_output=True,text=True,timeout=15)
+ elapsed=time.monotonic()-start
  stop.set();thread.join(5);listener.close();fcntl.flock(lock_file,fcntl.LOCK_UN);lock_file.close()
+ if case.startswith('stop_'):
+  expected={'stop_delay':0,'stop_timeout':-errno.ETIMEDOUT,'stop_unknown':-errno.EPROTO}[case]
+  ok=(process.returncode==0 and not errors and process.stdout.strip()==f'stop={expected}'
+      and counts.get('stop',0)==int(case!='stop_unknown') and elapsed<5
+      and (case!='stop_delay' or elapsed>=.25))
+  results.append(dict(case=case,**{'pass':ok},elapsed=elapsed,counts=counts,stdout=process.stdout,stderr=process.stderr,serverErrors=errors))
+  print(('PASS ' if ok else 'FAIL ')+case,flush=True)
+  continue
  expected={ 'success':(0,1),'cancel':(-errno.ECANCELED,1),'no_space':(-errno.ENOSPC,1),'busy':(-errno.EBUSY,1),
             'reconnect':(0,1),'mismatch':(-errno.EPROTO,0),'wrong_magic':(-errno.EPROTO,1)}[case]
  pass_=process.returncode==0 and not errors and ('rc=%d quiet=%d'%expected) in process.stdout and counts['extract']==(0 if case=='wrong_magic' else 1)
