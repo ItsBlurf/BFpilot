@@ -16,6 +16,8 @@
 
 #include "miniz.h"
 
+extern "C" void Ps5UnrarReleaseOutput();
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -70,8 +72,8 @@ extern "C" int posix_fallocate(int fd, off_t offset, off_t len);
 #define BFPILOT_ARCHIVE_NICE 4
 #define BFPILOT_ARCHIVE_MIN_NICE -20
 #define BFPILOT_ARCHIVE_MAX_NICE 20
-#define BFPILOT_ZIP_IN_BUFFER_SIZE (16U * 1024U * 1024U)
-#define BFPILOT_ZIP_OUT_BUFFER_SIZE (64U * 1024U * 1024U)
+#define BFPILOT_ZIP_IN_BUFFER_SIZE (4U * 1024U * 1024U)
+#define BFPILOT_ZIP_OUT_BUFFER_SIZE (16U * 1024U * 1024U)
 #define BFPILOT_ARCHIVE_IO_ALIGNMENT 0x4000U
 #define BFPILOT_ARCHIVE_WRITEBACK_SYNC_BYTES (256ULL * 1024ULL * 1024ULL)
 #define BFPILOT_ARCHIVE_PREALLOC_MIN_SIZE (64ULL * 1024ULL * 1024ULL)
@@ -1171,6 +1173,7 @@ RunUnrarExtract(const std::string &archive_path, const std::string &dest_path,
   } catch(...) {
     ErrHandler.SetErrorCode(RARX_FATAL);
   }
+  Ps5UnrarReleaseOutput();
 
   ErrHandler.MainExit = true;
   return ErrHandler.GetErrorCode();

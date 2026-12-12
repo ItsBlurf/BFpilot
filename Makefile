@@ -97,6 +97,7 @@ LEGACY_HELPER_BINS := bfpilot-launcher-installer.elf
 LEGACY_HELPER_BINS += bfpilot-archive-worker.elf bfpilot-pkg-installer.elf
 
 WEB_SRCS := src/lite_main.c
+WEB_SRCS += src/large_alloc.c src/packed_blob.c
 WEB_SRCS += src/boot_marker.c
 WEB_SRCS += src/diag.c
 WEB_SRCS += src/websrv_lite.c
@@ -225,6 +226,8 @@ COMMON_CFLAGS += -DBFPILOT_SDK_PATH=\"$(PS5_PAYLOAD_SDK)\"
 ENABLE_ARCHIVE := 1
 
 BFPILOT_CFLAGS := $(COMMON_CFLAGS)
+# The C parts never unwind; the loader would keep those tables in memory.
+BFPILOT_CFLAGS += -fno-asynchronous-unwind-tables -fno-unwind-tables
 BFPILOT_CFLAGS += -DBFPILOT_ENABLE_REMOTE_PKG=1
 BFPILOT_CFLAGS += -DBFPILOT_ENABLE_REMOTE_PKG_INSTALL=1
 BFPILOT_CFLAGS += -DBFPILOT_PKG_SOURCE_EMBED=1
@@ -252,7 +255,10 @@ else
 BFPILOT_LINK_ARCHIVE_OBJS :=
 endif
 
-COMMON_LDFLAGS := -Wl,--gc-sections
+COMMON_LDFLAGS := -Wl,--gc-sections -Wl,--icf=safe -Wl,-O2
+# Large buffers go back to the console when freed (src/large_alloc.c).
+LARGE_ALLOC_WRAPS := --wrap=malloc --wrap=calloc --wrap=realloc --wrap=free --wrap=posix_memalign
+comma := ,
 LINK_NO_AS_NEEDED := -Wl,--no-as-needed
 ARCHIVE_WORKER_DEFINES := -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_UNIX
 ARCHIVE_WORKER_DEFINES += -DPS5_PAYLOAD -DSILENT -DRAR_SMP -DNDEBUG
@@ -261,14 +267,14 @@ ARCHIVE_SEVENZ_DEFINES += -DZ7_EXTRACT_ONLY -DZ7_PROG_VARIANT_R -DZ7_AFFINITY_DI
 ARCHIVE_WORKER_INCLUDES := -Isrc -I$(UNRAR_SRC_DIR) -I$(MINIZ_DIR)
 ARCHIVE_WORKER_INCLUDES += -I$(LZMA_C_DIR) -I$(LZMA_CPP_DIR) -I$(SEVENZ_DIR)
 ARCHIVE_WORKER_CXXFLAGS := -O3 -std=c++11 -Wall -fexceptions
-ARCHIVE_WORKER_CXXFLAGS += -MMD -MP
+ARCHIVE_WORKER_CXXFLAGS += -MMD -MP -ffunction-sections -fdata-sections
 ARCHIVE_WORKER_CXXFLAGS += -Wno-logical-op-parentheses -Wno-switch
 ARCHIVE_WORKER_CXXFLAGS += -Wno-dangling-else -Wno-unused-parameter -Wno-reorder
 ARCHIVE_WORKER_CXXFLAGS += -Wno-unused-function
 ARCHIVE_WORKER_CXXFLAGS += -Wno-unused-variable -Wno-unused-but-set-variable
 ARCHIVE_WORKER_CXXFLAGS += -Wno-missing-braces -Wno-nontrivial-memcall
 ARCHIVE_WORKER_CFLAGS := -O3 -Wall -Wno-unused-parameter
-ARCHIVE_WORKER_CFLAGS += -MMD -MP
+ARCHIVE_WORKER_CFLAGS += -MMD -MP -ffunction-sections -fdata-sections
 ARCHIVE_WORKER_LDFLAGS := -pthread -lSceNotification
 
 CC_CMD := $(PYTHON) compile_wrapper.py "$(CC)"
@@ -286,6 +292,7 @@ STRIP_CMD := "$(LLVM_BINDIR_SHELL)/llvm-strip"
 WINDOWS_CXX_LD_CMD := "$(LLVM_BINDIR_SHELL)/ld.lld.exe"
 WINDOWS_CXX_LINK_PREFIX := -m elf_x86_64_fbsd --sysroot="$(PS5_PAYLOAD_SDK_SHELL)"
 WINDOWS_CXX_LINK_PREFIX += -T "$(PS5_PAYLOAD_SDK_SHELL)/ldscripts/elf_x86_64.x"
+WINDOWS_CXX_LINK_PREFIX += --gc-sections --icf=safe -O2
 WINDOWS_CXX_LINK_PREFIX += -pie --eh-frame-hdr --hash-style=sysv --build-id=sha1
 WINDOWS_CXX_LINK_PREFIX += --unresolved-symbols=report-all -z now
 WINDOWS_CXX_LINK_PREFIX += -z start-stop-visibility=hidden -z rodynamic
@@ -331,8 +338,17 @@ bfpilot: $(BFPILOT_BIN)
 gen/assets:
 	$(call run,mkdir -p $@)
 
-gen/assets/%.c: assets/% | gen/assets
-	$(call run,$(PYTHON) gen-asset-module.py --path $* $< > $@)
+gen/assets/%.c: assets/% scripts/pack_blob.py | gen/assets
+	$(call run,$(PYTHON) scripts/pack_blob.py page $< $@ --path $*)
+
+# Helper programs and the CA list are embedded packed (src/packed_blob.h).
+build/internal/%.lzma: build/internal/%.elf scripts/pack_blob.py
+	$(call run,$(PYTHON) scripts/pack_blob.py lzma $< $@)
+
+build/internal/cacert.lzma: third_party/cacert/cacert.pem scripts/pack_blob.py
+	$(call run,$(PYTHON) scripts/pack_blob.py lzma $< $@)
+
+build/bfpilot/src/https_fetch.o: build/internal/cacert.lzma
 
 build/bfpilot/%.o: %.c Makefile compile_wrapper.py
 	$(call run,mkdir -p $(dir $@))
@@ -354,17 +370,17 @@ $(PKG_WORKER_BIN): $(PKG_WORKER_OBJ)
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 
-build/bfpilot/src/pkg_worker_client.o: $(PKG_WORKER_BIN)
+build/bfpilot/src/pkg_worker_client.o: $(PKG_WORKER_BIN:.elf=.lzma)
 
 $(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(APP_BUILD_STAMP) $(SMB_LIBRARY) $(NTFS_LIBRARY) scripts/build_pkg_source.py compile_wrapper.py Makefile
 	$(call run,$(PYTHON) scripts/build_pkg_source.py $(PKG_SOURCE_CURL_ARG) $(PKG_SOURCE_NTFS_ARG))
 
-build/bfpilot/src/pkg_source_client.o: $(PKG_SOURCE_BIN)
+build/bfpilot/src/pkg_source_client.o: $(PKG_SOURCE_BIN:.elf=.lzma)
 
 $(FULL_ARCHIVE_BIN): $(FULL_ARCHIVE_INPUTS) scripts/build_full_archive_helper.py src/fs_at.c src/fs_at.h
 	$(call run,$(PYTHON) scripts/build_full_archive_helper.py)
 
-build/bfpilot/src/full_archive_client.o: $(FULL_ARCHIVE_BIN)
+build/bfpilot/src/full_archive_client.o: $(FULL_ARCHIVE_BIN:.elf=.lzma)
 
 $(SMB_LIBRARY): $(SMB_INPUTS) scripts/build_smb_library.py
 	$(call run,$(PYTHON) scripts/build_smb_library.py)
@@ -385,11 +401,11 @@ build/bfpilot-archive/%.o: %.c Makefile compile_wrapper.py
 ifeq ($(HOST_IS_WINDOWS),1)
 $(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ) $(NTFS_LIBRARY)
 	$(file >build/bfpilot-link.rsp,$(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) $(NTFS_LIBRARY))
-	$(call run,$(WINDOWS_CXX_LD_CMD) -o $@ $(WINDOWS_CXX_LINK_PREFIX) @build/bfpilot-link.rsp $(WINDOWS_CXX_LINK_SUFFIX))
+	$(call run,$(WINDOWS_CXX_LD_CMD) -o $@ $(WINDOWS_CXX_LINK_PREFIX) $(LARGE_ALLOC_WRAPS) @build/bfpilot-link.rsp $(WINDOWS_CXX_LINK_SUFFIX))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 else
 $(BFPILOT_BIN): $(BFPILOT_OBJS) $(if $(filter 1,$(ENABLE_ARCHIVE)),$(BFPILOT_ARCHIVE_OBJS)) $(APP_ASSETS) $(SMB_LIBRARY) $(NET_CURL_PREREQ) $(NTFS_LIBRARY)
-	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) $(NTFS_LIBRARY) -lSceAppInstUtil -lSceFsInternalForVsh $(ARCHIVE_WORKER_LDFLAGS))
+	$(call run,"$(CXX)" $(COMMON_LDFLAGS) $(addprefix -Wl$(comma),$(LARGE_ALLOC_WRAPS)) $(LINK_NO_AS_NEEDED) -lSceIpmi -o $@ $(BFPILOT_OBJS) $(BFPILOT_LINK_ARCHIVE_OBJS) $(SMB_LIBRARY) $(NET_CURL_LINK) $(NTFS_LIBRARY) -lSceAppInstUtil -lSceFsInternalForVsh $(ARCHIVE_WORKER_LDFLAGS))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 

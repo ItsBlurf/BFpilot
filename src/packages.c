@@ -29,6 +29,7 @@
 
 #define FOLDERS_PATH BFPILOT_DATA_DIR "/pkg-folders.json"
 #define SCAN_DIRS_MAX 20000
+#define SCAN_ENTRIES_MAX 200000
 
 typedef struct {
   char path[1024];
@@ -53,9 +54,11 @@ static struct {
   char note[160];
 } cache = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
+/* Work area for the saved folder list; folders_lock guards it. */
 static pthread_mutex_t folders_lock = PTHREAD_MUTEX_INITIALIZER;
+static char folders[BFPILOT_PACKAGES_FOLDERS_MAX + 1][512];
 
-static int folders_load(char folders[][512], int *count) {
+static int folders_load(int *count) {
   *count = 0;
   char *text = NULL;
   size_t size = 0;
@@ -72,7 +75,7 @@ static int folders_load(char folders[][512], int *count) {
   return rc;
 }
 
-static int folders_save(char folders[][512], int count) {
+static int folders_save(int count) {
   jw_buf b = {0};
   jw_raw(&b, "{\"folders\":[");
   for(int i = 0; i < count; i++) { if(i) jw_raw(&b, ","); jw_str(&b, folders[i]); }
@@ -88,6 +91,7 @@ typedef struct {
   pkg_item_t *items;
   int count, cap;
   int dirs;
+  int entries; /* looked at, accepted or not */
   int errors;
   int truncated;
 } scan_t;
@@ -139,13 +143,15 @@ static int walk(scan_t *s, const char *dir, dev_t dev, int depth, int recursive)
     errno = 0;
     e = readdir(d);
     if(!e) { if(errno && fatal_errno(errno)) { s->errors++; rc = -1; } break; }
+    if(++s->entries > SCAN_ENTRIES_MAX) { s->truncated = 1; rc = -1; break; }
     if(e->d_name[0] == '.') continue;
     if(snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path)) continue;
     struct stat st;
     if(lstat(path, &st)) { if(fatal_errno(errno)) { s->errors++; rc = -1; break; } continue; }
-    if(S_ISLNK(st.st_mode)) continue;
+    /* Another drive mounted here is scanned through its own folder. */
+    if(S_ISLNK(st.st_mode) || st.st_dev != dev) continue;
     if(S_ISREG(st.st_mode) && has_pkg_ext(e->d_name)) add_pkg(s, path, &st);
-    else if(S_ISDIR(st.st_mode) && recursive && depth < BFPILOT_PACKAGES_DEPTH && st.st_dev == dev) {
+    else if(S_ISDIR(st.st_mode) && recursive && depth < BFPILOT_PACKAGES_DEPTH) {
       if(walk(s, path, dev, depth + 1, 1) < 0) { rc = -1; break; }
     }
     if(cache.cancel || s->truncated) { rc = -1; break; }
@@ -220,14 +226,17 @@ static void *scan_thread(void *arg) {
     scan_root(&s, root, 1);
   }
   scan_root(&s, "/data/pkg", 1);
-  static char folders[BFPILOT_PACKAGES_FOLDERS_MAX][512];
+  /* A copy, so the folder list stays usable during a long scan. */
   int fc = 0;
+  char (*extra)[512] = NULL;
   pthread_mutex_lock(&folders_lock);
-  folders_load(folders, &fc);
-  for(int i = 0; i < fc && !cache.cancel; i++) scan_root(&s, folders[i], 1);
+  if(folders_load(&fc)) s.errors++;
+  if(fc && (extra = malloc((size_t)fc * sizeof(*extra)))) memcpy(extra, folders, (size_t)fc * sizeof(*extra));
   pthread_mutex_unlock(&folders_lock);
-  /* PKGs the search index already knows about elsewhere (no index is loaded
-   * or built for this). Each is checked again: regular file, no symlink. */
+  for(int i = 0; extra && i < fc && !cache.cancel; i++) scan_root(&s, extra[i], 1);
+  free(extra);
+  /* PKGs the search index already knows about elsewhere (no index is
+   * built for this). Each is checked again: regular file, no symlink. */
   char **indexed = NULL;
   size_t ic = cache.cancel ? 0 : bfpilot_search_pkg_paths(&indexed, BFPILOT_PACKAGES_MAX);
   for(size_t i = 0; i < ic; i++) {
@@ -320,9 +329,8 @@ static int list_request(const http_request_t *req) {
 }
 
 static int folders_request(const http_request_t *req) {
-  static char folders[BFPILOT_PACKAGES_FOLDERS_MAX + 1][512];
   pthread_mutex_lock(&folders_lock);
-  int count = 0, rc = folders_load(folders, &count), status = 200;
+  int count = 0, rc = folders_load(&count), status = 200;
   const char *msg = "";
   if(!ex_is_post(req) && strcmp(req->path, "/api/packages/folders")) { status = 404; msg = "not found"; }
   else if(rc) { status = 500; msg = "The folder list is unreadable; the file was left as is"; }
@@ -340,13 +348,13 @@ static int folders_request(const http_request_t *req) {
       else if(lstat(path, &st) || !S_ISDIR(st.st_mode)) { status = 404; msg = "That folder does not exist"; }
       else if(found >= 0) { status = 409; msg = "Already added"; }
       else if(count >= BFPILOT_PACKAGES_FOLDERS_MAX) { status = 409; msg = "The list is full"; }
-      else { snprintf(folders[count++], 512, "%s", path); if(folders_save(folders, count)) { status = 500; msg = "Could not save"; } }
+      else { snprintf(folders[count++], 512, "%s", path); if(folders_save(count)) { status = 500; msg = "Could not save"; } }
     } else if(!strcmp(req->path, "/api/packages/folders/remove")) {
       if(found < 0) { status = 404; msg = "Not in the list"; }
       else {
         memmove(folders[found], folders[found + 1], 512 * (size_t)(count - found - 1));
         count--;
-        if(folders_save(folders, count)) { status = 500; msg = "Could not save"; }
+        if(folders_save(count)) { status = 500; msg = "Could not save"; }
       }
     } else { status = 404; msg = "not found"; }
   }

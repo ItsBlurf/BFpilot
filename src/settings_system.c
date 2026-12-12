@@ -90,11 +90,14 @@ static int stock_known(void) {
   if(bfpilot_platform_fan_get(obj)) return 0;
   int value = obj[BFPILOT_FAN_TARGET_BYTE];
   if(value < BFPILOT_FAN_MIN_C || value > BFPILOT_FAN_MAX_C) return 0;
-  fan.stock = value;
   jw_buf b = {0};
   jw_fmt(&b, "{\"boot_sec\":%lld,\"stock\":%d}", (long long)sec, value);
-  (void)ex_write_json_atomic(FAN_STATE_PATH, &b);
+  int rc = ex_write_json_atomic(FAN_STATE_PATH, &b);
   jw_free(&b);
+  /* Without this record a restarted BFpilot would take a changed target for
+   * the console's own, so the fan stays untouched. */
+  if(rc) { bfpilot_log("fan: cannot record the stock target (%d)", rc); return 0; }
+  fan.stock = value;
   bfpilot_log("fan: stock target this boot %d C", value);
   return fan.stock;
 }
@@ -268,9 +271,13 @@ static int fan_request(const http_request_t *req) {
     fan_config_t old;
     if(!config_load(&old)) c.target = old.target;
   }
-  if(config_save(&c)) { pthread_mutex_unlock(&fan_lock); return ex_send_error(req, 500, "Could not save the setting"); }
   if(!enabled) {
+    int saved = config_save(&c);
     guard_stop_locked();
+    if(saved) {
+      pthread_mutex_unlock(&fan_lock);
+      return ex_send_error(req, 500, "Fan control is off now, but this could not be saved; it may return when BFpilot starts");
+    }
     pthread_mutex_unlock(&fan_lock);
     return ex_send_ok(req, "Fan control is off; the console keeps its current target until it resets it");
   }
@@ -284,7 +291,9 @@ static int fan_request(const http_request_t *req) {
     return ex_send_error(req, 502, rc == -EIO ? "The console did not keep the new target" : "The fan device refused the change");
   }
   guard_start((int)target);
+  int saved = config_save(&c); /* only a target the console accepted */
   pthread_mutex_unlock(&fan_lock);
+  if(saved) return ex_send_error(req, 500, "The fan target is set now, but could not be saved for the next start");
   snprintf(msg, sizeof(msg), "Fan target set to %lld C", target);
   return ex_send_ok(req, msg);
 }
@@ -297,11 +306,12 @@ static int restore_request(const http_request_t *req) {
   fan_config_t c;
   if(config_load(&c)) memset(&c, 0, sizeof(c));
   c.enabled = 0;
-  (void)config_save(&c);
+  int saved = config_save(&c);
   int rc = stock ? fan_apply(stock, NULL) : -ENODEV;
   pthread_mutex_unlock(&fan_lock);
   bfpilot_log("fan: restore stock %d rc=%d", stock, rc);
   if(rc) return ex_send_error(req, 502, "Could not restore the stock target");
+  if(saved) return ex_send_error(req, 500, "The default target is back, but this could not be saved; the old target may return when BFpilot starts");
   char msg[96];
   snprintf(msg, sizeof(msg), "Restored the stock target (%d C)", stock);
   return ex_send_ok(req, msg);

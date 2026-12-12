@@ -9,9 +9,9 @@ to temporary files before replacing the destination.
 | --- | --- |
 | Upload | One 2 MiB aligned buffer, temporary output, free-space checks and a flush every 256 MiB |
 | Download | One 2 MiB aligned buffer; a short source read fails instead of returning a truncated success |
-| Copy | Two 8 MiB aligned buffers for regular files of at least 256 MiB. Smaller files and pipeline setup failures use the serial path. |
+| Copy | Two 4 MiB aligned buffers for regular files of at least 256 MiB. Smaller files and pipeline setup failures use the serial path. |
 | Move | Rename on the same filesystem; otherwise copy, finish and then remove the source |
-| ZIP | Automatic archive service, or the integrated decoder with 16 MiB input and 64 MiB output buffers |
+| ZIP | Automatic archive service, or the integrated decoder with 4 MiB input and 16 MiB output buffers |
 | RAR/7z | Automatic archive service, with integrated decoders available for manual thread settings |
 | Index/search | One directory scan at a time; search stops once the requested page and one extra match are found |
 

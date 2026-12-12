@@ -13,8 +13,8 @@ const webServer = read('src/websrv_lite.c')
 const archive = read('src/archive_worker.cpp')
 const search = read('src/search.c')
 
-assert(transfer.includes('BFPILOT_TRANSFER_BUF_SIZE (8 * 1024 * 1024)'),
-  'copy buffer stays 8 MiB')
+assert(transfer.includes('BFPILOT_TRANSFER_BUF_SIZE (4 * 1024 * 1024)'),
+  'copy buffer stays 4 MiB')
 assert(transfer.includes('BFPILOT_COPY_PIPELINE_MIN_SIZE'),
   'large-file pipeline threshold')
 assert(transfer.includes('buffers[2]'), 'copy pipeline is bounded to two slots')
@@ -48,10 +48,10 @@ assert(!/setsockopt\([^;]*TCP_NODELAY/.test(webServer),
 
 assert(archive.includes('BFPILOT_ARCHIVE_IO_ALIGNMENT 0x4000U'),
   'ZIP buffers use PS5 page alignment')
-assert(archive.includes('BFPILOT_ZIP_IN_BUFFER_SIZE (16U * 1024U * 1024U)'),
-  'ZIP input buffer remains 16 MiB')
-assert(archive.includes('BFPILOT_ZIP_OUT_BUFFER_SIZE (64U * 1024U * 1024U)'),
-  'ZIP output buffer remains 64 MiB')
+assert(archive.includes('BFPILOT_ZIP_IN_BUFFER_SIZE (4U * 1024U * 1024U)'),
+  'ZIP input buffer remains 4 MiB')
+assert(archive.includes('BFPILOT_ZIP_OUT_BUFFER_SIZE (16U * 1024U * 1024U)'),
+  'ZIP output buffer remains 16 MiB')
 assert(archive.includes('ArchiveWritebackCheckpoint'),
   'large ZIP outputs bound dirty-page accumulation')
 assert(archive.includes('posix_fallocate(fd, 0, (off_t)size)'),

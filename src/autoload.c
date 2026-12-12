@@ -123,19 +123,20 @@ static void config_json(jw_buf *b, const config_t *c, int with_exists) {
   jw_raw(b, "]}");
 }
 
-static int boot_marker_matches(int64_t sec, int64_t usec) {
+/* 1: ran this boot, 0: did not, -1: the record cannot be trusted. */
+static int boot_marker_matches(int64_t sec) {
   char *text = NULL;
   size_t size = 0;
-  if(ex_read_file(STATE_PATH, 4096, &text, &size)) return 0;
+  int rc = ex_read_file(STATE_PATH, 4096, &text, &size);
+  if(rc) return rc == -ENOENT ? 0 : -1;
   jl_doc d;
-  int same = 0;
+  int same = -1;
   if(!jl_parse(&d, text, size, 16)) {
     /* The boot time can be adjusted by a clock change by up to a second or two;
      * treat a small difference as the same boot. */
     long long s = jl_get_int64(&d, jl_root(&d), "boot_sec", -1);
-    same = s >= 0 && (s - sec <= 2 && sec - s <= 2);
+    if(s >= 0) same = s - sec <= 2 && sec - s <= 2;
   }
-  (void)usec;
   jl_free(&d);
   free(text);
   return same;
@@ -184,7 +185,16 @@ static void *run_thread(void *arg) {
       set_state("failed", "The console boot time is unavailable; autoload did not run");
       goto out;
     }
-    if(boot_marker_matches(sec, usec)) {
+    int ran = boot_marker_matches(sec);
+    if(ran < 0) {
+      /* Running twice can crash the console, so count this boot as done. */
+      int rc = boot_marker_write(sec, usec);
+      set_state("failed", rc ? "The record of the last run cannot be read or replaced; nothing was launched"
+                             : "The record of the last run was damaged; nothing was launched. Autoload works again after the next console start");
+      bfpilot_log("autoload: run record unreadable, rewrite rc=%d", rc);
+      goto out;
+    }
+    if(ran) {
       set_state("skipped", "Already ran after this console start");
       bfpilot_log("autoload: already ran this boot");
       goto out;
@@ -196,8 +206,9 @@ static void *run_thread(void *arg) {
     pthread_mutex_unlock(&run.lock);
     if(wait_ms(BFPILOT_AUTOLOAD_COUNTDOWN_MS)) {
       /* Cancelling counts as this boot's run: it does not come back on reload. */
-      boot_marker_write(sec, usec);
-      set_state("cancelled", "Cancelled; autoload runs again after the next console start");
+      set_state("cancelled", boot_marker_write(sec, usec)
+                ? "Cancelled, but this could not be saved: the countdown returns if BFpilot restarts"
+                : "Cancelled; autoload runs again after the next console start");
       goto out;
     }
     if(boot_marker_write(sec, usec)) {

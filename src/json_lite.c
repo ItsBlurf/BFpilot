@@ -187,9 +187,18 @@ int jl_parse(jl_doc *doc, const char *text, size_t size, uint32_t max_nodes) {
   }
   doc->text = text;
   doc->size = size;
-  uint32_t cap = max_nodes;
-  /* A value needs at least one byte, so the text length also bounds nodes. */
-  if((size_t)cap > size + 1) cap = (uint32_t)(size + 1);
+  /* Reserve what this text needs: at most one value per container, comma and
+   * the root. Characters inside strings do not count. */
+  size_t values = 1;
+  int quoted = 0;
+  for(size_t i = 0; i < size; i++) {
+    if(quoted) {
+      if(text[i] == '\\') i++;
+      else if(text[i] == '"') quoted = 0;
+    } else if(text[i] == '"') quoted = 1;
+    else values += text[i] == ',' || text[i] == '[' || text[i] == '{';
+  }
+  uint32_t cap = values < max_nodes ? (uint32_t)values : max_nodes;
   doc->nodes = calloc(cap, sizeof(jl_node));
   if(!doc->nodes) {
     snprintf(doc->error, sizeof(doc->error), "out of memory");

@@ -19,6 +19,7 @@
 #define PROC_MAX 1024
 #define ATTR_MAX 64
 #define ATTR_WINDOW_MS 3000
+#define ATTR_SETTLE_MS 500
 
 typedef struct {
   bfpilot_proc_t process;
@@ -80,10 +81,16 @@ void bfpilot_proc_launch_end(bfpilot_launch_mark_t *mark, const char *label, int
   if(mark->valid && sent) {
     bfpilot_proc_t *list = calloc(PROC_MAX, sizeof(*list));
     int found = 0;
-    for(int waited = 0; list && waited <= ATTR_WINDOW_MS && !found; waited += 250) {
+    /* The loader reports no pid, so ours is the only new payload.elf. It has to
+     * stay the only one, and the same one, for a moment: if another tool starts
+     * a payload too, neither gets the label and Stop asks twice. */
+    bfpilot_proc_t ours = {0};
+    int settled = 0;
+    for(int waited = 0; list && waited <= ATTR_WINDOW_MS + ATTR_SETTLE_MS; waited += 250) {
       if(waited) usleep(250 * 1000);
       int n = bfpilot_platform_processes(list, PROC_MAX);
       const bfpilot_proc_t *candidate = NULL;
+      found = 0;
       for(int i = 0; i < n; i++) {
         int known = 0;
         for(int j = 0; j < mark->count && !known; j++) known = mark->pids[j] == list[i].pid;
@@ -92,8 +99,15 @@ void bfpilot_proc_launch_end(bfpilot_launch_mark_t *mark, const char *label, int
           found++;
         }
       }
-      if(found == 1) remember(candidate, label, helper);
-      if(found > 1) bfpilot_log("processes: ambiguous launch, %d new payload processes", found);
+      if(found > 1) { bfpilot_log("processes: ambiguous launch, %d new payload processes", found); break; }
+      if(!ours.pid) {
+        if(found) ours = *candidate;
+        else if(waited >= ATTR_WINDOW_MS) break;
+        continue;
+      }
+      if(!found || !same_process(&ours, candidate)) break; /* ended or replaced */
+      settled += 250;
+      if(settled >= ATTR_SETTLE_MS) { remember(&ours, label, helper); break; }
     }
     free(list);
   }

@@ -55,7 +55,7 @@
 #include "websrv.h"
 
 #ifndef BFPILOT_TRANSFER_BUF_SIZE
-#define BFPILOT_TRANSFER_BUF_SIZE (8 * 1024 * 1024)
+#define BFPILOT_TRANSFER_BUF_SIZE (4 * 1024 * 1024)
 #endif
 
 /*

@@ -15,8 +15,9 @@
 /* Stream path to elfldr. Returns 0 on success. */
 int bfpilot_launch_payload_path(const char *path);
 
-/* Stream an ELF embedded in the one-file BFpilot distribution. */
-int bfpilot_launch_payload_memory(const void *data, size_t size,
+/* Stream a helper ELF embedded with packed_blob.h. It is unpacked only while
+ * it is being sent. */
+int bfpilot_launch_packed_payload(const unsigned char *packed, size_t packed_size,
                                   const char *label);
 
 /* HTTP: GET /api/fs/launch?path=... */

@@ -73,6 +73,15 @@ if printf '%s\n' "${needed}" |
   exit 1
 fi
 
+# The helpers are embedded packed: check each one before packing, and that the
+# release really contains the packed bytes.
+require_helper_string() {
+  "${STRINGS}" "$1" 2>/dev/null | grep -aF "$2" >/dev/null || {
+    echo "inspect-imports: missing marker in $1: $2" >&2
+    exit 1
+  }
+}
+
 require_string() {
   "${STRINGS}" "${file}" 2>/dev/null | grep -aF "$1" >/dev/null || {
     echo "inspect-imports: missing all-in-one marker: $1" >&2
@@ -81,11 +90,9 @@ require_string() {
 }
 
 require_string 'sceAppInstUtilInitialize'
-require_string 'sceAppInstUtilInstallByPackage'
 require_string 'sceAppInstUtilAppInstallAll'
 require_string 'direct_tile+embedded_pkg_worker'
-require_string 'BFPL00001'
-require_string '65536'
+require_helper_string build/internal/bfpilot-pkg-worker.elf 'sceAppInstUtilInstallByPackage'
 require_string '/api/fs/pkg/install'
 require_string '/api/fs/archive/prepare'
 require_string '/api/fs/download/prepare'
@@ -121,7 +128,15 @@ grep -F 'PKG_WORKER_BIN := build/internal/' Makefile >/dev/null || {
   echo "inspect-imports: private embedded PKG worker is not wired" >&2
   exit 1
 }
-grep -F 'INCASSET(bfpilot_pkg_worker_elf' src/pkg_worker_client.c >/dev/null || {
+"${PYTHON:-python3}" - "${file}" build/internal/{bfpilot-pkg-worker,bf-pkg-source,bfpilot-full-archive,cacert}.lzma <<'PY'
+import sys
+release = open(sys.argv[1], 'rb').read()
+for name in sys.argv[2:]:
+    blob = open(name, 'rb').read()
+    if not blob.startswith(b'BFLZ') or blob not in release:
+        sys.exit(f'inspect-imports: {name} is not embedded')
+PY
+grep -F 'BFPILOT_EMBED(bfpilot_pkg_worker_elf' src/pkg_worker_client.c >/dev/null || {
   echo "inspect-imports: private PKG worker is not embedded" >&2
   exit 1
 }

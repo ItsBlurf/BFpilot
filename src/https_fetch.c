@@ -19,23 +19,14 @@
 #include <mbedtls/sha256.h>
 
 #include "github_dns.h"
+#include "packed_blob.h"
 #include "version.h"
 
 #define HTTPS_MAX_REDIRECTS 5
 #define HTTPS_URL_MAX 2048
 
 /* The Mozilla CA list, embedded at build time (third_party/cacert). */
-__asm__(".section .rodata\n"
-        ".global bfpilot_cacert_pem\n"
-        ".align 16\n"
-        "bfpilot_cacert_pem:\n"
-        ".incbin \"third_party/cacert/cacert.pem\"\n"
-        ".global bfpilot_cacert_pem_end\n"
-        "bfpilot_cacert_pem_end:\n"
-        ".byte 0\n"
-        ".previous\n");
-extern const char bfpilot_cacert_pem[];
-extern const char bfpilot_cacert_pem_end[];
+BFPILOT_EMBED(bfpilot_cacert, "build/internal/cacert.lzma");
 
 static const char *const github_hosts[] = {
   "api.github.com", "github.com", "codeload.github.com", "objects.githubusercontent.com",
@@ -182,30 +173,23 @@ static int on_xfer(void *userdata, curl_off_t dltotal, curl_off_t dlnow,
   return s->cancel && *s->cancel ? 1 : 0;
 }
 
-static void ca_blob(struct curl_blob *blob) {
+/* Unpacks the certificate list for one request; the caller frees blob->data. */
+static int ca_blob(struct curl_blob *blob) {
+  blob->flags = CURL_BLOB_NOCOPY;
 #ifdef BFPILOT_HOST_BUILD
   /* Host tests only: trust a test CA instead of the public list. */
-  static char *test_ca;
-  static size_t test_ca_len;
   const char *path = getenv("BFPILOT_TEST_CA");
-  if(path && !test_ca) {
-    FILE *f = fopen(path, "rb");
-    if(f) {
-      test_ca = calloc(1, 65536);
-      if(test_ca) test_ca_len = fread(test_ca, 1, 65535, f);
-      fclose(f);
-    }
-  }
-  if(test_ca && test_ca_len) {
-    blob->data = test_ca;
-    blob->len = test_ca_len;
-    blob->flags = CURL_BLOB_NOCOPY;
-    return;
+  FILE *f = path ? fopen(path, "rb") : NULL;
+  if(f) {
+    blob->data = calloc(1, 65536);
+    blob->len = blob->data ? fread(blob->data, 1, 65535, f) : 0;
+    fclose(f);
+    if(blob->len) return 0;
+    free(blob->data);
   }
 #endif
-  blob->data = (void *)bfpilot_cacert_pem;
-  blob->len = (size_t)(bfpilot_cacert_pem_end - bfpilot_cacert_pem);
-  blob->flags = CURL_BLOB_NOCOPY;
+  return bfpilot_blob_unpack(bfpilot_cacert, (size_t)(bfpilot_cacert_end - bfpilot_cacert),
+                             &blob->data, &blob->len);
 }
 
 static int global_ready(void) {
@@ -218,14 +202,11 @@ static int global_ready(void) {
   return ok;
 }
 
-static int fetch(const char *start_url, int policy, const char *accept, sink_t *s) {
+static int fetch_with_ca(const char *start_url, int policy, const char *accept, sink_t *s,
+                         struct curl_blob *blob) {
   bfpilot_https_info_t *info = s->info;
   char url[HTTPS_URL_MAX];
   snprintf(url, sizeof(url), "%s", start_url);
-  if(!global_ready()) {
-    snprintf(info->error, sizeof(info->error), "HTTPS is unavailable");
-    return -EIO;
-  }
   for(int hop = 0; hop <= HTTPS_MAX_REDIRECTS; hop++) {
     if(!bfpilot_https_url_allowed(url, policy)) {
       snprintf(info->error, sizeof(info->error), hop ? "Redirected to a host BFpilot does not trust"
@@ -241,8 +222,6 @@ static int fetch(const char *start_url, int policy, const char *accept, sink_t *
       snprintf(info->error, sizeof(info->error), "Out of memory");
       return -ENOMEM;
     }
-    struct curl_blob blob;
-    ca_blob(&blob);
     struct curl_slist *headers = NULL;
     char accept_line[160];
     snprintf(accept_line, sizeof(accept_line), "Accept: %s",
@@ -253,7 +232,7 @@ static int fetch(const char *start_url, int policy, const char *accept, sink_t *
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &blob);
+    curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, blob);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "BFpilot/" BUILD_VERSION);
@@ -362,6 +341,18 @@ static int fetch(const char *start_url, int policy, const char *accept, sink_t *
   }
   snprintf(info->error, sizeof(info->error), "Too many redirects");
   return -EIO;
+}
+
+static int fetch(const char *url, int policy, const char *accept, sink_t *s) {
+  struct curl_blob ca;
+  int rc = global_ready() ? ca_blob(&ca) : -EIO;
+  if(rc) {
+    snprintf(s->info->error, sizeof(s->info->error), "HTTPS is unavailable");
+    return rc;
+  }
+  rc = fetch_with_ca(url, policy, accept, s, &ca);
+  free(ca.data);
+  return rc;
 }
 
 static void info_reset(bfpilot_https_info_t *info) {

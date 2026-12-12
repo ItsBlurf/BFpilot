@@ -18,6 +18,7 @@
 
 #include "diag.h"
 #include "notify.h"
+#include "packed_blob.h"
 #include "payload_launch.h"
 #include "processes.h"
 #include "paths.h"
@@ -320,11 +321,19 @@ bfpilot_launch_payload_path(const char *path) {
 }
 
 int
-bfpilot_launch_payload_memory(const void *data, size_t size,
+bfpilot_launch_packed_payload(const unsigned char *packed, size_t packed_size,
                               const char *label) {
+  void *data;
+  size_t size;
+  int unpacked = bfpilot_blob_unpack(packed, packed_size, &data, &size);
+  if(unpacked) {
+    bfpilot_log("launch: cannot unpack %s rc=%d", label, unpacked);
+    return unpacked;
+  }
   bfpilot_launch_mark_t mark;
   bfpilot_proc_launch_begin(&mark);
   int rc = launch_payload_memory_raw(data, size, label);
+  free(data);
   bfpilot_proc_launch_end(&mark, label, 1, rc == 0);
   return rc;
 }

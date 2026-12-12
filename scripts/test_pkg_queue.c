@@ -84,6 +84,7 @@ static void reopen_queue(void) {
   close(g_pkg_directory);
   g_pkg_owner = -1;
   g_pkg_directory = -1;
+  free(g_pkg_queue.items);
   memset(&g_pkg_queue, 0, sizeof(g_pkg_queue));
 }
 int main(void) {

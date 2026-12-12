@@ -94,10 +94,21 @@
       h('div', { class: 'sx-acts' }, acts));
   }
 
-  /* Timers belong to the open view and stop when it changes. */
+  /* Timers belong to the open view and stop when it changes. A view that
+   * waited for the console asks alive() before it draws or starts a timer. */
   const timers = new Set();
-  function every(ms, fn) { const id = setInterval(fn, ms); timers.add(id); return id; }
-  function stopTimers() { for (const id of timers) clearInterval(id); timers.clear(); }
+  let viewId = 0;
+  function viewAlive() { const id = viewId; return () => id === viewId; }
+  function every(ms, fn) {
+    let busy = false; // a slow console never gets overlapping requests
+    timers.add(setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try { await fn(); } finally { busy = false; }
+    }, ms));
+  }
+  function later(ms, fn) { timers.add(setTimeout(fn, ms)); }
+  function stopTimers() { viewId++; for (const id of timers) { clearInterval(id); clearTimeout(id); } timers.clear(); }
 
   /* ---------------------------------------------------------------- style */
   const css = `
@@ -219,8 +230,9 @@
     async function openView() {
       stopTimers();
       every(700, job.tick);
+      const alive = viewAlive();
       const fn = { library: payLibrary, github: payGithub, catalog: payCatalog, running: payRunning, autoload: payAutoload }[pay.view];
-      try { await fn(f.pane, job.box); } catch (e) { put(f.pane, warn(e.message || String(e))); }
+      try { await fn(f.pane, job.box); } catch (e) { if (alive()) put(f.pane, warn(e.message || String(e))); }
     }
     refreshPayCounts();
     await openView();
@@ -240,7 +252,9 @@
     let lastState = '';
     const tick = async () => {
       let j;
+      const alive = viewAlive();
       try { j = await get('/api/payloads/job'); } catch (e) { return; }
+      if (!alive()) return;
       const running = j.state === 'running';
       // Show a running job, and the result of one this view watched finish.
       if (!running && lastState !== 'running') { lastState = j.state; return; }
@@ -296,7 +310,9 @@
   }
 
   async function payLibrary(pane, jobBoxNode) {
+    const alive = viewAlive();
     const lib = await get('/api/payloads/library');
+    if (!alive()) return;
     const list = lib.payloads.slice().sort((a, b) => (b.favorite - a.favorite) || a.name.localeCompare(b.name));
     const grid = h('div', { class: 'sx-cards' });
     const check = button(t('Check for updates'), async () => {
@@ -337,7 +353,9 @@
   }
 
   async function payGithub(pane, jobBoxNode) {
+    const alive = viewAlive();
     const r = await get('/api/payloads/github/repos');
+    if (!alive()) return;
     if (!pay.repo || !r.repos.includes(pay.repo)) pay.repo = r.repos[0] || '';
     const input = h('input', { type: 'text', placeholder: 'owner/repo', 'aria-label': t('Add a repository') });
     const add = button(t('Add'), async () => {
@@ -385,7 +403,9 @@
   }
 
   async function payCatalog(pane, jobBoxNode) {
+    const alive = viewAlive();
     const s = await get('/api/payloads/catalogs');
+    if (!alive()) return;
     if (pay.source >= s.sources.length) pay.source = 0;
     const url = h('input', { type: 'url', placeholder: 'https://…/payloads_v2.json', 'aria-label': t('Catalog link') });
     const addRow = h('div', { class: 'sx-form', hidden: true }, url, button(t('Add catalog'), async () => {
@@ -448,6 +468,7 @@
   }
 
   async function payRunning(pane) {
+    const alive = viewAlive();
     const list = h('div', { class: 'sx-rows' });
     const kinds = { bfpilot: t('BFpilot'), helper: t('BFpilot helper'), loader: t('Loader / service'), started: t('Started by BFpilot'), payload: t('Other payload'), system: t('System') };
     const toggle = h('input', { type: 'checkbox', id: 'sx-system', checked: pay.showSystem, onchange: (e) => { pay.showSystem = e.target.checked; load(); } });
@@ -457,6 +478,7 @@
     async function load() {
       let d;
       try { d = await get('/api/system/processes' + (pay.showSystem ? '?system=1' : '')); } catch (e) { put(list, warn(e.message)); return; }
+      if (!alive()) return;
       const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.pid;
       put(list, ...d.processes.map(p => row([p.label || p.name, badge(kinds[p.kind] || p.kind, p.kind === 'started' ? 'ok' : '')],
         [`PID ${p.pid}` + (p.rss ? ` · ${size(p.rss)}` : '')],
@@ -477,11 +499,13 @@
       load();
     }
     await load();
-    every(3000, load);
+    if (alive()) every(3000, load);
   }
 
   async function payAutoload(pane) {
+    const alive = viewAlive();
     const [a, lib] = await Promise.all([get('/api/payloads/autoload'), get('/api/payloads/library')]);
+    if (!alive()) return;
     const cfg = JSON.parse(JSON.stringify(a.config));
     const status = h('div');
     const rows = h('div', { class: 'sx-rows' });
@@ -599,11 +623,14 @@
       drawFolders();
     }
     async function load(force) {
+      const alive = viewAlive();
       try {
-        data = await get('/api/packages/list' + (force ? '?refresh=1' : ''));
+        const fresh = await get('/api/packages/list' + (force ? '?refresh=1' : ''));
+        if (!alive()) return;
+        data = fresh;
         counts();
         drawPackages();
-        if (data.scanning) setTimeout(() => { if (current === 'packages') load(0); }, 800);
+        if (data.scanning) later(800, () => load(0));
       } catch (e) { BF.toast(e.message, 'err'); }
     }
     open();
@@ -697,13 +724,16 @@
         const drawRoots = () => put(rootChips, chips(t('Drive'), roots, st.root, (k) => { st.root = k; drawRoots(); load(); }));
         drawRoots();
       }).catch(() => {});
+      let asked = 0;
       async function load() {
+        const mine = ++asked; // an older answer never replaces a newer choice
         put(list, empty(t('Loading…')));
         try {
           const d = await get('/api/storage/largest?' + new URLSearchParams({ root: st.root, kind, type: st.bigType, limit: 50 }));
+          if (mine !== asked) return;
           info.textContent = t('From the search index of {when}.', { when: when(d.builtAt) }) + (d.stale ? ' ' + t('Files changed since; run Index All in Files for fresh numbers.') : '');
           put(list, bigRows(d.results, kind));
-        } catch (e) { info.textContent = ''; put(list, indexProblem(e)); }
+        } catch (e) { if (mine === asked) { info.textContent = ''; put(list, indexProblem(e)); } }
       }
       load();
     }
@@ -826,8 +856,9 @@
         fanBox.querySelector('#sx-fan-status').replaceWith(status);
       }
     }
+    const alive = viewAlive();
     await tick();
-    every(2000, tick);
+    if (alive()) every(2000, tick);
   }
 
   /* ================================================================ shell */
@@ -835,15 +866,17 @@
   let host = null;
   const renderers = { payloads: renderPayloads, packages: renderPackages, storage: renderStorage, settings: renderSettings };
 
+  let renders = 0;
   async function render(name) {
     if (name !== current || !host) return;
+    const mine = ++renders;
     stopTimers();
     try {
       await renderers[name](host);
     } catch (err) {
-      put(host, h('div', { class: 'sx-panel' }, warn(err.message || String(err))));
+      if (mine === renders && current) put(host, h('div', { class: 'sx-panel' }, warn(err.message || String(err))));
     }
-    fit();
+    if (mine === renders && current) fit();
   }
 
   /* Make the page exactly fill the screen below the top bar, so only the
@@ -917,6 +950,7 @@
       current = name;
       put(host, h('p', { class: 'sx-empty', text: t('Loading…') }));
       await render(name);
+      if (current !== name) return;
       const first = host.querySelector('.sx-nav [aria-selected="true"]') || focusables()[0];
       if (first) first.focus({ preventScroll: true });
     },

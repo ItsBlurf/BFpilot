@@ -28,7 +28,17 @@ struct upload_receipt {
 _Static_assert(sizeof(struct upload_receipt) == 2312, "upload receipt layout");
 
 static pthread_mutex_t upload_receipts_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct upload_receipt upload_receipts[UPLOAD_RECEIPT_LIMIT];
+/* What is kept in memory of each record. text holds path, destination and
+ * error one after the other, so a record takes its own length instead of the
+ * fixed size it has on disk. */
+struct upload_slot {
+  uint64_t serial;
+  uint64_t size;
+  uint32_t outcome;
+  char id[UPLOAD_ID_LENGTH + 1];
+  char *text;
+};
+static struct upload_slot upload_slots[UPLOAD_RECEIPT_LIMIT];
 static size_t upload_receipts_next;
 static uint64_t upload_receipts_serial;
 static int upload_receipts_directory = -1;
@@ -45,6 +55,54 @@ static uint32_t upload_receipt_checksum(const struct upload_receipt *receipt) {
   for(size_t i = 0; i < offsetof(struct upload_receipt, checksum); ++i)
     hash = (hash ^ bytes[i]) * UINT32_C(16777619);
   return hash;
+}
+
+static char *upload_slot_text(const struct upload_receipt *receipt) {
+  size_t path = strlen(receipt->path) + 1;
+  size_t destination = strlen(receipt->destination) + 1;
+  size_t error = strlen(receipt->error) + 1;
+  char *text = malloc(path + destination + error);
+  if(!text) return NULL;
+  memcpy(text, receipt->path, path);
+  memcpy(text + path, receipt->destination, destination);
+  memcpy(text + path + destination, receipt->error, error);
+  return text;
+}
+
+/* Takes text, which upload_slot_text made from the same receipt. */
+static void upload_slot_set(struct upload_slot *slot, const struct upload_receipt *receipt,
+                            char *text) {
+  free(slot->text);
+  slot->serial = receipt->serial;
+  slot->size = receipt->size;
+  slot->outcome = receipt->outcome;
+  memcpy(slot->id, receipt->id, sizeof(slot->id));
+  slot->text = text;
+}
+
+static void upload_slot_get(const struct upload_slot *slot, struct upload_receipt *receipt) {
+  memset(receipt, 0, sizeof(*receipt));
+  memcpy(receipt->format, "BFUP001", sizeof(receipt->format));
+  receipt->serial = slot->serial;
+  receipt->size = slot->size;
+  receipt->outcome = slot->outcome;
+  memcpy(receipt->id, slot->id, sizeof(receipt->id));
+  const char *text = slot->text ? slot->text : "\0\0";
+  snprintf(receipt->path, sizeof(receipt->path), "%s", text);
+  text += strlen(text) + 1;
+  snprintf(receipt->destination, sizeof(receipt->destination), "%s", text);
+  text += strlen(text) + 1;
+  snprintf(receipt->error, sizeof(receipt->error), "%s", text);
+}
+
+/* Reports a record as unconfirmed even if its message no longer fits in memory. */
+static void upload_slot_unconfirmed(struct upload_slot *slot, const char *error) {
+  struct upload_receipt receipt;
+  upload_slot_get(slot, &receipt);
+  receipt.outcome = slot->outcome = UPLOAD_UNCONFIRMED;
+  snprintf(receipt.error, sizeof(receipt.error), "%s", error);
+  char *text = upload_slot_text(&receipt);
+  if(text) upload_slot_set(slot, &receipt, text);
 }
 
 static int upload_receipt_read(int directory, const char *name, struct upload_receipt *receipt) {
@@ -92,20 +150,22 @@ static int upload_receipts_load(void) {
   for(size_t i = 0; !rc && i < UPLOAD_RECEIPT_LIMIT; ++i) {
     char name[24];
     snprintf(name, sizeof(name), "slot-%03zu.receipt", i);
-    struct upload_receipt *entry = &upload_receipts[i];
-    memset(entry, 0, sizeof(*entry));
-    rc = upload_receipt_read(directory, name, entry);
+    struct upload_receipt entry;
+    rc = upload_receipt_read(directory, name, &entry);
     if(rc == -ENOENT) { rc = 0; continue; }
     if(rc) break;
-    if(entry->serial > latest) {
-      latest = entry->serial;
+    if(entry.serial > latest) {
+      latest = entry.serial;
       next = (i + 1) % UPLOAD_RECEIPT_LIMIT;
     }
-    if(entry->outcome == UPLOAD_PENDING) {
-      entry->outcome = UPLOAD_UNCONFIRMED;
-      snprintf(entry->error, sizeof(entry->error),
+    if(entry.outcome == UPLOAD_PENDING) {
+      entry.outcome = UPLOAD_UNCONFIRMED;
+      snprintf(entry.error, sizeof(entry.error),
                "BFpilot restarted during the upload. Check the destination and any retained file before retrying.");
     }
+    char *text = upload_slot_text(&entry);
+    if(!text) { rc = -ENOMEM; break; }
+    upload_slot_set(&upload_slots[i], &entry, text);
   }
   if(rc) {
     close(directory);
@@ -128,22 +188,24 @@ static int upload_receipt_save(size_t slot, struct upload_receipt *receipt) {
   int fd = bfpilot_fs_openat(dir, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
   if(fd < 0) return -errno;
   receipt->checksum = upload_receipt_checksum(receipt);
-  int rc = write_all_fd(fd, receipt, sizeof(*receipt)) || fsync(fd) ? -errno : 0;
+  char *text = upload_slot_text(receipt);
+  int rc = !text ? -ENOMEM : write_all_fd(fd, receipt, sizeof(*receipt)) || fsync(fd) ? -errno : 0;
   if(close(fd) && !rc) rc = -errno;
   if(!rc && bfpilot_fs_renameat(dir, temporary, dir, name)) rc = -errno;
   if(rc) {
     (void)bfpilot_fs_unlinkat(dir, temporary, 0);
+    free(text);
     return rc;
   }
   /* Once renamed, this is the record a restarted process will see. */
-  upload_receipts[slot] = *receipt;
+  upload_slot_set(&upload_slots[slot], receipt, text);
   return fsync(dir) ? -errno : 0;
 }
 
 /* upload_receipts_lock is held by the caller. */
-static struct upload_receipt *upload_receipt_find(const char *id) {
+static struct upload_slot *upload_receipt_find(const char *id) {
   for(size_t i = 0; i < UPLOAD_RECEIPT_LIMIT; i++) {
-    if(!strcmp(upload_receipts[i].id, id)) return &upload_receipts[i];
+    if(!strcmp(upload_slots[i].id, id)) return &upload_slots[i];
   }
   return NULL;
 }
@@ -158,7 +220,7 @@ static int upload_receipt_begin(const char *id, size_t size, const char *destina
   else if(upload_receipts_serial == UINT64_MAX) rc = -EOVERFLOW;
   else for(size_t i = 0; i < UPLOAD_RECEIPT_LIMIT; i++) {
     size_t index = (upload_receipts_next + i) % UPLOAD_RECEIPT_LIMIT;
-    struct upload_receipt *receipt = &upload_receipts[index];
+    struct upload_slot *receipt = &upload_slots[index];
     if(receipt->outcome == UPLOAD_PENDING) continue;
     struct upload_receipt next = {.outcome = UPLOAD_PENDING, .size = size,
                                   .serial = upload_receipts_serial + 1};
@@ -169,10 +231,7 @@ static int upload_receipt_begin(const char *id, size_t size, const char *destina
     if(receipt->serial == next.serial) {
       upload_receipts_serial = next.serial;
       upload_receipts_next = (index + 1) % UPLOAD_RECEIPT_LIMIT;
-      if(rc) {
-        receipt->outcome = UPLOAD_UNCONFIRMED;
-        snprintf(receipt->error, sizeof(receipt->error), "Upload receipt could not be saved.");
-      }
+      if(rc) upload_slot_unconfirmed(receipt, "Upload receipt could not be saved.");
     }
     break;
   }
@@ -185,19 +244,17 @@ static int upload_receipt_update(const char *id, enum upload_outcome outcome,
                                   const char *error, const char *path) {
   if(!id || !*id) return 0;
   pthread_mutex_lock(&upload_receipts_lock);
-  struct upload_receipt *receipt = upload_receipt_find(id);
+  struct upload_slot *receipt = upload_receipt_find(id);
   int rc = -ENOENT;
   if(receipt && receipt->outcome == UPLOAD_PENDING) {
-    struct upload_receipt next = *receipt;
+    struct upload_receipt next;
+    upload_slot_get(receipt, &next);
     next.outcome = outcome;
     if(error) snprintf(next.error, sizeof(next.error), "%s", error);
     if(path) snprintf(next.path, sizeof(next.path), "%s", path);
-    rc = upload_receipt_save((size_t)(receipt - upload_receipts), &next);
-    if(rc && outcome != UPLOAD_PENDING) {
-      receipt->outcome = UPLOAD_UNCONFIRMED;
-      snprintf(receipt->error, sizeof(receipt->error),
-               "Upload receipt could not be saved. Check the destination before retrying.");
-    }
+    rc = upload_receipt_save((size_t)(receipt - upload_slots), &next);
+    if(rc && outcome != UPLOAD_PENDING)
+      upload_slot_unconfirmed(receipt, "Upload receipt could not be saved. Check the destination before retrying.");
   }
   pthread_mutex_unlock(&upload_receipts_lock);
   if(rc) bfpilot_log("upload receipt save failed rc=%d", rc);
@@ -217,8 +274,8 @@ static int upload_status_request(const http_request_t *req) {
   pthread_mutex_lock(&upload_receipts_lock);
   int rc = upload_receipts_load();
   if(!rc) {
-    struct upload_receipt *receipt = upload_receipt_find(id);
-    if(receipt) snapshot = *receipt;
+    struct upload_slot *receipt = upload_receipt_find(id);
+    if(receipt) upload_slot_get(receipt, &snapshot);
   }
   pthread_mutex_unlock(&upload_receipts_lock);
   if(rc) return serve_error(req, 503, "Upload receipt storage is unavailable");

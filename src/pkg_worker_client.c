@@ -16,6 +16,7 @@
 #include "platform.h"
 #include "title_id.h"
 #include "diag.h"
+#include "packed_blob.h"
 #include "payload_launch.h"
 #include "pkg_file.h"
 #include "pkg_remote.h"
@@ -28,19 +29,7 @@
 #define PKG_WORKER_PROTOCOL "BFPKG/3"
 #define PKG_WORKER_INIT_PENDING (-0xDEAD)
 
-#define INCASSET(name, file)                                                   \
-  __asm__(".section .rodata\n"                                                 \
-          ".global " #name "\n"                                                \
-          ".global " #name "_end\n"                                            \
-          ".global " #name "_size\n"                                           \
-          ".align 16\n" #name ":\n"                                             \
-          ".incbin \"" file "\"\n" #name "_end:\n" #name "_size:\n"           \
-          ".quad " #name "_end - " #name "\n"                                  \
-          ".previous\n");                                                      \
-  extern const unsigned char name[];                                          \
-  extern const size_t name##_size
-
-INCASSET(bfpilot_pkg_worker_elf, "build/internal/bfpilot-pkg-worker.elf");
+BFPILOT_EMBED(bfpilot_pkg_worker_elf, "build/internal/bfpilot-pkg-worker.lzma");
 
 static void
 result_init(bfpilot_appinst_result_t *result) {
@@ -174,9 +163,9 @@ wait_worker_ready(bfpilot_appinst_result_t *result, int attempts) {
 
 static int
 launch_worker(bfpilot_appinst_result_t *result) {
-  int rc = bfpilot_launch_payload_memory(bfpilot_pkg_worker_elf,
-                                         bfpilot_pkg_worker_elf_size,
-                                         "BFpilot PKG worker");
+  int rc = bfpilot_launch_packed_payload(
+      bfpilot_pkg_worker_elf, (size_t)(bfpilot_pkg_worker_elf_end - bfpilot_pkg_worker_elf),
+      "BFpilot PKG worker");
   if(rc != 0) return rc;
   return wait_worker_ready(result, 150);
 }

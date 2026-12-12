@@ -7,8 +7,13 @@ bin="${1:-/tmp/bfhost/bfpilot-host}"
 work=/tmp/bfextras
 pkill -x bfpilot-host 2>/dev/null; pkill -f tls_fixture.py 2>/dev/null; pkill -f fake_elfldr.py 2>/dev/null; pkill -f fake_dns.py 2>/dev/null
 sleep 0.5
+umount "$work/fix/data/pkg/Other Drive.pkg" 2>/dev/null
 rm -rf "$work"; mkdir -p "$work/fake"
 python3 "$repo/scripts/host/make_fixture.py" "$work/fix" >/dev/null
+# A package that lives on another drive but shows up in this folder.
+cp "$work/fix/data/pkg/Fixture Data Game.pkg" /dev/shm/bf-other.pkg
+touch "$work/fix/data/pkg/Other Drive.pkg"
+mount --bind /dev/shm/bf-other.pkg "$work/fix/data/pkg/Other Drive.pkg"
 # Processes the fake console reports: loader, a system service, a foreign payload.
 # Shaped like a real 11.60 console: Sony services include .elf names.
 printf '%s\n' "1 0 0 4096 mini-syscore.elf term" "55 1 0 4096 SceSysCore.elf term" \
@@ -30,5 +35,6 @@ python3 "$repo/scripts/host/test_github_dns.py" "$work/dns-queries.txt" || rc=1
 pkill -x bfpilot-host; sleep 0.5
 python3 "$repo/scripts/host/test_autoload.py" "$bin" "$work/fix" "$work/fake" "$repo" || rc=1
 pkill -x bfpilot-host; pkill -f tls_fixture.py; pkill -f fake_elfldr.py; pkill -f fake_dns.py
+umount "$work/fix/data/pkg/Other Drive.pkg"; rm -f /dev/shm/bf-other.pkg
 echo "suite rc=$rc (logs in $work)"
 exit $rc

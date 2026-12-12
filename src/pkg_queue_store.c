@@ -99,6 +99,16 @@ static int new_id(char id[BFPILOT_PKG_QUEUE_ID_CAPACITY]) {
   return 0;
 }
 
+/* Keeps items when memory runs out, so the queue stays usable. */
+static int reserve_items(bfpilot_pkg_queue_t *queue, size_t count) {
+  if(count <= queue->capacity) return 0;
+  bfpilot_pkg_item_t *items = realloc(queue->items, count * sizeof(*items));
+  if(!items) return -ENOMEM;
+  queue->items = items;
+  queue->capacity = count;
+  return 0;
+}
+
 static int decode_admission(bfpilot_pkg_queue_t *queue, const unsigned char *data,
                             size_t size) {
   if(size < ADMISSION_SIZE) return -EPROTO;
@@ -108,6 +118,7 @@ static int decode_admission(bfpilot_pkg_queue_t *queue, const unsigned char *dat
   if(queue->id[0] && memcmp(queue->id, data, 32)) return -EPROTO;
   size_t count = decode_u32(data + 32);
   if(!count || count > BFPILOT_PKG_MAX_PATHS - queue->count) return -EPROTO;
+  if(reserve_items(queue, queue->count + count)) return -ENOMEM;
   const unsigned char *entry = data + ADMISSION_SIZE;
   size -= ADMISSION_SIZE;
   for(size_t i = 0; i < count; i++) {
@@ -231,6 +242,8 @@ int bfpilot_pkg_queue_add(int directory, bfpilot_pkg_queue_t *queue,
     if(!length || length == sizeof(items[i].path)) return -EINVAL;
     size += ITEM_SIZE + length;
   }
+  /* Before the journal is written: a queued package must always fit. */
+  if(reserve_items(queue, (replace ? 0 : queue->count) + count)) return -ENOMEM;
   unsigned char *data = malloc(size);
   if(!data) return -ENOMEM;
   char id[BFPILOT_PKG_QUEUE_ID_CAPACITY];

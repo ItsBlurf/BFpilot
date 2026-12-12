@@ -25,7 +25,8 @@ typedef struct bfpilot_pkg_queue {
   char id[BFPILOT_PKG_QUEUE_ID_CAPACITY];
   size_t count;
   size_t journal_size;
-  bfpilot_pkg_item_t items[BFPILOT_PKG_MAX_PATHS];
+  size_t capacity;
+  bfpilot_pkg_item_t *items; /* grows with the queue; an empty queue has none */
 } bfpilot_pkg_queue_t;
 
 /* Callers serialize store operations and hold the directory's ownership lock. */

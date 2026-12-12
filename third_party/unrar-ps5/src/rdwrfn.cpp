@@ -61,6 +61,15 @@ extern "C" bool Ps5UnrarFlushBufferedOutput(File *DestFile)
   return Ok;
 }
 
+// BFpilot: gives the write buffer back once an archive is done.
+extern "C" void Ps5UnrarReleaseOutput()
+{
+  if (Ps5UnrarOutputUsed!=0 && Ps5UnrarOutputFile!=NULL)
+    return;
+  free(Ps5UnrarOutputBuffer);
+  Ps5UnrarOutputBuffer=NULL;
+}
+
 static void Ps5UnrarDiscardBufferedOutput()
 {
   Ps5UnrarOutputUsed=0;

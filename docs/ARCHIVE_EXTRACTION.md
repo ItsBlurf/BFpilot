@@ -51,7 +51,7 @@ buffers. The decoder chooses its thread count; status reports
 decoders instead. Integrated ZIP decoding is single-threaded.
 
 ZIP directory checks and 7z path, space and expansion checks run before automatic
-extraction. The integrated ZIP decoder uses 16 MiB input and 64 MiB output buffers
+extraction. The integrated ZIP decoder uses 4 MiB input and 16 MiB output buffers
 and flushes output every 256 MiB during large members.
 
 ## Batch API

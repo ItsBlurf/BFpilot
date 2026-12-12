@@ -64,6 +64,7 @@ check(pk.get("Fixture Puzzle.pkg", {}).get("state") == "same", "same version det
 check(pk.get("Fixture Shooter 1.10.pkg", {}).get("state") == "older", "update available on ext drive title")
 check(pk.get("Fixture New Game.pkg", {}).get("state") == "not_installed", "not installed")
 check("Fixture Data Game.pkg" in pk, "/data/pkg scanned")
+check("Other Drive.pkg" not in pk, "a file from another drive is not followed")
 check("Too Deep.pkg" not in pk, "depth limit respected")
 racer = pk.get("Fixture Racer v0.9.pkg", {})
 check(racer.get("title") == "Fixture Racer" and racer.get("title_id") == "PPSA00001"
@@ -186,6 +187,42 @@ check("/data" not in fold, "root itself not listed")
 s, j = call("/api/storage/largest", root="/data", kind="files", type="pkg")
 check(s == 200 and all(r["path"].endswith(".pkg") for r in j["results"]) and j["results"], "type filter")
 
+# ---- an idle index leaves memory and comes back unchanged (test builds: 4 s)
+q = lambda: [x["path"] for x in call("/api/fs/search", action=None, q="clip", limit=20)[1].get("results", [])]
+first = q()
+_, before = call("/api/fs/search/status", action=None)
+time.sleep(7)
+logs = call("/api/diag/logs", action=None, tail=200, fmt="text")[1].decode()
+check("released the idle index" in logs, "idle search index is released")
+_, after = call("/api/fs/search/status", action=None)
+check(after["indexed"] and all(after[k] == before[k] for k in ("entries", "files", "dirs", "builtAt", "root", "stale")),
+      "status is the same without the index in memory")
+check(first and q() == first, "search works again after the release")
+time.sleep(7)
+s, j = call("/api/storage/largest", root="/data", kind="files", limit=3)
+check(s == 200 and len(j["results"]) == 3, "biggest files work after the release")
+# A saved index that was damaged meanwhile is refused, not read past its end.
+import glob
+idx = [p for p in glob.glob(os.path.join(FIX, "data/BFpilot/*")) if os.path.isfile(p) and open(p, "rb").read(11) == b"BFPILOT_IDX"][0]
+good = open(idx, "rb").read()
+time.sleep(7)
+bad = bytearray(good); head = 12 + 4 + 8 * 9 + 1024 + 8
+bad[head:head + 4] = b"\xff\xff\xff\x7f"
+open(idx, "wb").write(bytes(bad))
+s, _ = call("/api/fs/search", action=None, q="clip")
+check(s == 409, "damaged saved index is refused")
+open(idx, "wb").write(good)
+check(q() == first, "and the repaired one is used again")
+
+# ---- pages are stored as gzip and unpacked for clients without it
+import gzip
+for page in ("/files.html", "/sections.js"):
+    plain = urllib.request.urlopen(BASE + page, timeout=20)
+    body = plain.read()
+    packed = urllib.request.urlopen(urllib.request.Request(BASE + page, headers={"Accept-Encoding": "gzip"}), timeout=20)
+    check(plain.headers.get("Content-Encoding") is None and packed.headers.get("Content-Encoding") == "gzip"
+          and gzip.decompress(packed.read()) == body and len(body) > 20000, f"{page} served both ways")
+
 # ---------------------------------------------------------------- Settings / fan
 title_parent = os.path.join(FIX, "user/app")
 os.rename(title_parent, title_parent + "-held")
@@ -256,6 +293,28 @@ s, j = call("/api/settings/fan", post=True, enabled=0)
 check(s == 200, "fan control off")
 cfg = json.load(open(os.path.join(FIX, "data/BFpilot/fan.json")))
 check(cfg["enabled"] is False and cfg["target"] == 70, "setting saved off (target kept)")
+
+# ---- what could not be saved is said, and a refused target is not remembered
+FAN_JSON = os.path.join(FIX, "data/BFpilot/fan.json")
+fan_saved = lambda: json.load(open(FAN_JSON))
+s, _ = call("/api/settings/fan", post=True, target=72)
+check(s == 200 and fan_saved()["target"] == 72, "accepted target is saved")
+fake("fan_fail", 1)
+s, _ = call("/api/settings/fan", post=True, target=66)
+check(s >= 500 and fan_saved()["target"] == 72, "a target the console refused is not saved")
+fake("fan_fail", None)
+os.mkdir(FAN_JSON + ".tmp")  # every save fails, reading still works
+s, j = call("/api/settings/fan", post=True, target=74)
+check(s == 500 and "could not be saved" in j["error"], "set but not saved is reported")
+s, j = call("/api/settings/fan/restore", post=True)
+check(s == 500 and "could not be saved" in j["error"], "restore reports a failed save")
+_, j = call("/api/settings/system")
+check(j["fan"]["target"] == 91, "the default target is back anyway")
+s, j = call("/api/settings/fan", post=True, enabled=0)
+check(s == 500 and "could not be saved" in j["error"], "turning off reports a failed save")
+os.rmdir(FAN_JSON + ".tmp")
+s, _ = call("/api/settings/fan/restore", post=True)
+check(s == 200 and fan_saved()["enabled"] is False, "works again once saving works")
 
 print(f"\n{len(failures)} failures")
 sys.exit(1 if failures else 0)

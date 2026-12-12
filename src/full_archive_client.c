@@ -2,6 +2,7 @@
  * The service uses a private local socket. See NOTICE.md for source/licenses. */
 #include "full_archive_client.h"
 #include "diag.h"
+#include "packed_blob.h"
 #include "payload_launch.h"
 #include <errno.h>
 #include <poll.h>
@@ -35,12 +36,7 @@
 #define FULL_MAX_PAYLOAD (1024U * 1024U)
 
 #ifdef BFPILOT_FULL_ARCHIVE_EMBED
-__asm__(".section .rodata\n.global bfpilot_full_archive_elf\n"
-        ".align 16\nbfpilot_full_archive_elf:\n"
-        ".incbin \"build/internal/bfpilot-full-archive.elf\"\n"
-        ".global bfpilot_full_archive_elf_end\nbfpilot_full_archive_elf_end:\n"
-        ".previous\n");
-extern const unsigned char bfpilot_full_archive_elf[], bfpilot_full_archive_elf_end[];
+BFPILOT_EMBED(bfpilot_full_archive_elf, "build/internal/bfpilot-full-archive.lzma");
 #endif
 
 static atomic_uint sequence;
@@ -171,7 +167,7 @@ static int ensure_service(const bfpilot_full_archive_callbacks_t *callbacks) {
   if(!rc)return 0;
   if(rc!=-ENOENT && rc!=-ECONNREFUSED)return rc;
 #ifdef BFPILOT_FULL_ARCHIVE_EMBED
-  rc=bfpilot_launch_payload_memory(bfpilot_full_archive_elf,
+  rc=bfpilot_launch_packed_payload(bfpilot_full_archive_elf,
       (size_t)(bfpilot_full_archive_elf_end-bfpilot_full_archive_elf),"BFpilot archive service");
   if(rc)return rc;
   const long started_ms=now_ms();

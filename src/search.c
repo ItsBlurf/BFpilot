@@ -82,12 +82,22 @@ typedef struct search_index {
   unsigned long long memory_estimate;
   dev_t              root_dev;
   int                truncated;
+  int                saved;      /* the same entries are on disk */
+  int                refs;       /* g_search.lock; g_search.index holds one */
 } search_index_t;
+
+/* An index without entries is a summary: the counts stay in memory and the
+ * entries are read from disk again for the next search. */
+#ifndef BFPILOT_SEARCH_IDLE_S
+#define BFPILOT_SEARCH_IDLE_S 60
+#endif
 
 
 typedef struct search_state {
   pthread_mutex_t    lock;
   search_index_t    *index;
+  long               used_ms;    /* last search, monotonic */
+  int                reaper;     /* the thread that drops idle entries runs */
   int                running;
   int                cancel;
   int                stale;
@@ -550,8 +560,8 @@ join_path(char *out, size_t out_sz, const char *dir, const char *name) {
 
 
 static void
-search_index_free(search_index_t *idx) {
-  if(!idx) return;
+search_index_free_entries(search_index_t *idx) {
+  if(!idx->entries) return; /* a summary: count stays, entries are on disk */
   if(idx->string_block) {
     free(idx->string_block);
   } else if (idx->arena) {
@@ -568,7 +578,87 @@ search_index_free(search_index_t *idx) {
     }
   }
   free(idx->entries);
+  idx->string_block = NULL;
+  idx->arena = NULL;
+  idx->entries = NULL;
+}
+
+
+static void
+search_index_free(search_index_t *idx) {
+  if(!idx) return;
+  search_index_free_entries(idx);
   free(idx);
+}
+
+
+/* Keeps the current entries alive without holding the lock while they are
+ * read. NULL when there are none. Pair with search_index_release. */
+static search_index_t *
+search_index_hold(int *stale) {
+  pthread_mutex_lock(&g_search.lock);
+  search_index_t *idx = g_search.index && g_search.index->entries ? g_search.index : NULL;
+  if(idx) {
+    idx->refs++;
+    g_search.used_ms = search_monotonic_ms();
+  }
+  if(stale) *stale = g_search.stale;
+  pthread_mutex_unlock(&g_search.lock);
+  return idx;
+}
+
+
+static void
+search_index_release(search_index_t *idx) {
+  if(!idx) return;
+  pthread_mutex_lock(&g_search.lock);
+  int last = --idx->refs == 0;
+  pthread_mutex_unlock(&g_search.lock);
+  if(last) search_index_free(idx);
+}
+
+
+static void *
+search_reaper(void *arg) {
+  (void)arg;
+  for(;;) {
+    usleep(BFPILOT_SEARCH_IDLE_S * 1000000UL / 4);
+    search_index_t drop = {0};
+    pthread_mutex_lock(&g_search.lock);
+    search_index_t *idx = g_search.index;
+    int done = !idx || !idx->entries || !idx->saved;
+    if(!done && idx->refs == 1 && !g_search.running &&
+       search_monotonic_ms() - g_search.used_ms >= BFPILOT_SEARCH_IDLE_S * 1000L) {
+      drop = *idx;
+      idx->entries = NULL;
+      idx->string_block = NULL;
+      idx->arena = NULL;
+      done = 1;
+    }
+    if(done) g_search.reaper = 0;
+    pthread_mutex_unlock(&g_search.lock);
+    if(drop.entries) {
+      search_index_free_entries(&drop);
+      bfpilot_log("search: released the idle index from memory (%lu entries, on disk)", (unsigned long)drop.count);
+    }
+    if(done) return NULL;
+  }
+}
+
+
+/* Call with g_search.lock held after entries were put in g_search.index. */
+static void
+search_start_reaper(void) {
+  g_search.used_ms = search_monotonic_ms();
+  if(g_search.reaper || !g_search.index->saved) return;
+  pthread_t thread;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  (void)pthread_attr_setstacksize(&attr, 64 * 1024);
+  /* Without the thread the entries simply stay in memory. */
+  g_search.reaper = pthread_create(&thread, &attr, search_reaper, NULL) == 0;
+  pthread_attr_destroy(&attr);
 }
 
 
@@ -710,20 +800,21 @@ search_save_index(search_index_t *idx) {
     }
   }
 
-  fflush(f);
+  if(fflush(f) != 0) ok = 0;
   int fd = fileno(f);
-  if(fd >= 0) fsync(fd);
-  fclose(f);
+  if(fd >= 0 && fsync(fd) != 0) ok = 0;
+  if(fclose(f) != 0) ok = 0;
 
-  if(ok) {
-    rename(BFPILOT_SEARCH_IDX_TMP, BFPILOT_SEARCH_IDX);
+  if(ok && rename(BFPILOT_SEARCH_IDX_TMP, BFPILOT_SEARCH_IDX) == 0) {
+    idx->saved = 1;
   } else {
     unlink(BFPILOT_SEARCH_IDX_TMP);
   }
 }
 
+/* entries = 0 reads only the summary. */
 static search_index_t *
-search_load_index(void) {
+search_load_index(int entries) {
   FILE *f = fopen(BFPILOT_SEARCH_IDX, "rb");
   if(!f) return NULL;
 
@@ -739,7 +830,7 @@ search_load_index(void) {
   /* Reject corrupt headers that would hang/OOM the HTTP thread. */
   if(hdr.count == 0 ||
      hdr.count > BFPILOT_SEARCH_MAX_ENTRIES ||
-     hdr.string_block_size == 0 ||
+     hdr.string_block_size == 0 || memchr(hdr.root, 0, sizeof(hdr.root)) == NULL ||
      hdr.string_block_size > (uint64_t)BFPILOT_SEARCH_MAX_ENTRIES * 1024ULL) {
     search_diag_log("load_index reject count=%llu str=%llu",
                     (unsigned long long)hdr.count,
@@ -754,9 +845,13 @@ search_load_index(void) {
     return NULL;
   }
 
+  idx->saved = 1;
+  idx->refs = 1;
+  idx_entry_t *disk_entries = NULL;
+  if(!entries) goto summary;
   idx->entries = malloc((size_t)hdr.count * sizeof(search_entry_t));
   idx->string_block = malloc((size_t)hdr.string_block_size);
-  idx_entry_t *disk_entries = malloc((size_t)hdr.count * sizeof(idx_entry_t));
+  disk_entries = malloc((size_t)hdr.count * sizeof(idx_entry_t));
 
   if(!idx->entries || !idx->string_block || !disk_entries) {
     free(idx->entries);
@@ -770,7 +865,10 @@ search_load_index(void) {
   if(fread(disk_entries, sizeof(idx_entry_t), hdr.count, f) != hdr.count) goto fail;
   if(fread(idx->string_block, 1, hdr.string_block_size, f) != hdr.string_block_size) goto fail;
 
+  /* A damaged file must not lead to reads outside the text. */
+  if(idx->string_block[hdr.string_block_size - 1] != 0) goto fail;
   for(size_t i=0; i<hdr.count; i++) {
+    if((uint64_t)disk_entries[i].path_offset + disk_entries[i].name_offset >= hdr.string_block_size) goto fail;
     idx->entries[i].path = idx->string_block + disk_entries[i].path_offset;
     idx->entries[i].name_offset = disk_entries[i].name_offset;
     idx->entries[i].dir = disk_entries[i].dir;
@@ -778,8 +876,10 @@ search_load_index(void) {
     idx->entries[i].mtime = disk_entries[i].mtime;
   }
 
+summary:
   idx->count = hdr.count;
   idx->cap = hdr.count;
+  idx->truncated = hdr.count >= BFPILOT_SEARCH_MAX_ENTRIES;
   idx->built_at = hdr.built_at;
   idx->build_ms = hdr.build_ms;
   idx->dirs_scanned = hdr.dirs_scanned;
@@ -856,6 +956,7 @@ finish_build(search_index_t *idx, int rc, const char *error, int saved_errno,
     idx->built_at = g_search.ended_at;
     idx->build_ms = g_search.elapsed_ms;
     old = g_search.index;
+    idx->refs = 1;
     g_search.index = idx;
     g_search.stale = g_search.stale_generation != start_generation;
     if(!g_search.stale) g_search.stale_reason[0] = 0;
@@ -865,6 +966,7 @@ finish_build(search_index_t *idx, int rc, const char *error, int saved_errno,
       g_search.error[0] = 0;
     }
     search_save_index(idx);
+    search_start_reaper();
   } else {
     if(error && error[0]) snprintf(g_search.error, sizeof(g_search.error), "%s", error);
     if(idx) {
@@ -878,7 +980,7 @@ finish_build(search_index_t *idx, int rc, const char *error, int saved_errno,
   log_stale = g_search.stale;
   pthread_mutex_unlock(&g_search.lock);
 
-  search_index_free(old);
+  search_index_release(old);
   bfpilot_log("search rebuild end rc=%d errno=%d entries=%lu dirs=%lu "
               "files=%lu elapsed_ms=%ld stale=%d error=%s",
               rc, saved_errno, log_entries, log_dirs, log_files,
@@ -1609,13 +1711,8 @@ query_request(const http_request_t *req) {
   int truncated = 0;
   char indexed_root[1024] = {0};
 
-  pthread_mutex_lock(&g_search.lock);
-  search_index_t *idx = g_search.index;
-  if(!idx) {
-    pthread_mutex_unlock(&g_search.lock);
-    return serve_error(req, 409, "search index is empty; rebuild first");
-  }
-  stale = g_search.stale;
+  search_index_t *idx = search_index_hold(&stale);
+  if(!idx) return serve_error(req, 409, "search index is empty; rebuild first");
   truncated = idx->truncated;
   snprintf(indexed_root, sizeof(indexed_root), "%s", idx->root);
 
@@ -1631,7 +1728,7 @@ query_request(const http_request_t *req) {
                   "\"limit\":%lu,\"results\":[",
                   stale ? "true" : "false",
                   truncated ? "true" : "false", offset, limit) != 0) {
-    pthread_mutex_unlock(&g_search.lock);
+    search_index_release(idx);
     free(b.data);
     return -1;
   }
@@ -1661,12 +1758,13 @@ query_request(const http_request_t *req) {
        json_appendf(&b, ",\"dir\":%s,\"size\":%llu,\"mtime\":%ld}",
                     entry->dir ? "true" : "false", entry->size,
                     entry->mtime) != 0) {
-      pthread_mutex_unlock(&g_search.lock);
+      search_index_release(idx);
       free(b.data);
       return -1;
     }
     returned++;
   }
+  search_index_release(idx);
   long elapsed_ms = search_monotonic_ms() - started_ms;
 
   if(json_appendf(&b,
@@ -1676,11 +1774,11 @@ query_request(const http_request_t *req) {
                   stopped_early ? "false" : "true",
                   stopped_early ? "true" : "false",
                   elapsed_ms > 0 ? elapsed_ms : 0) != 0) {
-    pthread_mutex_unlock(&g_search.lock);
     free(b.data);
     return -1;
   }
 
+  pthread_mutex_lock(&g_search.lock);
   snprintf(g_search.last_query, sizeof(g_search.last_query), "%s", query);
   g_search.last_query_scanned = scanned;
   g_search.last_query_matched = matched;
@@ -1718,31 +1816,46 @@ bfpilot_search_shutdown(void) {
   }
 }
 
+/* Reads the saved index when it is not in memory, without holding the lock
+ * during the read. */
+static void
+search_ensure_index(int entries) {
+  pthread_mutex_lock(&g_search.lock);
+  int have = g_search.index ? !entries || g_search.index->entries : g_search.running;
+  if(have && entries) g_search.used_ms = search_monotonic_ms(); /* not idle: about to be used */
+  pthread_mutex_unlock(&g_search.lock);
+  if(have) return;
+  search_index_t *idx = search_load_index(entries);
+  search_index_t *old = NULL;
+  pthread_mutex_lock(&g_search.lock);
+  if(!g_search.index) {
+    if(idx) {
+      g_search.index = idx;
+      g_search.stale = 0;
+      g_search.stale_reason[0] = 0;
+      g_search.stale_generation++;
+      idx = NULL;
+    }
+  } else if(entries && !g_search.index->entries) {
+    /* Same index as the summary, so its stale mark stays. A file that can no
+     * longer be read leaves nothing to search. */
+    old = g_search.index;
+    g_search.index = idx;
+    idx = NULL;
+  }
+  if(g_search.index && g_search.index->entries) search_start_reaper();
+  pthread_mutex_unlock(&g_search.lock);
+  search_index_release(old);
+  search_index_free(idx);
+}
+
+
 int
 bfpilot_search_request(const http_request_t *req, const char *url) {
   if(!url) return serve_error(req, 400, "missing search endpoint");
   int is_rebuild = url && !strcmp(url, "/api/fs/search/rebuild");
-  /* Load disk cache without holding the search lock (avoid blocking HTTP).
-   * Skip on rebuild — we are about to replace the index anyway. */
-  int need_load = 0;
-  pthread_mutex_lock(&g_search.lock);
-  if(!is_rebuild && !g_search.index && !g_search.running) need_load = 1;
-  pthread_mutex_unlock(&g_search.lock);
-  if(need_load) {
-    search_index_t *idx = search_load_index();
-    if(idx) {
-      pthread_mutex_lock(&g_search.lock);
-      if(!g_search.index) {
-        g_search.index = idx;
-        g_search.stale = 0;
-        g_search.stale_reason[0] = 0;
-        g_search.stale_generation++;
-        idx = NULL;
-      }
-      pthread_mutex_unlock(&g_search.lock);
-      if(idx) search_index_free(idx);
-    }
-  }
+  /* Status needs only the counts. A rebuild replaces the index anyway. */
+  if(!is_rebuild) search_ensure_index(!strcmp(url, "/api/fs/search"));
 
   if(!strcmp(url, "/api/fs/search/status")) return status_request(req);
   if(is_rebuild) return rebuild_request(req);
@@ -1808,34 +1921,15 @@ bfpilot_search_largest_request(const http_request_t *req) {
   if(root_len == 1) root_len = 0; /* "/" means everything */
 
   /* Use the saved index when none is in memory yet (as the search page does). */
-  pthread_mutex_lock(&g_search.lock);
-  int need_load = !g_search.index && !g_search.running;
-  pthread_mutex_unlock(&g_search.lock);
-  if(need_load) {
-    search_index_t *loaded = search_load_index();
-    if(loaded) {
-      pthread_mutex_lock(&g_search.lock);
-      if(!g_search.index) {
-        g_search.index = loaded;
-        g_search.stale = 0;
-        g_search.stale_reason[0] = 0;
-        g_search.stale_generation++;
-        loaded = NULL;
-      }
-      pthread_mutex_unlock(&g_search.lock);
-      if(loaded) search_index_free(loaded);
-    }
-  }
+  search_ensure_index(1);
   largest_item_t *top = calloc((size_t)limit, sizeof(*top));
   if(!top) return serve_error(req, 500, "out of memory");
-  int count = 0, table_full = 0;
+  int count = 0, table_full = 0, stale = 0;
   json_buf_t b = {0};
   long started_ms = search_monotonic_ms();
 
-  pthread_mutex_lock(&g_search.lock);
-  search_index_t *idx = g_search.index;
+  search_index_t *idx = search_index_hold(&stale);
   if(!idx) {
-    pthread_mutex_unlock(&g_search.lock);
     free(top);
     return serve_error(req, 409, "search index is empty; rebuild first");
   }
@@ -1848,7 +1942,7 @@ bfpilot_search_largest_request(const http_request_t *req) {
     while(cap < idx->dirs_indexed * 2 + 16 && cap < LARGEST_TABLE_MAX) cap <<= 1;
     table = calloc(cap, sizeof(*table));
     if(!table) {
-      pthread_mutex_unlock(&g_search.lock);
+      search_index_release(idx);
       free(top);
       return serve_error(req, 500, "out of memory");
     }
@@ -1893,7 +1987,7 @@ bfpilot_search_largest_request(const http_request_t *req) {
 
   int ok = json_appendf(&b, "{\"ok\":true,\"kind\":\"%s\",\"builtAt\":%ld,\"stale\":%s,\"indexTruncated\":%s,"
                         "\"partial\":%s,\"indexedRoot\":", folders ? "folders" : "files", (long)idx->built_at,
-                        g_search.stale ? "true" : "false", idx->truncated ? "true" : "false",
+                        stale ? "true" : "false", idx->truncated ? "true" : "false",
                         table_full ? "true" : "false") == 0 &&
            json_string(&b, idx->root) == 0 && json_append(&b, ",\"results\":[") == 0;
   char *path = malloc(4096);
@@ -1904,7 +1998,7 @@ bfpilot_search_largest_request(const http_request_t *req) {
     ok = json_append(&b, i ? ",{\"path\":" : "{\"path\":") == 0 && json_string(&b, path) == 0 &&
          json_appendf(&b, ",\"size\":%llu}", top[i].size) == 0;
   }
-  pthread_mutex_unlock(&g_search.lock);
+  search_index_release(idx);
   free(path);
   free(table);
   free(top);
@@ -1923,8 +2017,8 @@ bfpilot_search_pkg_paths(char ***out, size_t max) {
   char **list = calloc(max, sizeof(*list));
   if(!list) return 0;
   size_t n = 0;
-  pthread_mutex_lock(&g_search.lock);
-  const search_index_t *idx = g_search.index;
+  search_ensure_index(1);
+  search_index_t *idx = search_index_hold(NULL);
   for(size_t i = 0; idx && i < idx->count && n < max; i++) {
     const search_entry_t *e = &idx->entries[i];
     size_t len = e->dir ? 0 : strlen(e->path);
@@ -1932,7 +2026,7 @@ bfpilot_search_pkg_paths(char ***out, size_t max) {
     if(!(list[n] = strdup(e->path))) break;
     n++;
   }
-  pthread_mutex_unlock(&g_search.lock);
+  search_index_release(idx);
   if(!n) { free(list); return 0; }
   *out = list;
   return n;

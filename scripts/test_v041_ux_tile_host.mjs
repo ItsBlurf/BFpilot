@@ -76,8 +76,8 @@ assert(!makefile.includes('pkg-installer:'), 'no PKG helper target')
 assert(liteMain.includes('bfpilot_tile_bootstrap_try'), 'integrated tile bootstrap')
 assert(liteMain.includes('single_distribution_elf'), 'runtime all-in-one diagnostic')
 assert(makefile.includes('PKG_WORKER_BIN := build/internal/') &&
-       pkgClient.includes('INCASSET(bfpilot_pkg_worker_elf') &&
-       pkgClient.includes('bfpilot_launch_payload_memory'),
+       pkgClient.includes('BFPILOT_EMBED(bfpilot_pkg_worker_elf') &&
+       pkgClient.includes('bfpilot_launch_packed_payload'),
        'private worker is embedded in the one distributed ELF')
 assert(makefile.includes('-lSceIpmi -lSceAppInstUtil'),
        'main ELF directly links AppInst with its IPMI dependency')

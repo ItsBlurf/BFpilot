@@ -21,6 +21,7 @@
 #include "titles.h"
 
 #define TITLES_MAX 2000
+#define ENTRIES_MAX 20000 /* folder entries looked at, accepted or not */
 
 static int is_dir(const char *path) {
   struct stat st;
@@ -46,7 +47,7 @@ static void title_json(jw_buf *b, int *first, const char *kind, const char *id, 
 static int titles_request(const http_request_t *req) {
   jw_buf b = {0};
   jw_raw(&b, "{\"ok\":true,\"titles\":[");
-  int first = 1, count = 0;
+  int first = 1, count = 0, seen = 0;
   char path[512];
   for(int i = 0; i < BFPILOT_TITLE_BASES; i++) {
     const char *base = bfpilot_title_bases[i];
@@ -55,7 +56,8 @@ static int titles_request(const http_request_t *req) {
       snprintf(path, sizeof(path), "%s/%s", base, kinds[k]);
       DIR *dir = opendir(path);
       struct dirent *e;
-      while(dir && (e = readdir(dir)) && count < TITLES_MAX) {
+      while(dir && count < TITLES_MAX && seen < ENTRIES_MAX && (e = readdir(dir))) {
+        seen++;
         if(!bfpilot_title_id_valid(e->d_name)) continue;
         char folder[512];
         snprintf(folder, sizeof(folder), "%s/%s", path, e->d_name);
@@ -69,7 +71,8 @@ static int titles_request(const http_request_t *req) {
         }
         DIR *sub = opendir(folder);
         struct dirent *a;
-        while(sub && (a = readdir(sub)) && count < TITLES_MAX) {
+        while(sub && count < TITLES_MAX && seen < ENTRIES_MAX && (a = readdir(sub))) {
+          seen++;
           if(!bfpilot_addon_label_valid(a->d_name)) continue;
           char addon[600];
           snprintf(addon, sizeof(addon), "%s/%s", folder, a->d_name);
@@ -82,7 +85,7 @@ static int titles_request(const http_request_t *req) {
       if(dir) closedir(dir);
     }
   }
-  jw_fmt(&b, "],\"truncated\":%s}", count >= TITLES_MAX ? "true" : "false");
+  jw_fmt(&b, "],\"truncated\":%s}", count >= TITLES_MAX || seen >= ENTRIES_MAX ? "true" : "false");
   return ex_send_json(req, 200, &b);
 }
 

@@ -41,6 +41,8 @@ int websrv_write_all(int fd, const void *data, size_t size);
 /* Thread-local: set before send_headers so responses can keep the TCP session. */
 void websrv_conn_set_keep_alive(int on);
 int  websrv_conn_get_keep_alive(void);
+/* 1 when the request on this thread accepts gzip. */
+int  websrv_conn_accepts_gzip(void);
 
 int websrv_send_headers(int fd, int status, const char *mime,
                         size_t size, const char *extra);

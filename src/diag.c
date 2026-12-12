@@ -24,21 +24,14 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+#include "log_ring.h"
 #include "paths.h"
 
 #define BFPILOT_EXT0_ROOT "/mnt/ext0"
 #define BFPILOT_EXT0_HOMEBREW "/mnt/ext0/homebrew"
-#define BFPILOT_LOG_RING_CAPACITY 512
 #define BFPILOT_LOG_MAX_LINE 1024
 
-typedef struct {
-  char line[BFPILOT_LOG_MAX_LINE];
-  time_t ts;
-} bfpilot_log_entry_t;
-
-static bfpilot_log_entry_t g_log_ring[BFPILOT_LOG_RING_CAPACITY];
-static size_t g_log_ring_head = 0;
-static size_t g_log_ring_count = 0;
+static log_ring_t g_log_ring;
 
 static pthread_mutex_t g_diag_lock = PTHREAD_MUTEX_INITIALIZER;
 static time_t          g_start_time = 0;
@@ -171,16 +164,8 @@ bfpilot_log(const char *fmt, ...) {
   }
   if((size_t)line_n >= sizeof(line)) line_n = (int)sizeof(line) - 1;
 
-  /* Circular in-memory ring buffer */
-  size_t ring_idx = g_log_ring_head;
-  g_log_ring[ring_idx].ts = time(NULL);
-  size_t copy_n = (size_t)line_n < (sizeof(g_log_ring[0].line) - 1) ? (size_t)line_n : (sizeof(g_log_ring[0].line) - 1);
-  memcpy(g_log_ring[ring_idx].line, line, copy_n);
-  g_log_ring[ring_idx].line[copy_n] = 0;
-  g_log_ring_head = (g_log_ring_head + 1) % BFPILOT_LOG_RING_CAPACITY;
-  if(g_log_ring_count < BFPILOT_LOG_RING_CAPACITY) {
-    g_log_ring_count++;
-  }
+  log_ring_add(&g_log_ring, line, line_n < BFPILOT_LOG_MAX_LINE ? (size_t)line_n
+                                                                : BFPILOT_LOG_MAX_LINE - 1);
 
   fputs(line, stdout);
   fflush(stdout);
@@ -531,8 +516,7 @@ case_str_search(const char *haystack, const char *needle) {
 void
 bfpilot_diag_clear_logs(void) {
   pthread_mutex_lock(&g_diag_lock);
-  g_log_ring_head = 0;
-  g_log_ring_count = 0;
+  log_ring_clear(&g_log_ring);
   pthread_mutex_unlock(&g_diag_lock);
 }
 
@@ -546,28 +530,18 @@ bfpilot_diag_dump_logs(char **out_buf, size_t *out_size, size_t tail_count,
 
   int is_json = (fmt && !strcmp(fmt, "json"));
   size_t limit = tail_count;
-  if(limit == 0 || limit > BFPILOT_LOG_RING_CAPACITY) {
-    limit = BFPILOT_LOG_RING_CAPACITY;
-  }
 
   pthread_mutex_lock(&g_diag_lock);
-  size_t available = g_log_ring_count;
-  if(limit > available) limit = available;
-
-  size_t start_idx;
-  if(g_log_ring_count < BFPILOT_LOG_RING_CAPACITY) {
-    start_idx = available >= limit ? available - limit : 0;
-  } else {
-    start_idx = (g_log_ring_head + BFPILOT_LOG_RING_CAPACITY - limit) % BFPILOT_LOG_RING_CAPACITY;
-  }
+  if(limit == 0 || limit > g_log_ring.count) limit = g_log_ring.count;
+  size_t start_idx = g_log_ring.count - limit;
 
   /* Size the selected tail while locked, including worst-case JSON escaping.
-   * The ring bounds the allocation to less than 3.1 MiB. Filtering follows
+   * The ring bounds the allocation to less than 600 KiB. Filtering follows
    * tail selection, and count describes the rows actually returned. */
   size_t capacity = 64;
   size_t selected = 0;
   for(size_t i = 0; i < limit; i++) {
-    const char *line = g_log_ring[(start_idx + i) % BFPILOT_LOG_RING_CAPACITY].line;
+    const char *line = log_ring_line(&g_log_ring, start_idx + i);
     if(level_filter && *level_filter && !case_str_search(line, level_filter)) continue;
     selected++;
     capacity += is_json ? 3 : 1;
@@ -593,8 +567,7 @@ bfpilot_diag_dump_logs(char **out_buf, size_t *out_size, size_t tail_count,
   }
   size_t written_items = 0;
   for(size_t i = 0; i < limit; i++) {
-    size_t idx = (start_idx + i) % BFPILOT_LOG_RING_CAPACITY;
-    const char *line = g_log_ring[idx].line;
+    const char *line = log_ring_line(&g_log_ring, start_idx + i);
 
     if(level_filter && *level_filter) {
       if(!case_str_search(line, level_filter)) continue;

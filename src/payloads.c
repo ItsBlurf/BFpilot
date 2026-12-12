@@ -130,16 +130,6 @@ static void meta_json(jw_buf *b, const payload_meta_t *m) {
   jw_raw(b, "}");
 }
 
-static int meta_save(const char *name, const payload_meta_t *m) {
-  char path[1024];
-  meta_path(path, sizeof(path), name);
-  jw_buf b = {0};
-  meta_json(&b, m);
-  int rc = ex_write_json_atomic(path, &b);
-  jw_free(&b);
-  return rc;
-}
-
 /* Favorites: {"favorites":["a.elf",...]} */
 #define FAV_MAX 256
 typedef struct { char names[FAV_MAX][128]; int count; } favorites_t;
@@ -181,7 +171,9 @@ static int choose_name(const char *wanted, const char *mode, char *out, size_t s
   char path[1024];
   lib_path(path, sizeof(path), wanted);
   struct stat st;
-  if(lstat(path, &st) != 0 || !strcmp(mode, "replace")) {
+  int missing = lstat(path, &st) != 0;
+  if(missing && errno != ENOENT) return -errno; /* unknown is not "free" */
+  if(missing || !strcmp(mode, "replace")) {
     snprintf(out, size, "%s", wanted);
     return 0;
   }
@@ -191,23 +183,39 @@ static int choose_name(const char *wanted, const char *mode, char *out, size_t s
   for(int i = 2; i < 100; i++) {
     snprintf(out, size, "%.*s (%d)%s", (int)stem, wanted, i, dot ? dot : "");
     lib_path(path, sizeof(path), out);
-    if(lstat(path, &st) != 0) return 0;
+    if(lstat(path, &st) != 0) return errno == ENOENT ? 0 : -errno;
   }
   return -EEXIST;
 }
 
 /* Move a finished temporary file into the library and write its metadata. */
+/* The details are written completely before the payload is replaced, so a full
+ * disk changes nothing. */
 static int commit_file(const char *tmp, const char *final_name, payload_meta_t *meta) {
-  char path[1024];
+  char path[1024], details[1024], staged[1100];
   lib_path(path, sizeof(path), final_name);
+  meta_path(details, sizeof(details), final_name);
+  snprintf(staged, sizeof(staged), "%s.new", details);
   int rc = ex_mkdirs(META_DIR);
   if(rc) return rc;
   int fd = open(tmp, O_RDONLY);
-  if(fd >= 0) { (void)fsync(fd); close(fd); }
-  if(rename(tmp, path)) return -errno;
+  if(fd < 0) return -errno;
+  if(fsync(fd)) rc = -errno;
+  close(fd);
+  if(rc) return rc;
   meta->added_at = ex_now();
-  rc = meta_save(final_name, meta);
-  if(rc) bfpilot_log("payloads: metadata save failed for %s (%d)", final_name, rc);
+  jw_buf b = {0};
+  meta_json(&b, meta);
+  rc = ex_write_json_atomic(staged, &b);
+  jw_free(&b);
+  if(rc) return rc;
+  if(rename(tmp, path)) { rc = -errno; unlink(staged); return rc; }
+  if(rename(staged, details)) {
+    /* The payload is in place; old details would describe the wrong file. */
+    bfpilot_log("payloads: details of %s could not be replaced (%d)", final_name, errno);
+    unlink(staged);
+    unlink(details);
+  }
   return 0;
 }
 
@@ -306,6 +314,7 @@ static int import_request(const http_request_t *req) {
     jw_raw(&b, ",\"error\":\"A payload with this name is already in the library\"}");
     return ex_send_json(req, 409, &b);
   }
+  if(rc) { pthread_mutex_unlock(&cfg_lock); return ex_send_error(req, 500, "The payload folder could not be read"); }
   char tmp[1024];
   snprintf(tmp, sizeof(tmp), "%s/.part-import-XXXXXX", BFPILOT_PAYLOAD_DIR);
   int fd = mkstemp(tmp);
@@ -340,6 +349,10 @@ static int delete_request(const http_request_t *req) {
   pthread_mutex_lock(&cfg_lock);
   lib_path(path, sizeof(path), name);
   int rc = unlink(path) ? -errno : 0;
+  if(rc && rc != -ENOENT) {
+    pthread_mutex_unlock(&cfg_lock);
+    return ex_send_error(req, 500, "Could not delete the payload; nothing was changed");
+  }
   meta_path(path, sizeof(path), name);
   (void)unlink(path);
   favorites_t *fav = calloc(1, sizeof(*fav));
@@ -355,7 +368,6 @@ static int delete_request(const http_request_t *req) {
   }
   pthread_mutex_unlock(&cfg_lock);
   if(rc == -ENOENT) return ex_send_error(req, 404, "That payload is no longer in the library");
-  if(rc) return ex_send_error(req, 500, "Could not delete the payload");
   return ex_send_ok(req, "Deleted");
 }
 
@@ -904,14 +916,17 @@ static int github_download_request(const http_request_t *req) {
 
 typedef struct { char name[128]; char url[1024]; } catalog_source_t;
 
-static int sources_load(catalog_source_t *list, int *count) {
+/* Work area for the saved catalog list; cfg_lock guards it. */
+static catalog_source_t catalog_list[CATALOG_MAX_SOURCES + 1];
+
+static int sources_load(int *count) {
   *count = 0;
   char *text = NULL;
   size_t size = 0;
   int rc = ex_read_file(CATALOGS_PATH, 64 * 1024, &text, &size);
   if(rc == -ENOENT) {
-    snprintf(list[0].name, sizeof(list[0].name), DEFAULT_CATALOG_NAME);
-    snprintf(list[0].url, sizeof(list[0].url), DEFAULT_CATALOG_URL);
+    snprintf(catalog_list[0].name, sizeof(catalog_list[0].name), DEFAULT_CATALOG_NAME);
+    snprintf(catalog_list[0].url, sizeof(catalog_list[0].url), DEFAULT_CATALOG_URL);
     *count = 1;
     return 0;
   }
@@ -920,10 +935,14 @@ static int sources_load(catalog_source_t *list, int *count) {
   rc = jl_parse(&d, text, size, 1024) ? -EINVAL : 0;
   const jl_node *arr = rc ? NULL : jl_get(&d, jl_root(&d), "sources");
   for(const jl_node *n = jl_first(&d, arr); n && *count < CATALOG_MAX_SOURCES; n = jl_next(&d, n)) {
-    catalog_source_t *s = &list[*count];
+    catalog_source_t *s = &catalog_list[*count];
     if(jl_get_string(&d, n, "url", s->url, sizeof(s->url)) || !bfpilot_https_url_allowed(s->url, BFPILOT_HTTPS_ANY)) continue;
     jl_get_string(&d, n, "name", s->name, sizeof(s->name));
-    if(!s->name[0]) snprintf(s->name, sizeof(s->name), "%s", s->url + 8);
+    if(!s->name[0]) {
+      size_t host = strnlen(s->url + 8, sizeof(s->name) - 1);
+      memcpy(s->name, s->url + 8, host);
+      s->name[host] = 0;
+    }
     (*count)++;
   }
   jl_free(&d);
@@ -931,14 +950,14 @@ static int sources_load(catalog_source_t *list, int *count) {
   return rc;
 }
 
-static int sources_save(const catalog_source_t *list, int count) {
+static int sources_save(int count) {
   jw_buf b = {0};
   jw_raw(&b, "{\"sources\":[");
   for(int i = 0; i < count; i++) {
     jw_raw(&b, i ? ",{\"name\":" : "{\"name\":");
-    jw_str(&b, list[i].name);
+    jw_str(&b, catalog_list[i].name);
     jw_raw(&b, ",\"url\":");
-    jw_str(&b, list[i].url);
+    jw_str(&b, catalog_list[i].url);
     jw_raw(&b, "}");
   }
   jw_raw(&b, "]}");
@@ -948,9 +967,8 @@ static int sources_save(const catalog_source_t *list, int count) {
 }
 
 static int sources_request(const http_request_t *req) {
-  static catalog_source_t list[CATALOG_MAX_SOURCES + 1];
   pthread_mutex_lock(&cfg_lock);
-  int count = 0, rc = sources_load(list, &count), status = 200;
+  int count = 0, rc = sources_load(&count), status = 200;
   char msg[160] = "";
   if(rc) { status = 500; snprintf(msg, sizeof(msg), "The catalog list is unreadable; the file was left as is"); }
   else if(ex_is_post(req)) {
@@ -960,30 +978,30 @@ static int sources_request(const http_request_t *req) {
       ex_arg(req, "url", url, sizeof(url));
       ex_arg(req, "name", name, sizeof(name));
       int dup = 0;
-      for(int i = 0; i < count; i++) dup |= !strcmp(list[i].url, url);
+      for(int i = 0; i < count; i++) dup |= !strcmp(catalog_list[i].url, url);
       if(!bfpilot_https_url_allowed(url, BFPILOT_HTTPS_ANY)) { status = 400; snprintf(msg, sizeof(msg), "Use an https:// link to a payload list (JSON)"); }
       else if(dup) { status = 409; snprintf(msg, sizeof(msg), "Already added"); }
       else if(count >= CATALOG_MAX_SOURCES) { status = 409; snprintf(msg, sizeof(msg), "The list is full"); }
       else {
-        snprintf(list[count].url, sizeof(list[count].url), "%s", url);
-        snprintf(list[count].name, sizeof(list[count].name), "%s", name[0] ? name : url + 8);
+        snprintf(catalog_list[count].url, sizeof(catalog_list[count].url), "%s", url);
+        snprintf(catalog_list[count].name, sizeof(catalog_list[count].name), "%s", name[0] ? name : url + 8);
         count++;
-        if(sources_save(list, count)) { status = 500; snprintf(msg, sizeof(msg), "Could not save the list"); }
+        if(sources_save(count)) { status = 500; snprintf(msg, sizeof(msg), "Could not save the list"); }
       }
     } else if(!strcmp(req->path, "/api/payloads/catalogs/remove")) {
       ex_arg(req, "index", index, sizeof(index));
       int i = atoi(index);
       if(!index[0] || i < 0 || i >= count) { status = 404; snprintf(msg, sizeof(msg), "Not in the list"); }
       else {
-        memmove(&list[i], &list[i + 1], sizeof(list[0]) * (size_t)(count - i - 1));
+        memmove(&catalog_list[i], &catalog_list[i + 1], sizeof(catalog_list[0]) * (size_t)(count - i - 1));
         count--;
-        if(sources_save(list, count)) { status = 500; snprintf(msg, sizeof(msg), "Could not save the list"); }
+        if(sources_save(count)) { status = 500; snprintf(msg, sizeof(msg), "Could not save the list"); }
       }
     } else if(!strcmp(req->path, "/api/payloads/catalogs/reset")) {
-      snprintf(list[0].name, sizeof(list[0].name), DEFAULT_CATALOG_NAME);
-      snprintf(list[0].url, sizeof(list[0].url), DEFAULT_CATALOG_URL);
+      snprintf(catalog_list[0].name, sizeof(catalog_list[0].name), DEFAULT_CATALOG_NAME);
+      snprintf(catalog_list[0].url, sizeof(catalog_list[0].url), DEFAULT_CATALOG_URL);
       count = 1;
-      if(sources_save(list, count)) { status = 500; snprintf(msg, sizeof(msg), "Could not save the list"); }
+      if(sources_save(count)) { status = 500; snprintf(msg, sizeof(msg), "Could not save the list"); }
     } else { status = 404; snprintf(msg, sizeof(msg), "not found"); }
   }
   jw_buf b = {0};
@@ -991,10 +1009,10 @@ static int sources_request(const http_request_t *req) {
     jw_raw(&b, "{\"ok\":true,\"sources\":[");
     for(int i = 0; i < count; i++) {
       jw_raw(&b, i ? ",{\"name\":" : "{\"name\":");
-      jw_str(&b, list[i].name);
+      jw_str(&b, catalog_list[i].name);
       jw_raw(&b, ",\"url\":");
-      jw_str(&b, list[i].url);
-      jw_fmt(&b, ",\"default\":%s}", strcmp(list[i].url, DEFAULT_CATALOG_URL) ? "false" : "true");
+      jw_str(&b, catalog_list[i].url);
+      jw_fmt(&b, ",\"default\":%s}", strcmp(catalog_list[i].url, DEFAULT_CATALOG_URL) ? "false" : "true");
     }
     jw_raw(&b, "]}");
   }
@@ -1004,13 +1022,12 @@ static int sources_request(const http_request_t *req) {
 }
 
 static int source_by_index(const http_request_t *req, catalog_source_t *out) {
-  static catalog_source_t list[CATALOG_MAX_SOURCES + 1];
   char index[16];
   ex_arg(req, "source", index, sizeof(index));
   pthread_mutex_lock(&cfg_lock);
-  int count = 0, rc = sources_load(list, &count), i = atoi(index);
+  int count = 0, rc = sources_load(&count), i = atoi(index);
   if(!rc && (!index[0] || i < 0 || i >= count)) rc = -ENOENT;
-  if(!rc) *out = list[i];
+  if(!rc) *out = catalog_list[i];
   pthread_mutex_unlock(&cfg_lock);
   return rc;
 }
@@ -1085,6 +1102,37 @@ static int catalog_load(const char *url, int refresh, char **doc, size_t *doc_si
   return 0;
 }
 
+typedef struct { char name[160]; char id[96]; char version[64]; } local_item_t;
+
+/* Library files that came from this catalog, read once per request. */
+static int local_items(const char *catalog_url, local_item_t **out) {
+  int count = 0, cap = 0;
+  *out = NULL;
+  DIR *dir = opendir(META_DIR);
+  struct dirent *e;
+  while(dir && (e = readdir(dir))) {
+    size_t n = strlen(e->d_name);
+    if(n < 6 || strcmp(e->d_name + n - 5, ".json")) continue;
+    local_item_t item;
+    snprintf(item.name, sizeof(item.name), "%.*s", (int)(n - 5), e->d_name);
+    payload_meta_t m;
+    if(meta_load(item.name, &m) || strcmp(m.source, "catalog") || strcmp(m.catalog_url, catalog_url) ||
+       !bfpilot_payloads_exists(item.name)) continue;
+    snprintf(item.id, sizeof(item.id), "%s", m.catalog_id);
+    snprintf(item.version, sizeof(item.version), "%s", m.version);
+    if(count == cap) {
+      int want = cap ? cap * 2 : 16;
+      local_item_t *more = realloc(*out, (size_t)want * sizeof(*more));
+      if(!more) break;
+      *out = more;
+      cap = want;
+    }
+    (*out)[count++] = item;
+  }
+  if(dir) closedir(dir);
+  return count;
+}
+
 static int catalog_request(const http_request_t *req) {
   catalog_source_t src;
   if(source_by_index(req, &src)) return ex_send_error(req, 404, "Unknown catalog");
@@ -1102,6 +1150,8 @@ static int catalog_request(const http_request_t *req) {
   free(doc);
   if(rc) return ex_send_error(req, 502, perr);
   bfpilot_catalog_set_base(&cat, src.url);
+  local_item_t *local;
+  int local_count = local_items(src.url, &local);
   jw_buf b = {0};
   jw_raw(&b, "{\"ok\":true,\"source\":");
   jw_str(&b, src.name);
@@ -1114,21 +1164,12 @@ static int catalog_request(const http_request_t *req) {
   for(int i = 0; i < cat.count; i++) {
     const bfpilot_catalog_item_t *it = &cat.items[i];
     /* Library status: which local file came from this catalog item. */
-    char installed[160] = "", installed_version[64] = "";
-    DIR *dir = opendir(META_DIR);
-    struct dirent *e;
-    while(dir && (e = readdir(dir))) {
-      size_t n = strlen(e->d_name);
-      if(n < 6 || strcmp(e->d_name + n - 5, ".json")) continue;
-      char name[160];
-      snprintf(name, sizeof(name), "%.*s", (int)(n - 5), e->d_name);
-      payload_meta_t m;
-      if(meta_load(name, &m) || strcmp(m.source, "catalog") || strcmp(m.catalog_id, it->id) ||
-         strcmp(m.catalog_url, src.url) || !bfpilot_payloads_exists(name)) continue;
-      snprintf(installed, sizeof(installed), "%s", name);
-      snprintf(installed_version, sizeof(installed_version), "%s", m.version);
+    const char *installed = "", *installed_version = "";
+    for(int k = 0; k < local_count; k++) {
+      if(strcmp(local[k].id, it->id)) continue;
+      installed = local[k].name;
+      installed_version = local[k].version;
     }
-    if(dir) closedir(dir);
     jw_raw(&b, i ? ",{" : "{");
     int f = 1;
     jw_key(&b, &f, "id"); jw_str(&b, it->id);
@@ -1149,6 +1190,7 @@ static int catalog_request(const http_request_t *req) {
     jw_raw(&b, "}");
   }
   jw_raw(&b, "]}");
+  free(local);
   bfpilot_catalog_free(&cat);
   return ex_send_json(req, 200, &b);
 }

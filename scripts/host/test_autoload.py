@@ -154,6 +154,29 @@ check(launches() == before, "cancel launched nothing")
 start()
 check(run_state({"skipped"}, 5)["run"]["state"] == "skipped", "a cancelled boot is not retried on restart")
 
+# ---- cancel that cannot be recorded says so
+set_boot(1797110000)
+STATE = os.path.join(FIX, "data/BFpilot/autoload-state.json")
+os.mkdir(STATE + ".tmp")
+start()
+run_state({"countdown"}, 5)
+call("/api/payloads/autoload/cancel", post=True)
+j = run_state({"cancelled"}, 5)
+check("could not be saved" in j["run"]["message"], "unrecorded cancel is reported")
+os.rmdir(STATE + ".tmp")
+
+# ---- damaged run record: never launch on a guess
+for damaged in ("{broken", "{}"):
+    open(STATE, "w").write(damaged)
+    before = launches()
+    start()
+    j = run_state({"failed", "countdown", "done"}, 5)
+    check(j["run"]["state"] == "failed" and "damaged" in j["run"]["message"], f"damaged record {damaged!r} stops autoload")
+    time.sleep(6)
+    check(launches() == before, "nothing launched with a damaged record")
+    start()
+    check(run_state({"skipped"}, 5)["run"]["state"] == "skipped", "the repaired record counts this start as done")
+
 # ---- disabled
 set_boot(1797200000)
 cfg["enabled"] = False

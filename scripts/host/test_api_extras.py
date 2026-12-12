@@ -197,6 +197,48 @@ signalled = {line.split()[0] for line in sig.splitlines() if line.strip()}
 check(not signalled & {str(loader["pid"]), str(system["pid"]), "1", "55", "57", "75"},
       "no signal reached protected processes")
 
+# Another tool starting a payload right after ours: neither may be called ours.
+import threading
+def second_launch():
+    time.sleep(0.35)
+    with open(os.path.join(FAKE, "procs.txt"), "a") as f:
+        f.write("990 100 0 2048 payload.elf term\n")
+t = threading.Thread(target=second_launch)
+t.start()
+call("/api/payloads/launch", post=True, name="receipt.elf")
+t.join()
+_, j = call("/api/system/processes")
+check(any(p["pid"] == 990 for p in j["processes"]) and not any(p["kind"] == "started" for p in j["processes"]),
+      "two new payloads at once: none is labelled as ours")
+for p in j["processes"]:
+    if p["kind"] == "payload" and p["pid"] >= 300 and p["name"] == "payload.elf":
+        call("/api/system/processes/stop", post=True, pid=p["pid"], foreign=1)
+
+# Replacing a payload whose details cannot be written leaves everything as it was.
+OLD = os.path.join(LIB, "receipt.elf")
+old_bytes, old_meta = open(OLD, "rb").read(), open(os.path.join(LIB, ".meta/receipt.elf.json")).read()
+with open(os.path.join(FIX, "data/test/payload-src/receipt.elf"), "ab") as f:
+    f.write(b"newer")
+block = os.path.join(LIB, ".meta/receipt.elf.json.new.tmp")
+os.mkdir(block)
+s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/receipt.elf", mode="replace")
+check(s == 500 and open(OLD, "rb").read() == old_bytes and open(os.path.join(LIB, ".meta/receipt.elf.json")).read() == old_meta,
+      "failed details write: old payload and details untouched")
+check(not [x for x in os.listdir(LIB) if x.startswith(".part")], "no leftover part file")
+os.rmdir(block)
+s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/receipt.elf", mode="replace")
+check(s == 200 and open(OLD, "rb").read() == old_bytes + b"newer", "replace works once it can be recorded")
+with open(os.path.join(FIX, "data/test/payload-src/receipt.elf"), "wb") as f:
+    f.write(old_bytes)
+call("/api/payloads/import", post=True, path="/data/test/payload-src/receipt.elf", mode="replace")
+# Something that cannot be deleted keeps its details and favorite.
+os.mkdir(os.path.join(LIB, "odd.elf"))
+open(os.path.join(LIB, ".meta/odd.elf.json"), "w").write("{}")
+s, _ = call("/api/payloads/delete", post=True, name="odd.elf")
+check(s == 500 and os.path.exists(os.path.join(LIB, ".meta/odd.elf.json")), "failed delete keeps the details")
+os.rmdir(os.path.join(LIB, "odd.elf"))
+os.remove(os.path.join(LIB, ".meta/odd.elf.json"))
+
 # ---- GitHub repositories
 s, j = call("/api/payloads/github/repos")
 check(s == 200 and "itsPLK/ps5-payload-manager" in j["repos"] and not any("BFpilot" in r for r in j["repos"]),

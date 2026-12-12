@@ -12,13 +12,9 @@
 #include <sys/time.h>
 #include <unistd.h>
 #ifdef BFPILOT_PKG_SOURCE_EMBED
+#include "packed_blob.h"
 #include "payload_launch.h"
-__asm__(".section .rodata\n.global bfpilot_pkg_source_elf\n"
-        ".align 16\nbfpilot_pkg_source_elf:\n"
-        ".incbin \"build/internal/bf-pkg-source.elf\"\n"
-        ".global bfpilot_pkg_source_elf_end\nbfpilot_pkg_source_elf_end:\n"
-        ".previous\n");
-extern const unsigned char bfpilot_pkg_source_elf[], bfpilot_pkg_source_elf_end[];
+BFPILOT_EMBED(bfpilot_pkg_source_elf, "build/internal/bf-pkg-source.lzma");
 #endif
 static pthread_mutex_t startup_lock = PTHREAD_MUTEX_INITIALIZER;
 static int request(unsigned type, const void *input, size_t input_size,
@@ -105,7 +101,7 @@ static int ensure_source(uint32_t capability) {
   /* Only a refused connection proves absence. An occupied/unknown endpoint
    * must never be stopped or overwritten by a guessed replacement. */
   if (rc == -ECONNREFUSED) {
-    rc = bfpilot_launch_payload_memory(bfpilot_pkg_source_elf,
+    rc = bfpilot_launch_packed_payload(bfpilot_pkg_source_elf,
          (size_t)(bfpilot_pkg_source_elf_end - bfpilot_pkg_source_elf), "BFpilot package source");
     if (!rc) for (unsigned attempt = 0; attempt < 50; attempt++) {
       usleep(100000); rc = source_ready(capability);

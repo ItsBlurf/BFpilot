@@ -9,7 +9,7 @@ exec unshare -m --propagation private bash -c '
   set -e
   for d in data user mnt system_data; do
     mkdir -p "/$d"
-    mount --bind "$1/$d" "/$d"
+    mount --rbind "$1/$d" "/$d"
   done
   exec "$2"
 ' _ "$fix" "$bin" >"$log" 2>&1
