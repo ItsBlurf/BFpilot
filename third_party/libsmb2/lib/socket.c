@@ -352,10 +352,14 @@ read_more_data:
         tmpiov = iov;
 
         /* Skip the vectors we have already read */
-        while (num_done >= tmpiov->iov_len) {
+        while (niov > 0 && num_done >= tmpiov->iov_len) {
                 num_done -= tmpiov->iov_len;
                 tmpiov++;
                 niov--;
+        }
+        if (niov <= 0) {
+                smb2_set_error(smb2, "Read after a failed reply");
+                return -1;
         }
 
         /* Adjust the first vector to read */

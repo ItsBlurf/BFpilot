@@ -28,6 +28,7 @@
 #include <smb2/libsmb2.h>
 
 #include <poll.h>
+#include <sys/socket.h>
 
 struct bfpilot_io {
   bfpilot_smb_session_t *session;

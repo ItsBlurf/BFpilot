@@ -24,6 +24,9 @@ non-replacing `rename` behavior is preserved.
 - `smb2_get_available_credits` reports the credits left, so a caller with several
   requests on the way never sends one the server has no room for.
 
+- A synchronous call ends when the server is silent for longer than the timeout.
+  A reply that stopped halfway was in no queue and never timed out.
+- Reading again after a failed reply is an error. It ran past the vector array.
 - The synchronous calls report a lost connection as -EIO. They returned -1, which
   reads as -EPERM, "Operation not permitted".
 

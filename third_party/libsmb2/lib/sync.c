@@ -32,6 +32,7 @@
 #endif
 
 #include <errno.h>
+#include <sys/socket.h>
 
 #ifdef HAVE_SYS_POLL_H
 #include <sys/poll.h>
@@ -64,6 +65,7 @@ static int wait_for_reply(struct smb2_context *smb2,
                           struct sync_cb_data *cb_data)
 {
         time_t t = time(NULL);
+        int silent = 0;
 
         while (!cb_data->is_finished) {
 		struct pollfd pfd;
@@ -84,8 +86,17 @@ static int wait_for_reply(struct smb2_context *smb2,
 			return -EIO;
 		}                
                 if (pfd.revents == 0) {
+                        /* A reply that stopped halfway is in no queue, so the
+                         * timeouts above never end it. */
+                        if (!cb_data->is_finished && smb2->timeout &&
+                            ++silent > smb2->timeout + 2) {
+                                smb2_set_error(smb2, "The server stopped answering");
+                                shutdown(smb2->fd, SHUT_RDWR);
+                                return -ETIMEDOUT;
+                        }
                         continue;
                 }
+                silent = 0;
 		if (smb2_service(smb2, pfd.revents) < 0) {
 			smb2_set_error(smb2, "smb2_service failed with : "
                                         "%s\n", smb2_get_error(smb2));

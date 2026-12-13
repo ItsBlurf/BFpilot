@@ -46,16 +46,36 @@ static long smb_slot_ms(const struct smb_slot *slot) {
          (now.tv_nsec - slot->started.tv_nsec) / 1000000;
 }
 
+/* The caller can spend longer than the library's timeout between two calls, for
+ * example on a slow drive. A reply may already be waiting then, so requests do
+ * not end by age here. smb_queue_wait_head ends them when the server is silent. */
+static int smb_queue_service(struct smb_queue *queue, int events) {
+  smb2_set_timeout(queue->smb, 0);
+  int rc = smb2_service(queue->smb, events);
+  smb2_set_timeout(queue->smb, 10);
+  return rc;
+}
+
 static int smb_queue_wait_head(struct smb_queue *queue) {
   struct smb_slot *slot = &queue->slots[queue->head];
+  struct timespec heard, now;
+  clock_gettime(CLOCK_MONOTONIC, &heard);
   while (!slot->done) {
     struct pollfd fd = {.fd = smb2_get_fd(queue->smb),
                         .events = (short)smb2_which_events(queue->smb)};
     int ready = poll(&fd, 1, 1000);
     if (ready < 0 && errno == EINTR) continue;
-    /* Without an event this only ends requests that are past their timeout. */
-    if (ready < 0 || (fd.revents ? smb2_service(queue->smb, fd.revents)
-                                 : smb2_service_fd(queue->smb, -1, 0)) < 0)
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (ready == 0) {
+      if (now.tv_sec - heard.tv_sec > 10) {
+        /* Nothing sent later may reach buffers of this connection. */
+        shutdown(smb2_get_fd(queue->smb), SHUT_RDWR);
+        return queue->error = -ETIMEDOUT;
+      }
+      continue;
+    }
+    heard = now;
+    if (ready < 0 || smb_queue_service(queue, fd.revents) < 0)
       return queue->error = -EIO;
   }
   /* A request times out after 10 s. Only queue more when the link is quick
@@ -103,7 +123,7 @@ static int smb_queue_submit(struct smb_queue *queue, const void *data, uint32_t 
   queue->count++;
   queue->submitted += size;
   /* Hand it to the socket now. A full socket is served while waiting. */
-  if (smb2_service(queue->smb, POLLOUT) < 0) return queue->error = -EIO;
+  if (smb_queue_service(queue, POLLOUT) < 0) return queue->error = -EIO;
   return 0;
 }
 
