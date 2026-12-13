@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #include <ps5/kernel.h>
-#include <ps5/payload.h>
+#include "kernel_guard.h"
 #include "pkg_protocol.h"
 #include "appinst_pkg_abi.h"
 #include "pkg_worker_uri.h"
@@ -153,6 +153,30 @@ firmware_major(void) {
   return parse_firmware_major(version);
 }
 
+/* The kernel drops one reference on these directories when a process ends.
+   The raw pointer swap below takes none, so the original pointers must be back
+   before that happens or each run costs the root directory two references. */
+static intptr_t g_original_rootdir;
+static intptr_t g_original_jaildir;
+
+static void
+restore_root_directory(void) {
+  if(!g_original_rootdir) return;
+  pid_t pid = getpid();
+  bfpilot_kernel_begin();
+  for(int attempt = 0; attempt < 3; attempt++) {
+    if(kernel_set_proc_jaildir(pid, g_original_jaildir) == 0 &&
+       kernel_set_proc_rootdir(pid, g_original_rootdir) == 0) break;
+  }
+  (void)bfpilot_kernel_end();
+}
+
+static void __attribute__((noreturn))
+worker_exit(int code) {
+  restore_root_directory();
+  bfpilot_process_exit(code);
+}
+
 static int
 acquire_install_identity(int major) {
   pid_t pid = getpid();
@@ -164,8 +188,12 @@ acquire_install_identity(int major) {
   if(kernel_set_ucred_rgid(pid, 0) != 0) rc = -1;
   if(kernel_set_ucred_svgid(pid, 0) != 0) rc = -1;
 
+  if(!g_original_rootdir) {
+    g_original_jaildir = kernel_get_proc_jaildir(pid);
+    g_original_rootdir = kernel_get_proc_rootdir(pid);
+  }
   intptr_t root = kernel_get_root_vnode();
-  if(!root || kernel_set_proc_rootdir(pid, root) != 0 ||
+  if(!root || !g_original_rootdir || kernel_set_proc_rootdir(pid, root) != 0 ||
      kernel_set_proc_jaildir(pid, root) != 0) rc = -1;
 
   uint64_t target = major >= 11 ? PS5_SYSTEM_INSTALL_AUTHID
@@ -255,11 +283,14 @@ install_uri(char *text, char content_id[48]) {
 
 int
 main(void) {
+  (void)bfpilot_kernel_guard_init();
   signal(SIGPIPE, SIG_IGN);
   int major = firmware_major();
   int identity_rc = -1;
   for(int attempt = 0; attempt < 20 && identity_rc != 0; attempt++) {
+    bfpilot_kernel_begin();
     identity_rc = acquire_install_identity(major);
+    (void)bfpilot_kernel_end();
     if(identity_rc != 0) usleep(250000);
   }
 
@@ -271,8 +302,7 @@ main(void) {
   }
   int server = socket(AF_INET, SOCK_STREAM, 0);
   if(server < 0) {
-    payload_exit(0);
-    return 0;
+    worker_exit(0);
   }
   int reuse = 1;
   (void)setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
@@ -284,8 +314,7 @@ main(void) {
   if(bind(server, (struct sockaddr *)&address, sizeof(address)) != 0 ||
      listen(server, 2) != 0) {
     close(server);
-    payload_exit(0);
-    return 0;
+    worker_exit(0);
   }
 
   int stop = 0;
@@ -369,6 +398,5 @@ main(void) {
     close(client);
   }
   close(server);
-  payload_exit(0);
-  return 0;
+  worker_exit(0);
 }

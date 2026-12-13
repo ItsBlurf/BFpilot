@@ -22,7 +22,6 @@
 #include <net/if.h>
 #include <netinet/in.h>
 
-#include <ps5/payload.h>
 
 #include "appinst_direct.h"
 #include "boot_marker.h"
@@ -33,6 +32,7 @@
 #include "search.h"
 #include "tile_bootstrap.h"
 #include "extras_routes.h"
+#include "kernel_guard.h"
 #include "transfer.h"
 #include "version.h"
 #include "websrv.h"
@@ -321,6 +321,7 @@ on_web_ready(unsigned short port, void *arg) {
 
 int
 main(int argc, char **argv) {
+  int kernel_guard_rc = bfpilot_kernel_guard_init();
   umask(0);
   bfpilot_boot_marker(BFPILOT_PAYLOAD_NAME, BFPILOT_BUILD_MODE);
   bfpilot_diag_init();
@@ -329,6 +330,7 @@ main(int argc, char **argv) {
   bfpilot_log("build version tag=%s build=%s mode=%s",
               VERSION_TAG, BUILD_VERSION, BFPILOT_BUILD_MODE);
   bfpilot_log("PID=%ld", (long)getpid());
+  bfpilot_log("kernel pipe released at start rc=%d", kernel_guard_rc);
   bfpilot_log("argv argc=%d", argc);
   for(int i = 0; i < argc; i++) {
     bfpilot_log("argv[%d]=%s", i, argv && argv[i] ? argv[i] : "(null)");
@@ -398,7 +400,7 @@ main(int argc, char **argv) {
   if(handoff_status < 0) {
     bfpilot_checkpoint("handoff blocked");
     puts("  reload: old listener still active; exiting this injection");
-    payload_exit(0);
+    bfpilot_process_exit(0);
     return 0;
   }
 
@@ -406,7 +408,7 @@ main(int argc, char **argv) {
   if(owner < 0) {
     bfpilot_log("listener ownership unavailable rc=%d", owner);
     bfpilot_notify("BFpilot could not start", "Another BFpilot instance may still be running");
-    payload_exit(0);
+    bfpilot_process_exit(0);
     return 0;
   }
   transfer_recover_stale_stages();
@@ -427,7 +429,7 @@ main(int argc, char **argv) {
                (unsigned int)ready.port, (unsigned int)last_port, -rc);
       bfpilot_notify("BFpilot could not start", msg);
       close(owner);
-      payload_exit(0);
+      bfpilot_process_exit(0);
       return 0;
     }
     sleep(rc == -EADDRINUSE || rc == -EACCES ? 5 : 2);
@@ -448,6 +450,6 @@ main(int argc, char **argv) {
   bfpilot_search_shutdown();
   bfpilot_checkpoint("shutdown cleanup returned");
   close(owner);
-  payload_exit(0);
+  bfpilot_process_exit(0);
   return 0;
 }

@@ -20,7 +20,7 @@ library = a.library if a.library.is_absolute() else root/a.library
 assert library.is_file()
 build.mkdir(parents=True, exist_ok=True); output.parent.mkdir(parents=True, exist_ok=True)
 names = ['pkg_source_main', 'pkg_source_store', 'pkg_source_codec', 'pkg_source_journal', 'pkg_source_wire_io',
-         'pkg_source_http', 'pkg_source_stream', 'pkg_file', 'remote_io', 'smb', 'path_ops', 'fs_at']
+         'pkg_source_http', 'pkg_source_stream', 'pkg_file', 'remote_io', 'smb', 'path_ops', 'fs_at', 'kernel_guard']
 sources = [f'src/{name}.c' for name in names]
 libraries = [Path(os.path.relpath(library, root)).as_posix()]
 feature_flags = []

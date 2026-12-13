@@ -2,6 +2,7 @@
 #include "pkg_source_http.h"
 #include "pkg_source_store.h"
 #include "diag.h"
+#include "kernel_guard.h"
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
 #include "path_ops.h"
 #include "pkg_source_stream.h"
@@ -23,7 +24,6 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
-#include <ps5/payload.h>
 #ifndef BFPILOT_PKG_SOURCE_GUARD_PATH
 #define BFPILOT_PKG_SOURCE_GUARD_PATH "/system_tmp/bfpilot-pkg-source.lock"
 #endif
@@ -155,12 +155,13 @@ static void accept_connection(int server, int control) {
   bfpilot_log("pkg source: connection thread failed rc=%d", rc);
 }
 int main(void) {
+  (void)bfpilot_kernel_guard_init();
   (void)syscall(SYS_thr_set_name, -1, "bf-pkg-source.elf");
   signal(SIGPIPE, SIG_IGN);
   int guard = open(BFPILOT_PKG_SOURCE_GUARD_PATH, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
   if (guard < 0 || flock(guard, LOCK_EX | LOCK_NB)) {
     if (guard >= 0) close(guard);
-    payload_exit(1); return 1;
+    bfpilot_process_exit(1);
   }
   int http = listener(BFPILOT_PKG_SOURCE_HTTP_PORT);
   int control = http < 0 ? http : listener(BFPILOT_PKG_SOURCE_CONTROL_PORT);
@@ -185,5 +186,5 @@ int main(void) {
   if (http >= 0) close(http);
   if (control >= 0) close(control);
   close(guard);
-  payload_exit(rc ? 1 : 0); return rc ? 1 : 0;
+  bfpilot_process_exit(rc ? 1 : 0);
 }

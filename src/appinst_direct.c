@@ -3,9 +3,8 @@
  *
  * Working all-in-one PS5 file managers link SceIpmi and SceAppInstUtil into
  * the main ELF. Keep every Sony installer call under one mutex and initialize
- * once. Local PKG submission additionally needs the correct Sony AppInst
- * identity on affected firmware, so any auth-ID change is limited to this
- * serialized call window and the previous value is verified after restore.
+ * once. Package submission needs a different Sony identity and runs in the
+ * separate package worker.
  */
 
 #include <errno.h>
@@ -28,10 +27,9 @@
 #include "diag.h"
 #include "paths.h"
 #include "firmware.h"
+#include "kernel_guard.h"
 #include "tile_param.h"
 
-#define PS5_SHELLCORE_AUTHID UINT64_C(0x3800000000000010)
-#define PS5_SYSTEM_INSTALL_AUTHID UINT64_C(0x4801000000000013)
 #define BFPILOT_APPINST_INIT_TIMEOUT_TENTHS 150
 
 #define IOVEC_SIZE(x) (sizeof(x) / sizeof(struct iovec))
@@ -72,12 +70,6 @@ static atomic_int g_appinst_busy;
 static atomic_int g_appinst_init_done;
 static atomic_int g_appinst_init_rc;
 static int g_appinst_init_started;
-
-typedef struct authid_window {
-  uint64_t saved;
-  uint64_t target;
-  int changed;
-} authid_window_t;
 
 static int
 parse_firmware_major(const char *version) {
@@ -135,85 +127,6 @@ bfpilot_appinst_firmware_major(void) {
   if(size >= sizeof(version)) size = sizeof(version) - 1;
   version[size] = 0;
   return parse_firmware_major(version);
-}
-
-static uint64_t __attribute__((unused))
-firmware_install_authid(int firmware_major) {
-  return firmware_major >= 11 ? PS5_SYSTEM_INSTALL_AUTHID
-                              : PS5_SHELLCORE_AUTHID;
-}
-
-static int __attribute__((unused))
-authid_acquire_locked(authid_window_t *window,
-                      bfpilot_appinst_result_t *result) {
-  memset(window, 0, sizeof(*window));
-  result->firmware_major = bfpilot_appinst_firmware_major();
-  window->target = firmware_install_authid(result->firmware_major);
-  window->saved = kernel_get_ucred_authid(getpid());
-  if(window->saved == 0) {
-    result->authid_result = -ENOTSUP;
-    bfpilot_log("AppInst auth-ID unavailable; fw=%d target=0x%016llx; "
-                "continuing with loader identity",
-                result->firmware_major,
-                (unsigned long long)window->target);
-    return result->authid_result;
-  }
-  if(window->saved == window->target) {
-    result->authid_result = 0;
-    result->restore_authid_result = 0;
-    bfpilot_log("AppInst auth-ID already suitable fw=%d value=0x%016llx",
-                result->firmware_major,
-                (unsigned long long)window->target);
-    return 0;
-  }
-
-  int rc = kernel_set_ucred_authid(getpid(), window->target);
-  if(rc != 0) {
-    result->authid_result = rc;
-    bfpilot_log("AppInst auth-ID set failed fw=%d saved=0x%016llx "
-                "target=0x%016llx rc=%d",
-                result->firmware_major,
-                (unsigned long long)window->saved,
-                (unsigned long long)window->target, rc);
-    return rc;
-  }
-  window->changed = 1;
-  if(kernel_get_ucred_authid(getpid()) != window->target) {
-    result->authid_result = -EIO;
-    bfpilot_log("AppInst auth-ID verification failed fw=%d target=0x%016llx",
-                result->firmware_major,
-                (unsigned long long)window->target);
-    return result->authid_result;
-  }
-  result->authid_result = 0;
-  bfpilot_log("AppInst auth-ID acquired fw=%d saved=0x%016llx "
-              "target=0x%016llx",
-              result->firmware_major,
-              (unsigned long long)window->saved,
-              (unsigned long long)window->target);
-  return 0;
-}
-
-static int __attribute__((unused))
-authid_release_locked(authid_window_t *window,
-                      bfpilot_appinst_result_t *result) {
-  if(!window->changed) return result->restore_authid_result;
-  int last_rc = -EIO;
-  for(int attempt = 0; attempt < 3; attempt++) {
-    int rc = kernel_set_ucred_authid(getpid(), window->saved);
-    uint64_t current = kernel_get_ucred_authid(getpid());
-    if(rc == 0 && current == window->saved) {
-      result->restore_authid_result = 0;
-      bfpilot_log("AppInst auth-ID restored value=0x%016llx attempts=%d",
-                  (unsigned long long)window->saved, attempt + 1);
-      return 0;
-    }
-    last_rc = rc != 0 ? rc : -EIO;
-  }
-  result->restore_authid_result = last_rc;
-  bfpilot_log("AppInst auth-ID restore FAILED saved=0x%016llx rc=%d",
-              (unsigned long long)window->saved, last_rc);
-  return last_rc;
 }
 
 static void
@@ -368,6 +281,7 @@ install_tile_locked(const unsigned char *param, size_t param_size,
   snprintf(marker_tmp, sizeof(marker_tmp), "%s.bfpilot-tmp", marker_path);
 
   uint32_t handle = 0;
+  bfpilot_kernel_begin();
   int handle_rc = kernel_dynlib_handle(-1, "libSceAppInstUtil.sprx", &handle);
   app_install_title_dir_fn title_dir = handle_rc == 0
       ? (app_install_title_dir_fn)kernel_dynlib_resolve(
@@ -377,6 +291,8 @@ install_tile_locked(const unsigned char *param, size_t param_size,
       ? (app_uninstall_fn)kernel_dynlib_resolve(
             -1, handle, "Sx4TTyrQccE")
       : NULL;
+  int guard_rc = bfpilot_kernel_end();
+  if(guard_rc) bfpilot_log("kernel pipe release failed rc=%d", guard_rc);
 
   /* 1. Stale tile check - resolving app_uninstall is available if needed */
   (void)app_uninstall;

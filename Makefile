@@ -82,9 +82,9 @@ SMB_LIBRARY := build/internal/libsmb2.a
 SMB_INPUTS := $(wildcard third_party/libsmb2/lib/*.[ch] third_party/libsmb2/include/*.h third_party/libsmb2/include/smb2/*.h third_party/libsmb2/ps5/*.h) third_party/libsmb2/lib/Makefile.am
 FULL_ARCHIVE_INPUTS := $(shell find third_party/wfm-7zip-helper -path '*/_o_*' -prune -o -type f ! -name '*.elf' -print)
 PKG_WORKER_BIN := build/internal/bfpilot-pkg-worker.elf
-PKG_WORKER_OBJ := build/internal/pkg_worker_main.o
+PKG_WORKER_OBJ := build/internal/pkg_worker_main.o build/internal/kernel_guard.o
 PKG_SOURCE_BIN := build/internal/bf-pkg-source.elf
-PKG_SOURCE_INPUTS := $(wildcard src/pkg_source*.[ch]) src/remote_io.c src/remote_io.h src/smb.c src/smb.h src/path_ops.c src/path_ops.h src/fs_at.c src/fs_at.h src/pkg_file.c src/pkg_file.h src/paths.h src/diag.h src/random_bytes.h
+PKG_SOURCE_INPUTS := $(wildcard src/pkg_source*.[ch]) src/remote_io.c src/remote_io.h src/smb.c src/smb.h src/path_ops.c src/path_ops.h src/fs_at.c src/fs_at.h src/kernel_guard.c src/kernel_guard.h src/pkg_file.c src/pkg_file.h src/paths.h src/diag.h src/random_bytes.h
 ifneq ($(NET_CURL_ROOT),)
 PKG_SOURCE_INPUTS += src/net_io.c src/net_io.h src/net_records.c src/net_records.h
 PKG_SOURCE_INPUTS += third_party/yxml/yxml.c third_party/yxml/yxml.h $(NET_CURL_PREREQ)
@@ -97,7 +97,7 @@ LEGACY_HELPER_BINS := bfpilot-launcher-installer.elf
 LEGACY_HELPER_BINS += bfpilot-archive-worker.elf bfpilot-pkg-installer.elf
 
 WEB_SRCS := src/lite_main.c
-WEB_SRCS += src/large_alloc.c src/packed_blob.c
+WEB_SRCS += src/kernel_guard.c src/large_alloc.c src/packed_blob.c
 WEB_SRCS += src/boot_marker.c
 WEB_SRCS += src/diag.c
 WEB_SRCS += src/websrv_lite.c
@@ -356,17 +356,17 @@ build/bfpilot/%.o: %.c Makefile compile_wrapper.py
 
 # The worker is embedded as bytes in the public bfpilot.elf. It is never a
 # release artifact and exists in build/ only long enough to feed .incbin.
-$(PKG_WORKER_OBJ): src/pkg_worker_main.c src/pkg_protocol.h src/appinst_pkg_abi.h src/pkg_worker_uri.h src/pkg_source_wire.h src/firmware.h Makefile
+build/internal/%.o: src/%.c src/kernel_guard.h src/pkg_protocol.h src/appinst_pkg_abi.h src/pkg_worker_uri.h src/pkg_source_wire.h src/firmware.h Makefile
 	$(call run,mkdir -p $(dir $@))
 	$(call run,$(CC_CMD) -Os -Wall -Wextra -Werror -MMD -MP -Isrc -c $< -o $@)
 
 ifeq ($(HOST_IS_WINDOWS),1)
 $(PKG_WORKER_BIN): $(PKG_WORKER_OBJ)
-	$(call run,$(WINDOWS_CXX_LD_CMD) -o $@ $(WINDOWS_CXX_LINK_PREFIX) $< $(WINDOWS_PKG_WORKER_LINK_SUFFIX))
+	$(call run,$(WINDOWS_CXX_LD_CMD) -o $@ $(WINDOWS_CXX_LINK_PREFIX) $^ $(WINDOWS_PKG_WORKER_LINK_SUFFIX))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 else
 $(PKG_WORKER_BIN): $(PKG_WORKER_OBJ)
-	$(call run,"$(CC)" $(COMMON_LDFLAGS) -o $@ $< -lSceSystemService -lSceUserService -lSceAppInstUtil -lSceNotification -lkernel_sys -lpthread)
+	$(call run,"$(CC)" $(COMMON_LDFLAGS) -o $@ $^ -lSceSystemService -lSceUserService -lSceAppInstUtil -lSceNotification -lkernel_sys -lpthread)
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 
@@ -377,7 +377,7 @@ $(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(APP_BUILD_STAMP) $(SMB_LIBRARY) $(NTFS
 
 build/bfpilot/src/pkg_source_client.o: $(PKG_SOURCE_BIN:.elf=.lzma)
 
-$(FULL_ARCHIVE_BIN): $(FULL_ARCHIVE_INPUTS) scripts/build_full_archive_helper.py src/fs_at.c src/fs_at.h
+$(FULL_ARCHIVE_BIN): $(FULL_ARCHIVE_INPUTS) scripts/build_full_archive_helper.py src/fs_at.c src/fs_at.h src/kernel_guard.c src/kernel_guard.h
 	$(call run,$(PYTHON) scripts/build_full_archive_helper.py)
 
 build/bfpilot/src/full_archive_client.o: $(FULL_ARCHIVE_BIN:.elf=.lzma)

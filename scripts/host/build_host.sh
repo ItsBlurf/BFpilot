@@ -24,7 +24,7 @@ cflags=(-std=gnu11 -O1 -g -Wall -Werror -Wno-unused-function -Wno-unused-result 
   -DBFPILOT_ENABLE_NET_READ=1 -DVERSION_TAG='"bfpilot-v0.5.0"' -DBUILD_VERSION='"v0.5.0-host"'
   -DBFPILOT_SEARCH_IDLE_S=4 -DBFPILOT_SDK_PATH='"host"' -DBFPILOT_ENABLE_HTTPS=1 -I"$tls/include" -I"$repo/scripts/host/shim" -I"$repo/src"
   -I"$repo/third_party/libsmb2/include" -I"$repo/third_party/yxml")
-srcs=(lite_main large_alloc packed_blob boot_marker diag websrv_lite asset fs mime notify search transfer
+srcs=(lite_main kernel_guard large_alloc packed_blob boot_marker diag websrv_lite asset fs mime notify search transfer
   archive_batch_codec archive_batch_store archive_merge text_format payload_launch tile_bootstrap
   path_ops tree_chmod tree_walk staging fs_at url_codec full_archive_client smb remote_io remote_walk
   pkg_install pkg_queue_store pkg_file pkg_remote pkg_worker_client pkg_source_client

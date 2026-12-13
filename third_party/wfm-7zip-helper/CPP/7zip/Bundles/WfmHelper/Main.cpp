@@ -3,6 +3,8 @@
 
 #include "WfmProtocol.h"
 #include "WfmEngine.h"
+/* BFpilot: release the SDK kernel pipe before this process can end. */
+#include "../../../../../../src/kernel_guard.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -805,6 +807,7 @@ int main(void)
   struct sigaction action;
   int lockFd;
 
+  (void)bfpilot_kernel_guard_init();
   SetProcessName();
 
   signal(SIGPIPE, SIG_IGN);
@@ -821,7 +824,7 @@ int main(void)
       fprintf(stderr, "bfpilot-7zip is already running\n");
     else
       fprintf(stderr, "helper lock failed: %s\n", strerror(errno));
-    return errno == EWOULDBLOCK ? 0 : 1;
+    bfpilot_process_exit(errno == EWOULDBLOCK ? 0 : 1);
   }
 
   gServerFd = CreateServer();
@@ -829,7 +832,7 @@ int main(void)
   {
     fprintf(stderr, "helper socket failed: %s\n", strerror(errno));
     close(lockFd);
-    return 1;
+    bfpilot_process_exit(1);
   }
 
 #if WFM_DEBUG
@@ -877,5 +880,5 @@ int main(void)
   gServerFd = -1;
   unlink(WFM_HELPER_SOCKET);
   close(lockFd);
-  return 0;
+  bfpilot_process_exit(0);
 }

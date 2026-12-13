@@ -5,7 +5,7 @@ SOURCES := Main.cpp WfmProtocol.cpp
 OBJECTS := $(SOURCES:%.cpp=$(BUILD_DIR)/%.o)
 include EngineObjects.mk
 OBJECTS += $(ENGINE_OBJECTS)
-OBJECTS += $(BUILD_DIR)/engine/BfpilotFsAt.o
+OBJECTS += $(BUILD_DIR)/engine/BfpilotFsAt.o $(BUILD_DIR)/engine/BfpilotKernelGuard.o
 
 ifndef PS5_PAYLOAD_SDK
 $(error PS5_PAYLOAD_SDK is undefined)
@@ -43,6 +43,10 @@ $(PROG): $(OBJECTS) force-link
 	$(STRIP) $@
 
 $(BUILD_DIR)/engine/BfpilotFsAt.o: ../../../../../../src/fs_at.c ../../../../../../src/fs_at.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/engine/BfpilotKernelGuard.o: ../../../../../../src/kernel_guard.c ../../../../../../src/kernel_guard.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
