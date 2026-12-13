@@ -1141,6 +1141,7 @@ int bfpilot_net_download(bfpilot_net_t *net, const char *path, const struct stat
   if (rc) return rc;
   struct download_state download = {sink, context, cancelled, expected->st_size, 0};
   CURL *easy = net->session;
+  SETOPT(CURLOPT_BUFFERSIZE, 256L * 1024L);
   SETOPT(CURLOPT_WRITEFUNCTION, download_receive);
   SETOPT(CURLOPT_WRITEDATA, &download);
   SETOPT(CURLOPT_NOPROGRESS, 0L);

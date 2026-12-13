@@ -85,6 +85,8 @@ int bfpilot_io_download(bfpilot_io_file_t *, bfpilot_net_write_t, int (*cancelle
  * confirmed by bfpilot_io_sync or bfpilot_io_close. */
 void bfpilot_io_read_ahead(bfpilot_io_file_t *, off_t end);
 void bfpilot_io_write_behind(bfpilot_io_file_t *);
+/* The descriptor of a file on the console, or -1. */
+int bfpilot_io_local_fd(const bfpilot_io_file_t *);
 ssize_t bfpilot_io_read(bfpilot_io_file_t *, void *, size_t);
 ssize_t bfpilot_io_write(bfpilot_io_file_t *, const void *, size_t);
 int bfpilot_io_seek(bfpilot_io_file_t *, off_t offset);

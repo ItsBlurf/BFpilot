@@ -690,6 +690,10 @@ int bfpilot_io_read_confirmed(const bfpilot_io_file_t *file) {
 }
 #endif
 
+int bfpilot_io_local_fd(const bfpilot_io_file_t *file) {
+  return file && !file->endpoint->smb && !file->endpoint->ntfs_image &&
+                 !network_endpoint(file->endpoint) ? file->fd : -1;
+}
 ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
   if (!file)
     return -EINVAL;

@@ -100,6 +100,22 @@ static void remote_manifest_free(struct remote_manifest *manifest) {
     free(manifest->records[i].relative);
   free(manifest->records);
 }
+/* Files from this size are read and written at the same time. */
+#define REMOTE_PIPE_MIN_SIZE (4 * 1024 * 1024)
+static int remote_local_write(void *context, const unsigned char *data, size_t size) {
+  while (size) {
+    if (job_cancelled()) return -ECANCELED;
+    size_t part = size < 1024U * 1024U ? size : 1024U * 1024U;
+    ssize_t n = bfpilot_io_write(context, data, part);
+    if (n <= 0) return n < 0 ? (int)n : -EIO;
+    data += n;
+    size -= (size_t)n;
+    atomic_fetch_add(&g_job.written_bytes, (long)n);
+    atomic_fetch_add(&g_job.copied_bytes, (long)n);
+  }
+  return 0;
+}
+
 #ifdef BFPILOT_ENABLE_NET_READ
 struct remote_copy_input {
   bfpilot_io_file_t *file;
@@ -141,6 +157,7 @@ static ssize_t remote_copy_stream_read(void *buffer, size_t size, void *context)
 struct remote_stream_sink {
   bfpilot_io_file_t *out;
   CSha256 *digest;
+  struct write_pipe *pipe;
 };
 
 static int remote_stream_write(void *context, const void *data, size_t size) {
@@ -148,6 +165,8 @@ static int remote_stream_write(void *context, const void *data, size_t size) {
   const unsigned char *bytes = data;
   atomic_fetch_add(&g_job.read_bytes, (long)size);
   if (sink->digest) Sha256_Update(sink->digest, bytes, size);
+  if (sink->pipe) /* its own error follows when the pipe is closed */
+    return write_pipe_add(sink->pipe, data, size) ? -EIO : 0;
   while (size) {
     ssize_t n = bfpilot_io_write(sink->out, bytes, size);
     if (n <= 0) return n < 0 ? (int)n : -EIO;
@@ -331,14 +350,51 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     if (expected->st_size > 1024 * 1024) bfpilot_io_write_behind(out);
   }
   unsigned long long done = 0;
+  struct write_pipe *pipe = NULL;
+  const int local_fd = !rc && !streamed && !server_copied ? bfpilot_io_local_fd(out) : -1;
+  int reserved = 0;
+  if (local_fd >= 0 && expected->st_size >= REMOTE_PIPE_MIN_SIZE) {
+    if ((unsigned long long)expected->st_size >= BFPILOT_COPY_PIPELINE_MIN_SIZE) {
+      reserved = reserve_internal_output(local_fd, (unsigned long long)expected->st_size);
+      if (reserved < 0) rc = -(errno ? errno : EIO);
+    }
+    if (!rc) pipe = write_pipe_open(remote_local_write, out);
+  }
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && !streamed && listed_read) {
-    struct remote_stream_sink sink = {out, input.digest};
+    struct remote_stream_sink sink = {out, input.digest, pipe};
     rc = bfpilot_io_download(in, remote_stream_write, job_cancelled, &sink);
     if (!rc)
       done = (unsigned long long)expected->st_size;
   }
 #endif
+  while (!rc && pipe && done < (unsigned long long)expected->st_size) {
+    size_t room;
+    unsigned char *space = job_cancelled() ? NULL : write_pipe_space(pipe, &room);
+    if (!space) {
+      rc = job_cancelled() ? -ECANCELED : -EIO;
+      break;
+    }
+    if (room > 1024U * 1024U) room = 1024U * 1024U;
+    unsigned long long left = (unsigned long long)expected->st_size - done;
+    ssize_t got = bfpilot_io_read(in, space, left < room ? (size_t)left : room);
+    if (got <= 0) {
+      rc = got < 0 ? (int)got : -EIO;
+      break;
+    }
+    atomic_fetch_add(&g_job.read_bytes, (long)got);
+#ifdef BFPILOT_ENABLE_NET_READ
+    if (input.digest)
+      Sha256_Update(input.digest, space, (size_t)got);
+#endif
+    write_pipe_added(pipe, (size_t)got);
+    done += (unsigned long long)got;
+  }
+  if (pipe) {
+    /* A write error is the cause when reading only stopped because of it. */
+    int write_rc = write_pipe_close(pipe, rc != 0);
+    if (write_rc && (!rc || rc == -EIO)) rc = write_rc;
+  }
   if (!rc && !streamed && done < (unsigned long long)expected->st_size) {
     buffer = malloc(1024U * 1024U);
     if (!buffer)
@@ -398,6 +454,9 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       rc = -EAGAIN;
 #endif
   }
+  /* A reserved file already has its length, so check the written bytes. */
+  if (!rc && reserved > 0 && lseek(local_fd, 0, SEEK_CUR) != expected->st_size)
+    rc = -EIO;
   if (!rc && !streamed)
     rc = bfpilot_io_chmod_file(out, 0777);
   if (!rc && !streamed) {
@@ -1751,9 +1810,13 @@ static int remote_copy_run(struct copy_arg *arg) {
     else if (dav_collection && (rc == -ETIMEDOUT || rc == -EIO))
       bfpilot_log("WebDAV stage creation unconfirmed stage=%s", stage);
   }
-  if (!rc && !renamed)
+  if (!rc && !renamed) {
+    struct copy_plan plan;
+    copy_plan_start(&plan, arg->src, &source, arg->dst);
     rc = bfpilot_io_walk(copy.source, arg->src, 0, remote_copy_entry,
                          remote_cancelled, &copy);
+    copy_plan_finish(&plan);
+  }
   if (!rc && !renamed && job_cancelled())
     rc = -ECANCELED;
   if (!rc && !renamed) {

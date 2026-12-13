@@ -364,6 +364,9 @@ struct job_state {
   atomic_int      batch_running;
   atomic_int      batch_index;
   atomic_int      batch_total;
+  /* Full size of a running copy, once counted. No files means not known. */
+  atomic_long     plan_bytes;
+  atomic_int      plan_files;
   atomic_int      pipeline_files;
   atomic_int      serial_files;
   atomic_int      writeback_syncs;
@@ -516,6 +519,8 @@ static void
 job_reset(const char *verb) {
   pthread_mutex_lock(&g_job.lock);
   atomic_store(&g_job.total_known, 1);
+  atomic_store(&g_job.plan_bytes, 0);
+  atomic_store(&g_job.plan_files, 0);
   atomic_store(&g_job.total_bytes, 0);
   atomic_store(&g_job.copied_bytes, 0);
   atomic_store(&g_job.total_files, 0);
@@ -1406,6 +1411,8 @@ static int dav_revision_valid(const char *revision) {
   return strlen(revision) == 16 && strspn(revision, "0123456789abcdef") == 16;
 }
 
+#include "write_pipe.inc"
+#include "copy_plan.inc"
 #include "remote_jobs.inc"
 
 
@@ -1721,7 +1728,12 @@ copy_worker(void *arg) {
     snprintf(error, sizeof(error), "private staging: %s", strerror(errno));
     job_end(-1, error); free(a); return NULL;
   }
+  struct copy_plan plan;
+  copy_plan_start(&plan, a->src, &src_st, a->dst);
   int rc = copy_recursive(a->src, staging_dst, src_st.st_dev);
+  int copy_errno = errno;
+  copy_plan_finish(&plan);
+  errno = copy_errno;
   if(rc != 0) {
     int saved_errno = errno;
     char err[160];
@@ -3170,13 +3182,32 @@ mkdir_handler(const http_request_t *req) {
 }
 
 
+/* True when the names differ at most in upper and lower case. Letters outside
+ * ASCII are not compared, only that both names have some at the same place. */
+static int
+same_name_ignoring_case(const char *a, const char *b) {
+  const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
+  for(;;) {
+    if(*x >= 0x80 && *y >= 0x80) {
+      while(*x >= 0x80) x++;
+      while(*y >= 0x80) y++;
+    } else if(tolower(*x) != tolower(*y)) return 0;
+    else if(!*x) return 1;
+    else x++, y++;
+  }
+}
+
+
 /* A rename that only changes upper and lower case finds its own source there. */
 static int
 rename_target_taken(const char *src, const char *dst) {
   struct stat from, to;
   if(lstat(dst, &to) != 0) return errno == ENOENT ? 0 : -errno;
-  if(!strcasecmp(src, dst) && lstat(src, &from) == 0 &&
-     from.st_dev == to.st_dev && from.st_ino == to.st_ino) return 0;
+  if(same_name_ignoring_case(src, dst) && lstat(src, &from) == 0 &&
+     from.st_dev == to.st_dev && from.st_ino == to.st_ino &&
+     from.st_mode == to.st_mode && from.st_size == to.st_size &&
+     from.st_mtime == to.st_mtime &&
+     (S_ISDIR(from.st_mode) || from.st_nlink == 1)) return 0;
   return -EEXIST;
 }
 
@@ -3235,6 +3266,14 @@ status_handler(const http_request_t *req) {
   long tb = atomic_load(&g_job.total_bytes);
   long cb = atomic_load(&g_job.copied_bytes);
   int tf = atomic_load(&g_job.total_files);
+  int known = atomic_load(&g_job.total_known);
+  int plan_files = atomic_load(&g_job.plan_files);
+  if(busy && plan_files) {
+    long plan_bytes = atomic_load(&g_job.plan_bytes);
+    known = 1;
+    if(tb < plan_bytes) tb = plan_bytes;
+    if(tf < plan_files) tf = plan_files;
+  }
   int df = atomic_load(&g_job.done_files);
   int ff = atomic_load(&g_job.failed_files);
   long elapsed_ms = atomic_load(&g_job.elapsed_ms);
@@ -3337,7 +3376,7 @@ status_handler(const http_request_t *req) {
       "\"speedBytesPerSec\":%ld,\"averageMBps\":%.2f,"
       "\"instantSpeedBytesPerSec\":%ld,\"instantMBps\":%.2f,"
       "\"etaSeconds\":%ld}",
-      download_id, tb, cb, atomic_load(&g_job.total_known) ? "true" : "false", tf, df, ff, (long)started_at, (long)ended_at,
+      download_id, tb, cb, known ? "true" : "false", tf, df, ff, (long)started_at, (long)ended_at,
       elapsed, elapsed_ms, read_bytes, written_bytes,
       atomic_load(&g_job.batch_index), atomic_load(&g_job.batch_total), pipeline_files,
       serial_files, writeback_syncs, (unsigned int)COPY_BUF_SIZE, source_dev,
@@ -6479,22 +6518,26 @@ transfer_upload_check_request(const http_request_t *req, const char *initial_dat
     size_t size = end ? (size_t)(end - cursor) : strlen(cursor);
     char path[1024];
     struct stat st;
-    int rc = -EINVAL;
+    int rc = -EINVAL, remote = 0;
     if(size > 5 && !strncmp(cursor, "path=", 5) && index < BFPILOT_DOWNLOAD_MAX_PATHS &&
        !form_component_decode(cursor + 5, size - 5, path, sizeof(path)) &&
        (bfpilot_path_decode_byte_tokens(path), path_is_safe(path))) {
       if(!bfpilot_io_virtual_path(path)) rc = lstat(path, &st) == 0 ? 0 : -errno;
       else {
+        remote = 1;
         /* One page sends one folder, so a single connection serves them all. */
         rc = endpoint ? 0 : bfpilot_io_endpoint(path, &endpoint);
         if(!rc) rc = bfpilot_io_lstat(endpoint, path, &st);
       }
     }
-    if(rc && rc != -ENOENT && rc != -ENOTDIR) {
+    /* A name that cannot be checked is left to its own upload, which refuses
+     * to replace anything. Only a lost connection affects all of them. */
+    if(rc && remote &&
+       rc != -ENOENT && rc != -ENOTDIR && rc != -EINVAL && rc != -ENAMETOOLONG) {
       bfpilot_io_end(endpoint);
       free(b.data);
       free(body);
-      return serve_error(req, rc == -EINVAL ? 400 : 500, strerror(-rc));
+      return serve_error(req, net_http_status(rc), net_error_text(rc));
     }
     if(!rc) failed = json_appendf(&b, "%s{\"index\":%lu,\"file\":%s}", found++ ? "," : "",
                                   (unsigned long)index, S_ISREG(st.st_mode) ? "true" : "false") != 0;
@@ -6794,6 +6837,9 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
    * lengthens the no-recv window during PFS crypto and can zero-window the sender
    * (zftpd: double-buffer + small RCVBUF stalls; single-buffer after each
    * write reopens the window within one write cycle).
+   * A second buffer with a writer thread was tried on 13 Dec 2026 with a
+   * 1 Gbit/s link and drives of 60 to 230 MB/s: no gain, the socket buffer
+   * already receives during a write.
    */
   struct timeval tv;
   tv.tv_sec = UPLOAD_IDLE_TIMEOUT_S;
