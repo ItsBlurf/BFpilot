@@ -7,7 +7,7 @@
  *   fan_other      if present, its number overrides byte 5 on every GET
  *                  (another tool fighting over the target)
  *   duty, cpu      numbers (defaults 300 and 55)
- *   soc            number of SoC sensors (default 3)
+ *   soc            number of SoC sensors (default 8)
  *   procs.txt      "pid ppid uid rss_kb name behavior" lines; behavior is
  *                  term (exits on SIGTERM), kill (only SIGKILL) or stuck
  *   signals.log    every signal BFpilot sends: "pid sig"
@@ -170,7 +170,7 @@ int bfpilot_platform_cpu_temp(int *celsius) {
 }
 
 int bfpilot_platform_soc_temp(int sensor, int *celsius) {
-  if(sensor < 0 || sensor >= fake_number("soc", 3)) return -ENOENT;
+  if(sensor < 0 || sensor >= fake_number("soc", 8)) return -ENOENT;
   *celsius = 50 + sensor;
   return 0;
 }

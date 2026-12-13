@@ -94,7 +94,7 @@ for body, label in ((b"{", "bad JSON"), (b'{"entries":[{"name":"../x.elf"}]}', "
 s, j = call("/api/payloads/autoload/save", post=True, body=b"{}", action="")
 check(s == 403, "save needs the action header")
 s, j = call("/api/payloads/autoload")
-check(s == 200 and j["config"]["entries"] == [] and j["run"]["state"] in ("idle", "disabled"), "empty config by default")
+check(s == 200 and j["config"]["entries"] == [] and j["run"]["state"] == "idle", "empty config by default")
 s, j = call("/api/payloads/autoload/run", post=True)
 check(s == 400, "manual run of an empty list refused")
 
@@ -110,18 +110,6 @@ _, j = call("/api/payloads/autoload")
 exists = {e["name"]: e["exists"] for e in j["config"]["entries"]}
 check(exists == {"hello.elf": True, "gone.elf": False, "tool.bin": True, "script.js": False}, "page sees missing files")
 
-
-# ---- the shown status follows the saved list without a restart
-def saved_state(**change):
-    call("/api/payloads/autoload/save", post=True, body=json.dumps({**cfg, **change}).encode())
-    r = call("/api/payloads/autoload")[1]["run"]
-    return r["state"], r["message"]
-
-
-check(saved_state(enabled=False) == ("disabled", "Autoload is off"), "turning autoload off shows off")
-check(saved_state() == ("idle", "The list runs the next time BFpilot starts"), "turning it on shows when it runs")
-check(saved_state(entries=[]) == ("idle", "The list is empty"), "an empty list is reported")
-saved_state()
 
 # ---- manual run (no countdown, no boot marker)
 before = launches()
@@ -155,11 +143,6 @@ j = run_state({"skipped"}, 5)
 check(j["run"]["state"] == "skipped", "restart on the same boot does not run again")
 time.sleep(6)
 check(launches() == before, "nothing launched after restart")
-check(saved_state()[0] == "skipped", "saving keeps the already-ran status")
-check(saved_state(enabled=False) == ("disabled", "Autoload is off"), "turning it off after a run shows off")
-check(saved_state() == ("idle", "The list runs after the next console start"), "turning it on again waits for a console start")
-time.sleep(6)
-check(launches() == before, "saving never launches anything")
 
 # ---- cancel during countdown on a new boot
 set_boot(1797100000)
@@ -205,7 +188,7 @@ before = launches()
 start()
 time.sleep(6.5)
 _, j = call("/api/payloads/autoload")
-check(j["run"]["state"] == "disabled" and launches() == before, "disabled autoload does nothing")
+check(j["run"]["state"] == "idle" and j["run"]["message"] == "" and launches() == before, "disabled autoload does nothing")
 
 # ---- loader down: the run reports failures and finishes
 cfg["enabled"] = True

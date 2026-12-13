@@ -529,13 +529,12 @@
           await post('/api/payloads/autoload/save', null, { enabled: cfg.enabled, entries: cfg.entries.map(e => ({ name: e.name, delay_ms: e.delay_ms, enabled: e.enabled !== false })) });
           BF.toast(t('Saved'));
           refreshPayCounts();
-          tick();
         } catch (e) { fail(e); }
       }, 'primary'),
       button(t('Run now'), async () => { try { BF.toast((await post('/api/payloads/autoload/run')).message); } catch (e) { fail(e); } })]);
     put(scroll, h('div', { class: 'sx-panel' },
-      h('label', { for: 'sx-al-on' }, enabled, t('Run this list once after each console start')),
-      note(t('Starts {s} seconds after BFpilot is ready (cancel here). Restarting BFpilot does not run it again. If you also use another autoloader, do not list the same payloads twice.', { s: 5 })),
+      h('label', { for: 'sx-al-on' }, enabled, t('Run this list when BFpilot starts')),
+      note(t('Payloads start {s} seconds after BFpilot opens; you can cancel here. The list runs once until the PS5 restarts, so reopening BFpilot does not start them again. If you use another autoloader, do not add the same payloads there too.', { s: 5 })),
       a.config_error ? warn(a.config_error) : null),
     status, rows,
     h('div', { class: 'sx-form' }, pick, button(t('Add to the list'), () => {
@@ -547,14 +546,17 @@
       let s;
       try { s = await get('/api/payloads/autoload'); } catch (e) { return; }
       const r = s.run;
-      const label = { idle: r.message ? t('On') : '', countdown: t('Starting in {s} s', { s: Math.ceil(r.countdown_ms / 1000) }), running: t('Running'),
-        done: t('Last run finished'), cancelled: t('Cancelled'), skipped: t('Already ran after this console start'),
-        disabled: t('Off'), failed: t('Problem') }[r.state] || r.state;
-      if (!label && !r.items.length) { put(status); return; }
-      put(status, h('div', { class: 'sx-panel' },
-        h('div', { class: 'sx-bar-top' }, h('strong', { text: label }), r.message ? h('span', { class: 'sx-note', text: r.message }) : null,
+      // Only a run has something to say; on or off is the checkbox's job.
+      const title = { countdown: t('Autoload starts in {s} s', { s: Math.ceil(r.countdown_ms / 1000) }), running: t('Autoload is running'),
+        done: r.message ? t('Autoload finished with problems') : t('Autoload finished'), cancelled: t('Autoload was cancelled'),
+        skipped: t('Autoload already ran'), failed: t('Autoload could not run') }[r.state];
+      if (!title) { put(status); return; }
+      const word = { queued: t('waiting'), waiting: t('waiting'), running: t('starting'), launched: t('started'), off: t('turned off'),
+        missing: t('file not found'), failed: t('did not start'), cancelled: t('cancelled') };
+      put(status, h('div', { class: 'sx-panel', id: 'sx-al-status' },
+        h('div', { class: 'sx-bar-top' }, h('strong', { text: title }), r.message ? h('span', { class: 'sx-note', text: r.message }) : null,
           (r.state === 'countdown' || r.state === 'running') ? button(t('Cancel'), () => post('/api/payloads/autoload/cancel').catch(fail), 'danger') : null),
-        r.items.length ? note(r.items.map(i => `${i.name}: ${i.status}${i.message ? ' (' + i.message + ')' : ''}`).join(' · ')) : null));
+        r.items.length ? note(r.items.map(i => `${i.name}: ${word[i.status] || i.status}${i.status === 'failed' && i.message ? ' (' + i.message + ')' : ''}`).join(' · ')) : null));
     }
     tick();
     every(1000, tick);
@@ -831,7 +833,8 @@
     const temps = h('dl', { class: 'sx-kv' });
     const dnsBox = h('div', { class: 'sx-panel' });
     const scroll = paneParts(f.pane, [h('h2', { text: t('Settings'), style: 'margin:0' })]);
-    put(scroll, h('div', { class: 'sx-grid' }, fanBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures') }), temps), dnsBox,
+    put(scroll, h('div', { class: 'sx-grid' }, fanBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures and fan') }), temps,
+      note(t('The PS5 does not name its GPU sensor. BFpilot shows the one that follows the GPU closest.'))), dnsBox,
       h('div', { class: 'sx-panel' }, h('h3', { text: t('About') }),
         note(t('BFpilot is MIT-licensed homebrew. Payload catalog from PLK\'s payload mirror; GitHub download from Payload Manager+ (ItsBlurf); fan device facts from drakmor\'s fan_target; HTTPS by curl and Mbed TLS with Mozilla\'s CA list. Full credits are in NOTICE.md.')))));
     let drawn = false, input, atStart, dnsCheck, dnsLast;
@@ -854,7 +857,7 @@
       dnsLast.textContent = g.last ? t('Last lookup: {m}', { m: g.last }) : '';
       const fan = s.fan;
       put(temps, h('dt', { text: t('CPU') }), h('dd', { text: s.temps.cpu >= 0 ? `${s.temps.cpu} °C` : '—' }),
-        ...s.temps.soc.flatMap((v, i) => [h('dt', { text: t('SoC sensor {n}', { n: i }) }), h('dd', { text: `${v} °C` })]),
+        h('dt', { text: t('GPU') }), h('dd', { text: s.temps.gpu >= 0 ? `${s.temps.gpu} °C` : '—' }),
         h('dt', { text: t('Fan speed') }), h('dd', { text: fan.duty_pct >= 0 ? `${fan.duty_pct}%` : '—' }));
       const guard = { off: t('Off'), guarding: t('On (kept at {n} °C)', { n: fan.saved_target }), stopped: t('Stopped'),
         conflict: t('Stopped: another tool changes it'), failed: t('Stopped: {m}', { m: fan.message }) }[fan.guard] || fan.guard;

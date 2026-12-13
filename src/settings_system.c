@@ -236,15 +236,12 @@ static int system_request(const http_request_t *req) {
   pthread_mutex_unlock(&fan_lock);
   int cpu = 0;
   int cpu_rc = bfpilot_platform_cpu_temp(&cpu);
-  jw_fmt(&b, ",\"temps\":{\"cpu\":%d,\"soc\":[", cpu_rc ? -1 : cpu);
-  for(int i = 0; i < 16; i++) {
-    int t = 0;
-    if(bfpilot_platform_soc_temp(i, &t)) break;
-    jw_fmt(&b, "%s%d", i ? "," : "", t);
-  }
+  int gpu = 0;
+  int gpu_rc = bfpilot_platform_soc_temp(BFPILOT_SOC_SENSOR_GPU, &gpu);
+  jw_fmt(&b, ",\"temps\":{\"cpu\":%d,\"gpu\":%d", cpu_rc ? -1 : cpu, gpu_rc ? -1 : gpu);
   char last[160];
   bfpilot_github_dns_last(last, sizeof(last));
-  jw_fmt(&b, "]},\"github_dns\":{\"enabled\":%s,\"servers\":[\"1.1.1.1\",\"8.8.8.8\"],\"last\":",
+  jw_fmt(&b, "},\"github_dns\":{\"enabled\":%s,\"servers\":[\"1.1.1.1\",\"8.8.8.8\"],\"last\":",
          bfpilot_github_dns_enabled() ? "true" : "false");
   jw_str(&b, last);
   jw_raw(&b, "}}");

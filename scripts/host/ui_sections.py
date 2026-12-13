@@ -74,7 +74,7 @@ for vp in VIEWPORTS:
         else:
             page.click('[aria-label="Repository"] button[data-key="fixture/payloads"]')
         for tab, text in [("GitHub", "Release v1.1.0"), ("Catalog", "Says hello"),
-                          ("Running", "Loader / service"), ("Autoload", "Run this list once")]:
+                          ("Running", "Loader / service"), ("Autoload", "Run this list when BFpilot starts")]:
             page.click(f'.sx-tabs button:has-text("{tab}")')
             page.wait_for_function("t => document.getElementById('section-host').innerText.includes(t)",
                                    arg=text, timeout=10000)
@@ -85,19 +85,27 @@ for vp in VIEWPORTS:
             check(f"{vname} payloads/{tab} overflow", not o, o)
             page.screenshot(path=str(OUT / f"{vname}-payloads-{tab.lower()}.png"))
             res["payloads/" + tab] = {"axe": len(v), "overflow": o}
-        # Autoload: the status line follows the switch after Save, without a restart.
-        for turn_on, want in ((True, "On The list is empty"), (False, "Off Autoload is off")):
-            page.set_checked('#sx-al-on', turn_on)
-            page.click('#section-host button:has-text("Save")')
+        # Autoload: a status line only when a run has something to say.
+        check(f"{vname} autoload quiet when nothing ran", page.query_selector("#sx-al-status") is None)
+        runs = {"countdown": "Autoload starts in 4 s", "running": "Autoload is running", "done": "Autoload finished",
+                "cancelled": "Autoload was cancelled", "skipped": "Autoload already ran", "failed": "Autoload could not run"}
+        for state, want in runs.items():
+            def answer(route, _request, state=state):
+                j = route.fetch().json()
+                j["run"].update(state=state, countdown_ms=3500, message="",
+                                items=[{"name": "hello.elf", "status": "launched", "message": ""}])
+                route.fulfill(json=j)
+            page.route("**/api/payloads/autoload", answer)
             try:
-                page.wait_for_function("""t => [...document.querySelectorAll('#section-host .sx-bar-top')]
-                    .some(e => e.innerText.replace(/\\s+/g, ' ').trim() === t)""", arg=want, timeout=5000)
-                shown = True
+                page.wait_for_function("t => (document.querySelector('#sx-al-status strong') || {}).innerText === t",
+                                       arg=want, timeout=5000)
+                shown = "hello.elf: started" in page.inner_text("#sx-al-status")
             except Exception:
                 shown = False
-            check(f"{vname} autoload status: {want}", shown)
-            if turn_on:
-                page.screenshot(path=str(OUT / f"{vname}-autoload-on.png"))
+            check(f"{vname} autoload text: {want}", shown)
+            if state == "done":
+                page.screenshot(path=str(OUT / f"{vname}-autoload-done.png"))
+            page.unroute("**/api/payloads/autoload")
         # Settings: the GitHub-only DNS switch saves and can be turned back off.
         page.click('#sections [data-section="settings"]')
         page.wait_for_selector('#sx-gh-dns')

@@ -31,7 +31,10 @@ int bfpilot_platform_fan_duty(unsigned *duty_q10);
 
 /* ---- temperatures ---- */
 int bfpilot_platform_cpu_temp(int *celsius);
-/* Sensor ids are probed from 0 upward; returns -ENOENT past the last one. */
+/* The system does not name its SoC sensors. Public measurements on a PS5 Pro
+ * found this one follows the GPU's power closest (see NOTICE.md). */
+#define BFPILOT_SOC_SENSOR_GPU 7
+/* Returns -ENOENT for a sensor the console does not have. */
 int bfpilot_platform_soc_temp(int sensor, int *celsius);
 
 /* ---- processes ---- */

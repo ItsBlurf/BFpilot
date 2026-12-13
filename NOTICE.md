@@ -82,6 +82,8 @@ code for them is written from scratch; no source is copied.
 - [drakmor/fan_target](https://github.com/drakmor/fan_target) (GPLv3) and
   [ItsJokerZz/nexHEN](https://github.com/ItsJokerZz/nexHEN) v1.05 (GPLv3):
   the fan target device interface.
+- [strongt1me/ps5-cooling-system-center-pro](https://github.com/strongt1me/ps5-cooling-system-center-pro)
+  (GPLv3): the published measurements showing which SoC sensor follows the GPU.
 
 These projects are credited as the original public work in areas BFpilot
 also implements, following the credits in

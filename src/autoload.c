@@ -36,7 +36,7 @@ typedef struct {
 /* Run status, shown in the page. */
 static struct {
   pthread_mutex_t lock;
-  char state[16]; /* idle countdown running done cancelled skipped disabled failed */
+  char state[16]; /* idle countdown running done cancelled skipped failed */
   char message[160];
   int manual;
   int64_t started_at, countdown_until_ms;
@@ -195,20 +195,20 @@ static void *run_thread(void *arg) {
       goto out;
     }
     if(ran) {
-      set_state("skipped", "Already ran after this console start");
+      set_state("skipped", "It runs again after the PS5 restarts");
       bfpilot_log("autoload: already ran this boot");
       goto out;
     }
     pthread_mutex_lock(&run.lock);
     snprintf(run.state, sizeof(run.state), "countdown");
-    snprintf(run.message, sizeof(run.message), "Starting soon; cancel to skip this time");
+    run.message[0] = 0;
     run.countdown_until_ms = now_ms() + BFPILOT_AUTOLOAD_COUNTDOWN_MS;
     pthread_mutex_unlock(&run.lock);
     if(wait_ms(BFPILOT_AUTOLOAD_COUNTDOWN_MS)) {
       /* Cancelling counts as this boot's run: it does not come back on reload. */
       set_state("cancelled", boot_marker_write(sec, usec)
-                ? "Cancelled, but this could not be saved: the countdown returns if BFpilot restarts"
-                : "Cancelled; autoload runs again after the next console start");
+                ? "This could not be saved: the countdown returns if BFpilot restarts"
+                : "It runs again after the PS5 restarts");
       goto out;
     }
     if(boot_marker_write(sec, usec)) {
@@ -216,7 +216,7 @@ static void *run_thread(void *arg) {
       goto out;
     }
   }
-  set_state("running", "Launching");
+  set_state("running", "");
   bfpilot_log("autoload: %s run of %d entries", a->manual ? "manual" : "boot", c->count);
   int failed = 0;
   for(int i = 0; i < c->count; i++) {
@@ -226,7 +226,7 @@ static void *run_thread(void *arg) {
     set_item(i, "waiting", "");
     if(wait_ms(e->delay_ms)) {
       for(int j = i; j < c->count; j++) set_item(j, "cancelled", "");
-      set_state("cancelled", "Cancelled");
+      set_state("cancelled", "");
       goto out;
     }
     set_item(i, "running", "Sending");
@@ -239,7 +239,7 @@ static void *run_thread(void *arg) {
       set_item(i, "launched", "");
     }
   }
-  set_state("done", failed ? "Finished with problems" : "Finished");
+  set_state("done", failed ? "Some payloads did not start" : "");
 out:
   pthread_mutex_lock(&run.lock);
   run.busy = 0;
@@ -259,8 +259,8 @@ static int start_run(int manual, char *error, size_t error_size) {
   int rc = config_load(&a->config, error, error_size);
   pthread_mutex_unlock(&config_lock);
   if(rc) { free(a); return rc; }
-  if(!manual && !a->config.enabled) { free(a); set_state("disabled", "Autoload is off"); return -ENOENT; }
-  if(!a->config.count) { free(a); if(!manual) set_state("idle", "The list is empty"); return -ENOENT; }
+  if(!manual && !a->config.enabled) { free(a); return -ENOENT; }
+  if(!a->config.count) { free(a); return -ENOENT; }
   pthread_mutex_lock(&run.lock);
   if(run.busy) { pthread_mutex_unlock(&run.lock); free(a); return -EBUSY; }
   run.busy = 1;
@@ -343,26 +343,6 @@ static int status_request(const http_request_t *req) {
   return ex_send_json(req, 200, &b);
 }
 
-/* The shown status was set when BFpilot started; bring it in line with a list
- * saved since. A run in progress, its results and problems stay as they are. */
-static void refresh_state_after_save(const config_t *c) {
-  int64_t sec = 0, usec = 0;
-  int ran = !bfpilot_platform_boot_time(&sec, &usec) && boot_marker_matches(sec) == 1;
-  pthread_mutex_lock(&run.lock);
-  int waiting = !strcmp(run.state, "idle") || !strcmp(run.state, "disabled");
-  int over = !strcmp(run.state, "skipped") || !strcmp(run.state, "cancelled");
-  if(!run.busy && (waiting || (over && !c->enabled))) {
-    snprintf(run.state, sizeof(run.state), "%s", c->enabled ? "idle" : "disabled");
-    snprintf(run.message, sizeof(run.message), "%s",
-             !c->enabled ? "Autoload is off" :
-             !c->count ? "The list is empty" :
-             ran ? "The list runs after the next console start" :
-                   "The list runs the next time BFpilot starts");
-    run.count = 0;
-  }
-  pthread_mutex_unlock(&run.lock);
-}
-
 static int save_request(const http_request_t *req, const char *body, size_t body_size) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
   if(!body || !body_size) return ex_send_error(req, 400, "Send the autoload list");
@@ -377,7 +357,6 @@ static int save_request(const http_request_t *req, const char *body, size_t body
   rc = ex_write_json_atomic(CONFIG_PATH, &b);
   pthread_mutex_unlock(&config_lock);
   jw_free(&b);
-  if(!rc) refresh_state_after_save(c);
   free(c);
   if(rc) return ex_send_error(req, 500, "Could not save the autoload list");
   return ex_send_ok(req, "Saved");
