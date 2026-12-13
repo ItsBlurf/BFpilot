@@ -117,7 +117,12 @@ bfpilot_diag_init(void) {
   ensure_diag_dir();
   if(g_crash_fd < 0) {
     g_crash_fd = open(BFPILOT_CRASH_LOG_PATH,
-                      O_WRONLY | O_CREAT | O_APPEND, 0600);
+                      O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600);
+    struct stat st;
+    if(g_crash_fd >= 0 && (fstat(g_crash_fd,&st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)) {
+      close(g_crash_fd);
+      g_crash_fd = -1;
+    }
   }
 }
 
@@ -138,21 +143,10 @@ bfpilot_diag_install_signal_handlers(void) {
 }
 
 
-void
-bfpilot_log(const char *fmt, ...) {
-  char body[1024];
+static void
+log_message(const char *body, int sync_checkpoint) {
   char line[1400];
-  va_list ap;
   int saved_errno = errno;
-
-  va_start(ap, fmt);
-  int body_n = vsnprintf(body, sizeof(body), fmt ? fmt : "", ap);
-  va_end(ap);
-  if(body_n < 0) {
-    snprintf(body, sizeof(body), "log format failed");
-  } else if((size_t)body_n >= sizeof(body)) {
-    body[sizeof(body) - 1] = 0;
-  }
 
   pthread_mutex_lock(&g_diag_lock);
   int line_n = snprintf(line, sizeof(line), "%ld pid=%ld checkpoint=%s %s\n",
@@ -183,25 +177,54 @@ bfpilot_log(const char *fmt, ...) {
 
   /* Rotate log if exceeding 2MB to preserve PS5 storage */
   struct stat log_st;
-  if(stat(BFPILOT_LOG_PATH, &log_st) == 0 && log_st.st_size > (2 * 1024 * 1024)) {
+  int rc = lstat(BFPILOT_LOG_PATH, &log_st);
+  if(rc && errno != ENOENT) {
+    g_last_errno = errno;
+    goto finish;
+  }
+  if(!rc && (!S_ISREG(log_st.st_mode) || log_st.st_nlink != 1)) {
+    g_last_errno = EINVAL;
+    goto finish;
+  }
+  if(!rc && log_st.st_size > (2 * 1024 * 1024)) {
     char old_log[512];
     snprintf(old_log, sizeof(old_log), "%s.old", BFPILOT_LOG_PATH);
-    (void)unlink(old_log);
-    (void)rename(BFPILOT_LOG_PATH, old_log);
+    if(rename(BFPILOT_LOG_PATH, old_log) != 0) {
+      g_last_errno = errno;
+      goto finish;
+    }
   }
 
-  FILE *file = fopen(BFPILOT_LOG_PATH, "a");
-  if(file) {
-    fwrite(line, 1, (size_t)line_n, file);
-    fclose(file);
+  int fd = open(BFPILOT_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600);
+  if(fd >= 0) {
+    if(fstat(fd, &log_st) != 0) g_last_errno = errno;
+    else if(!S_ISREG(log_st.st_mode) || log_st.st_nlink != 1) g_last_errno = EINVAL;
+    else {
+      ssize_t n = write(fd, line, (size_t)line_n);
+      if(n != line_n) g_last_errno = n < 0 ? errno : EIO;
+      else if(sync_checkpoint && fsync(fd)) g_last_errno = errno;
+    }
+    if(close(fd)) g_last_errno = errno;
   } else {
     g_last_errno = errno;
   }
 
+finish:
   pthread_mutex_unlock(&g_diag_lock);
   errno = saved_errno;
 }
 
+void
+bfpilot_log(const char *fmt, ...) {
+  char body[1024];
+  int saved_errno = errno;
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(body, sizeof(body), fmt ? fmt : "", ap);
+  va_end(ap);
+  log_message(n < 0 ? "log format failed" : body, 0);
+  errno = saved_errno;
+}
 
 void
 bfpilot_checkpoint(const char *checkpoint) {
@@ -210,7 +233,9 @@ bfpilot_checkpoint(const char *checkpoint) {
            checkpoint ? checkpoint : "unknown");
   pthread_mutex_unlock(&g_diag_lock);
 
-  bfpilot_log("checkpoint=%s", checkpoint ? checkpoint : "unknown");
+  char message[160];
+  snprintf(message, sizeof(message), "checkpoint=%s", checkpoint ? checkpoint : "unknown");
+  log_message(message, 1);
 }
 
 

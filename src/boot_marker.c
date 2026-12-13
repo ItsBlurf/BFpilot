@@ -58,9 +58,12 @@ bfpilot_boot_marker(const char *payload_name, const char *build_mode) {
   if(n > 0) {
     if((size_t)n >= sizeof(line)) n = (int)sizeof(line) - 1;
     int fd = open(BFPILOT_BOOT_LOG_PATH,
-                  O_WRONLY | O_CREAT | O_APPEND, 0600);
+                  O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600);
     if(fd >= 0) {
-      (void)write(fd, line, (size_t)n);
+      struct stat st;
+      if(!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+         write(fd, line, (size_t)n) == n && fsync(fd) != 0)
+        printf("BFpilot boot marker sync failed errno=%d\n", errno);
       close(fd);
     }
   }

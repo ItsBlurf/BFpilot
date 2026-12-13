@@ -13,3 +13,14 @@ gcc -Wall -Werror -I"$repo/src" "$repo/scripts/host/test_lifecycle.c" \
   "${objects[@]}" "$out/smb/libsmb2.a" "$tls"/lib/lib{curl,mbedtls,mbedx509,mbedcrypto}.a \
   -pthread -o "$out/test_lifecycle"
 timeout 10 "$out/test_lifecycle"
+gcc -Wall -Werror -I"$repo/scripts/host/shim" -I"$repo/src" "$repo/scripts/host/test_checkpoint.c" \
+  -Wl,--wrap=main,--wrap=fsync "${objects[@]}" "$out/smb/libsmb2.a" \
+  "$tls"/lib/lib{curl,mbedtls,mbedx509,mbedcrypto}.a -pthread -o "$out/test_checkpoint"
+fix=$(mktemp -d)
+trap 'rm -rf -- "$fix"' EXIT
+mkdir "$fix"/{data,user,mnt,system_data}
+touch "$fix/data/.test-checkpoint"
+ulimit -c 0
+timeout 10 bash "$repo/scripts/host/run_host.sh" "$out/test_checkpoint" "$fix" "$fix/out.log" ||
+  { cat "$fix/out.log"; exit 1; }
+grep 'checkpoint test passed' "$fix/out.log"

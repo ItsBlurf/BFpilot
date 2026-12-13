@@ -443,6 +443,7 @@ main(int argc, char **argv) {
   int pkg_worker_stop_rc = bfpilot_pkg_worker_stop();
   bfpilot_log("pkg worker stop rc=%d", pkg_worker_stop_rc);
   bfpilot_search_shutdown();
+  bfpilot_checkpoint("shutdown cleanup returned");
   close(owner);
   payload_exit(0);
   return 0;
