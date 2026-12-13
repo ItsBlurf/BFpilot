@@ -145,6 +145,13 @@ try:
                                      "allowUnsigned": "1", "replacePassword": "1"})
     check(s == 200, f"connection saved {j}")
     remote = f"/smb/{j['id']}/owned"
+    s, j = call("/api/fs/list", path=remote + "/missing")
+    check(s == 404 and "not found on the server" in j["error"], f"missing folder is explained: {j.get('error')}")
+    s, j = call("/api/fs/smb/save", {"id": "", "label": "off", "server": "127.0.0.1:1", "user": "guest", "domain": "",
+                                     "password": "", "dialect": "0", "encrypt": "0", "allowUnsigned": "1",
+                                     "replacePassword": "1"})
+    s, j = call("/api/fs/list", path=f"/smb/{j['id']}/owned")
+    check(s == 502 and "cannot be reached" in j["error"], f"closed server is explained: {j.get('error')}")
     if DELAY:
         for c in (["qdisc", "add", "dev", "lo", "root", "handle", "1:", "prio"],
                   ["qdisc", "add", "dev", "lo", "parent", "1:3", "handle", "30:", "netem", "delay", f"{DELAY}ms"],

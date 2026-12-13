@@ -73,7 +73,7 @@ static int wait_for_reply(struct smb2_context *smb2,
 
 		if (poll(&pfd, 1, 1000) < 0) {
 			smb2_set_error(smb2, "Poll failed");
-			return -1;
+			return -EIO;
 		}
                 if (smb2->timeout) {
                         smb2_timeout_pdus(smb2);
@@ -81,7 +81,7 @@ static int wait_for_reply(struct smb2_context *smb2,
 		if (!SMB2_VALID_SOCKET(smb2->fd) && ((time(NULL) - t) > (smb2->timeout)))
 		{
 			smb2_set_error(smb2, "Timeout expired and no connection exists\n");
-			return -1;
+			return -EIO;
 		}                
                 if (pfd.revents == 0) {
                         continue;
@@ -89,7 +89,7 @@ static int wait_for_reply(struct smb2_context *smb2,
 		if (smb2_service(smb2, pfd.revents) < 0) {
 			smb2_set_error(smb2, "smb2_service failed with : "
                                         "%s\n", smb2_get_error(smb2));
-                        return -1;
+                        return -EIO;
 		}
 	}
 

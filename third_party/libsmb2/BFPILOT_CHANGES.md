@@ -24,6 +24,9 @@ non-replacing `rename` behavior is preserved.
 - `smb2_get_available_credits` reports the credits left, so a caller with several
   requests on the way never sends one the server has no room for.
 
+- The synchronous calls report a lost connection as -EIO. They returned -1, which
+  reads as -EPERM, "Operation not permitted".
+
 These flags express the client's request. A server can resolve native POSIX
 symlinks without exposing a Windows reparse point. Native Samba 4.19.5 controls
 with its default `follow symlinks = yes` demonstrated that distinction. Never

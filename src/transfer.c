@@ -2012,6 +2012,27 @@ pkg_icon_request(const http_request_t *req) {
   return send_rc;
 }
 
+/* What the user can do about a failed network folder, in plain words. */
+static const char *
+net_error_text(int rc) {
+  switch(-rc) {
+    case EACCES: case EPERM:
+      return "Access denied. Check the user name, password and share permissions.";
+    case ECONNREFUSED:
+      return "The server refused the connection. Check the address and that sharing is turned on.";
+    case ETIMEDOUT:
+      return "The server did not answer in time. Check that it is on and on this network.";
+    case EHOSTUNREACH: case ENETUNREACH: case EHOSTDOWN:
+      return "The server cannot be reached. Check the address, and that the server and its sharing are on.";
+    case ENOENT: return "This share or folder was not found on the server.";
+    case EBUSY: return "Too many network connections are in use. Wait for a transfer to finish.";
+    case EIO: case ECONNRESET: case EPIPE: case ENOTCONN:
+      return "The connection to the server failed. Try again.";
+    default: return strerror(-rc);
+  }
+}
+
+
 struct smb_json_entries {json_buf_t *buffer;int first,virtual_entries;};
 static int smb_json_record(const bfpilot_smb_record_t *record,void *context) {
   struct smb_json_entries *list=context;json_buf_t *b=list->buffer;
@@ -2053,7 +2074,7 @@ static int smb_list_request(const http_request_t *req,const char *path) {
   if(json_append(&b,"{\"ok\":true,\"remote\":true,\"path\":")!=0 ||
      json_string(&b,path)!=0 || json_append(&b,",\"entries\":[")!=0){free(b.data);return -1;}
   struct smb_json_entries list={&b,1,!strcmp(path,"/smb")||!strcmp(path,"/smb/")};int rc=bfpilot_smb_list(path,smb_json_entry,&list);
-  if(rc){free(b.data);return serve_error(req,rc==-EINVAL?400:rc==-ENOENT?404:rc==-EACCES?403:rc==-EBUSY?409:502,strerror(-rc));}
+  if(rc){free(b.data);return serve_error(req,rc==-EINVAL?400:rc==-ENOENT?404:rc==-EACCES?403:rc==-EBUSY?409:502,net_error_text(rc));}
   if(json_append(&b,"]}")!=0){free(b.data);return -1;}
   return serve_owned(req,200,b.data,b.len);
 }
@@ -2161,7 +2182,7 @@ static int net_list_request(const http_request_t *req, const char *path) {
   if(!rc && json_append(&b, "]}") != 0) rc = -ENOMEM;
   if(rc) {
     free(b.data);
-    return serve_error(req, net_http_status(rc), strerror(-rc));
+    return serve_error(req, net_http_status(rc), net_error_text(rc));
   }
   return serve_owned(req, 200, b.data, b.len);
 }
@@ -2326,7 +2347,7 @@ stat_request(const http_request_t *req) {
         fs_total_values(&fs,space.total,space.free_bytes,space.available);
     }
     bfpilot_io_end(endpoint);
-    if(rc)return serve_error(req,rc==-ENOENT?404:502,strerror(-rc));
+    if(rc)return serve_error(req,rc==-ENOENT?404:502,net_error_text(rc));
   } else if(lstat(path, &st) != 0) return serve_error(req, 404, strerror(errno));
 
   json_buf_t b = {0};

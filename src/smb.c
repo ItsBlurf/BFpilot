@@ -191,6 +191,7 @@ static int connect_record(const char *id,const char *share,bfpilot_smb_session_t
                          (record.encrypt==2?0:SMB2_NEGOTIATE_SIGNING_REQUIRED));
  smb2_set_sign(s,record.encrypt==0);smb2_set_seal(s,record.encrypt==1);
  rc=smb2_connect_share(s,record.server,share,NULL);
+ if(rc==-EIO)rc=-EHOSTUNREACH;
  if(!rc){scrub(&record,sizeof(record));*out=session;return 0;}
  pthread_mutex_lock(&context_lock);smb2_destroy_context(s);context_count--;pthread_mutex_unlock(&context_lock);
  session->smb=NULL;
