@@ -546,7 +546,7 @@
       let s;
       try { s = await get('/api/payloads/autoload'); } catch (e) { return; }
       const r = s.run;
-      const label = { idle: '', countdown: t('Starting in {s} s', { s: Math.ceil(r.countdown_ms / 1000) }), running: t('Running'),
+      const label = { idle: r.message ? t('On') : '', countdown: t('Starting in {s} s', { s: Math.ceil(r.countdown_ms / 1000) }), running: t('Running'),
         done: t('Last run finished'), cancelled: t('Cancelled'), skipped: t('Already ran after this console start'),
         disabled: t('Off'), failed: t('Problem') }[r.state] || r.state;
       if (!label && !r.items.length) { put(status); return; }

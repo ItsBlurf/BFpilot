@@ -343,6 +343,26 @@ static int status_request(const http_request_t *req) {
   return ex_send_json(req, 200, &b);
 }
 
+/* The shown status was set when BFpilot started; bring it in line with a list
+ * saved since. A run in progress, its results and problems stay as they are. */
+static void refresh_state_after_save(const config_t *c) {
+  int64_t sec = 0, usec = 0;
+  int ran = !bfpilot_platform_boot_time(&sec, &usec) && boot_marker_matches(sec) == 1;
+  pthread_mutex_lock(&run.lock);
+  int waiting = !strcmp(run.state, "idle") || !strcmp(run.state, "disabled");
+  int over = !strcmp(run.state, "skipped") || !strcmp(run.state, "cancelled");
+  if(!run.busy && (waiting || (over && !c->enabled))) {
+    snprintf(run.state, sizeof(run.state), "%s", c->enabled ? "idle" : "disabled");
+    snprintf(run.message, sizeof(run.message), "%s",
+             !c->enabled ? "Autoload is off" :
+             !c->count ? "The list is empty" :
+             ran ? "The list runs after the next console start" :
+                   "The list runs the next time BFpilot starts");
+    run.count = 0;
+  }
+  pthread_mutex_unlock(&run.lock);
+}
+
 static int save_request(const http_request_t *req, const char *body, size_t body_size) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
   if(!body || !body_size) return ex_send_error(req, 400, "Send the autoload list");
@@ -357,6 +377,7 @@ static int save_request(const http_request_t *req, const char *body, size_t body
   rc = ex_write_json_atomic(CONFIG_PATH, &b);
   pthread_mutex_unlock(&config_lock);
   jw_free(&b);
+  if(!rc) refresh_state_after_save(c);
   free(c);
   if(rc) return ex_send_error(req, 500, "Could not save the autoload list");
   return ex_send_ok(req, "Saved");

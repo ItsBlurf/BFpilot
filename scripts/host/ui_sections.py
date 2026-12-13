@@ -85,6 +85,19 @@ for vp in VIEWPORTS:
             check(f"{vname} payloads/{tab} overflow", not o, o)
             page.screenshot(path=str(OUT / f"{vname}-payloads-{tab.lower()}.png"))
             res["payloads/" + tab] = {"axe": len(v), "overflow": o}
+        # Autoload: the status line follows the switch after Save, without a restart.
+        for turn_on, want in ((True, "The list is empty"), (False, "Autoload is off")):
+            page.set_checked('#sx-al-on', turn_on)
+            page.click('#section-host button:has-text("Save")')
+            try:
+                page.wait_for_function("t => document.getElementById('section-host').innerText.includes(t)",
+                                       arg=want, timeout=5000)
+                shown = True
+            except Exception:
+                shown = False
+            check(f"{vname} autoload status: {want}", shown)
+            if turn_on:
+                page.screenshot(path=str(OUT / f"{vname}-autoload-on.png"))
         # Settings: the GitHub-only DNS switch saves and can be turned back off.
         page.click('#sections [data-section="settings"]')
         page.wait_for_selector('#sx-gh-dns')
