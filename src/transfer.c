@@ -3098,6 +3098,17 @@ mkdir_handler(const http_request_t *req) {
 }
 
 
+/* A rename that only changes upper and lower case finds its own source there. */
+static int
+rename_target_taken(const char *src, const char *dst) {
+  struct stat from, to;
+  if(lstat(dst, &to) != 0) return errno == ENOENT ? 0 : -errno;
+  if(!strcasecmp(src, dst) && lstat(src, &from) == 0 &&
+     from.st_dev == to.st_dev && from.st_ino == to.st_ino) return 0;
+  return -EEXIST;
+}
+
+
 static int
 rename_handler(const http_request_t *req) {
   char src[1024], dst[1024];
@@ -3124,7 +3135,12 @@ rename_handler(const http_request_t *req) {
     if(rc == -ENOTSUP && bfpilot_io_network_path(src))
       return serve_error(req,409,"This FTP server has no safe rename without overwriting");
     if(rc)return serve_error(req,rc==-EEXIST?409:500,strerror(-rc));
-  } else if(rename(src, dst) != 0) return serve_error(req, 500, strerror(errno));
+  } else {
+    int taken = rename_target_taken(src, dst);
+    if(taken == -EEXIST) return serve_error(req, 409, "destination already exists");
+    if(taken) return serve_error(req, 500, strerror(-taken));
+    if(rename(src, dst) != 0) return serve_error(req, 500, strerror(errno));
+  }
   bfpilot_search_mark_stale("rename");
 
   json_buf_t b = {0};
@@ -6370,6 +6386,66 @@ ntfs_upload_request(const http_request_t *req, const char *upload_id, const char
 }
 #endif
 
+/* Tells the page which upload targets already exist, so it can ask first.
+ * The upload itself checks again. */
+int
+transfer_upload_check_request(const http_request_t *req, const char *initial_data,
+                              size_t initial_size, size_t content_size) {
+  char *body = NULL;
+  if(read_request_body(req, initial_data, initial_size, content_size,
+                       BFPILOT_DOWNLOAD_FORM_MAX_SIZE, &body) != 0)
+    return serve_error(req, errno == EFBIG ? 413 : 500, strerror(errno));
+  json_buf_t b = {0};
+  bfpilot_io_t *endpoint = NULL;
+  size_t index = 0, found = 0;
+  int failed = json_append(&b, "{\"ok\":true,\"existing\":[") != 0;
+  const char *cursor = body;
+  while(!failed && cursor && *cursor) {
+    const char *end = strchr(cursor, '&');
+    size_t size = end ? (size_t)(end - cursor) : strlen(cursor);
+    char path[1024];
+    struct stat st;
+    int rc = -EINVAL;
+    if(size > 5 && !strncmp(cursor, "path=", 5) && index < BFPILOT_DOWNLOAD_MAX_PATHS &&
+       !form_component_decode(cursor + 5, size - 5, path, sizeof(path)) &&
+       (bfpilot_path_decode_byte_tokens(path), path_is_safe(path))) {
+      if(!bfpilot_io_virtual_path(path)) rc = lstat(path, &st) == 0 ? 0 : -errno;
+      else {
+        /* One page sends one folder, so a single connection serves them all. */
+        rc = endpoint ? 0 : bfpilot_io_endpoint(path, &endpoint);
+        if(!rc) rc = bfpilot_io_lstat(endpoint, path, &st);
+      }
+    }
+    if(rc && rc != -ENOENT && rc != -ENOTDIR) {
+      bfpilot_io_end(endpoint);
+      free(b.data);
+      free(body);
+      return serve_error(req, rc == -EINVAL ? 400 : 500, strerror(-rc));
+    }
+    if(!rc) failed = json_appendf(&b, "%s{\"index\":%lu,\"file\":%s}", found++ ? "," : "",
+                                  (unsigned long)index, S_ISREG(st.st_mode) ? "true" : "false") != 0;
+    index++;
+    cursor = end ? end + 1 : NULL;
+  }
+  bfpilot_io_end(endpoint);
+  free(body);
+  if(failed || json_append(&b, "]}") != 0) {
+    free(b.data);
+    return -1;
+  }
+  return serve_owned(req, 200, b.data, b.len);
+}
+
+
+/* 0 when the upload may be published at this path. */
+static int
+upload_target_check(const char *path, int overwrite) {
+  struct stat st;
+  if(lstat(path, &st) != 0) return errno == ENOENT || errno == ENOTDIR ? 0 : -errno;
+  return overwrite && S_ISREG(st.st_mode) ? 0 : -EEXIST;
+}
+
+
 int
 transfer_upload_request(const http_request_t *req, const char *initial_data,
                         size_t initial_size, size_t content_size) {
@@ -6445,6 +6521,9 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     websrv_conn_set_keep_alive(0);
     return serve_error(req, 400, "invalid WebDAV replacement revision");
   }
+  char overwrite_text[4];
+  int overwrite = websrv_get_query_arg(req, "overwrite", overwrite_text, sizeof(overwrite_text)) &&
+                  !strcmp(overwrite_text, "1");
   snprintf(dir, sizeof(dir), "%s", dest);
   size_t dlen = strlen(dir);
   while(dlen > 1 && dir[dlen - 1] == '/') dir[--dlen] = 0;
@@ -6489,7 +6568,16 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   }
   if(bfpilot_io_virtual_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,
-                                  initial_size, content_size, unique_ftp, named_ftp, revision);
+                                  initial_size, content_size, unique_ftp, named_ftp, revision, overwrite);
+  int target_rc = upload_target_check(final_path, overwrite);
+  if(target_rc) {
+    const char *message = target_rc == -EEXIST ? "destination already exists" : strerror(-target_rc);
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, message);
+    /* Reading a large refused body would keep the sender busy for nothing. */
+    if(content_size > 1024 * 1024) websrv_conn_set_keep_alive(0);
+    else drain_body(req->fd, initial_size, content_size);
+    return serve_error(req, target_rc == -EEXIST ? 409 : 500, message);
+  }
   if(!job_begin("upload")) {
     upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
     drain_body(req->fd, initial_size, content_size);
@@ -6712,6 +6800,14 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     failure_errno = ECANCELED;
     snprintf(err, sizeof(err), "upload cancelled");
   }
+  if(!failed) {
+    target_rc = upload_target_check(final_path, overwrite);
+    if(target_rc) {
+      failed = 1;
+      failure_errno = -target_rc;
+      snprintf(err, sizeof(err), "%s", target_rc == -EEXIST ? "destination already exists" : strerror(-target_rc));
+    }
+  }
   if(!failed && rename(staging_path, final_path) != 0) {
     failed = 1;
     failure_errno = errno;
@@ -6758,7 +6854,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     else drain_body(req->fd, 0, remaining);
     local_upload_fail(upload_id, staging_path, saved_errno, err, sizeof(err));
     errno = saved_errno;
-    return serve_error(req, saved_errno == ENOSPC ? 507 : 500, err);
+    return serve_error(req, saved_errno == ENOSPC ? 507 : saved_errno == EEXIST ? 409 : 500, err);
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("upload");

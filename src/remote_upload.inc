@@ -50,7 +50,7 @@ static ssize_t stream_upload_source(void *out, size_t capacity, void *context) {
 static int remote_upload_request(const http_request_t *req, const char *upload_id,
                                   const char *dir, const char *final, const char *initial,
                                   size_t initial_size, size_t content_size, int unique_ftp,
-                                  int named_ftp, const char *revision) {
+                                  int named_ftp, const char *revision, int overwrite) {
   websrv_conn_set_keep_alive(0);
   if (!job_begin("upload")) {
     upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
@@ -92,7 +92,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   }
   if (!rc && !unique_ftp && !named_ftp) {
     int got = bfpilot_io_lstat(endpoint, final, &old);
-    if (!got) { exists = 1; if ((streamed && !*revision) || !S_ISREG(old.st_mode)) rc = -EEXIST; }
+    if (!got) { exists = 1; if ((streamed ? !*revision : !overwrite) || !S_ISREG(old.st_mode)) rc = -EEXIST; }
     else if (got != -ENOENT) rc = got;
   }
 #ifdef BFPILOT_ENABLE_NET_READ
@@ -275,7 +275,8 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
                           unique_ftp && rc == -ENOTSUP ? "Server-generated FTP upload is unavailable on this connection" :
                           *revision && rc == -ENOTSUP ? "This WebDAV connection did not confirm guarded replacement. Choose an unused filename." :
                           streamed && rc == -ENOTSUP ? "This connection cannot upload without risking replacement" :
-                          rc == -EAGAIN || rc == -ESTALE ? "upload destination changed during transfer" : strerror(-rc);
+                          rc == -EAGAIN || rc == -ESTALE ? "upload destination changed during transfer" :
+                          rc == -EEXIST ? "destination already exists" : strerror(-rc);
     job_end(-1, message);
     upload_receipt_update(upload_id, publication_unconfirmed ? UPLOAD_UNCONFIRMED : UPLOAD_FAILED,
                           message, published);

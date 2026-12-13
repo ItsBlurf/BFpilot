@@ -316,5 +316,52 @@ os.rmdir(FAN_JSON + ".tmp")
 s, _ = call("/api/settings/fan/restore", post=True)
 check(s == 200 and fan_saved()["enabled"] is False, "works again once saving works")
 
+# ---- uploads and renames never replace a file that was not asked about
+def upload(name, data, headers=None, **args):
+    url = BASE + "/api/fs/upload?" + urllib.parse.urlencode({"path": "/data/keep", "filename": name, **args})
+    req = urllib.request.Request(url, data=data, method="POST", headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+KEEP = os.path.join(FIX, "data/keep")
+read = lambda name: open(os.path.join(KEEP, name), "rb").read()
+s, _ = upload("save.dat", b"first")
+check(s == 200 and read("save.dat") == b"first", "new file uploads")
+s, j = upload("save.dat", b"second")
+check(s == 409 and j["error"] == "destination already exists" and read("save.dat") == b"first",
+      "an existing file is not replaced without asking")
+s, _ = upload("save.dat", b"second", overwrite=1)
+check(s == 200 and read("save.dat") == b"second", "a confirmed replacement works")
+os.makedirs(os.path.join(KEEP, "folder"), exist_ok=True)
+s, _ = upload("folder", b"x", overwrite=1)
+check(s == 409 and os.path.isdir(os.path.join(KEEP, "folder")), "a file never replaces a folder")
+body = urllib.parse.urlencode([("path", "/data/keep/new one&.dat"), ("path", "/data/keep/save.dat"),
+                               ("path", "/data/keep/folder"), ("path", "/data/none/x")]).encode()
+with urllib.request.urlopen(BASE + "/api/fs/upload/check", data=body, timeout=10) as r:
+    j = json.loads(r.read())
+check(j["existing"] == [{"index": 1, "file": True}, {"index": 2, "file": False}], f"upload check lists what exists ({j})")
+s, _ = upload("other.dat", b"other")
+s, j = call("/api/fs/rename", src="/data/keep/other.dat", dst="/data/keep/save.dat")
+check(s == 409 and read("save.dat") == b"second" and read("other.dat") == b"other",
+      "rename does not replace another file")
+s, _ = call("/api/fs/rename", src="/data/keep/other.dat", dst="/data/keep/Other.dat")
+check(s == 200 and read("Other.dat") == b"other", "rename can change upper and lower case")
+
+# ---- a page from another website cannot command BFpilot
+for label, headers, want in (
+        ("cross-site page", {"Sec-Fetch-Site": "cross-site"}, 403),
+        ("foreign origin", {"Origin": "http://example.com"}, 403),
+        ("sandboxed page", {"Origin": "null"}, 403),
+        ("foreign referer", {"Referer": "http://example.com/a"}, 403),
+        ("own origin", {"Origin": BASE}, 200),
+        ("own referer", {"Referer": BASE + "/"}, 200),
+        ("own page", {"Sec-Fetch-Site": "same-origin"}, 200)):
+    s, _ = upload("save.dat", b"third", headers=headers, overwrite=1)
+    check(s == want, f"{label} gets {want}")
+
 print(f"\n{len(failures)} failures")
 sys.exit(1 if failures else 0)

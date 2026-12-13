@@ -4479,7 +4479,7 @@
       return { state: 'unconfirmed' };
     }
 
-    function uploadOne(file, relPath, onProgress, destination, unique, revision, ftpPublish) {
+    function uploadOne(file, relPath, onProgress, destination, unique, revision, ftpPublish, overwrite) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         const random = window.crypto && typeof window.crypto.getRandomValues === 'function';
@@ -4489,6 +4489,7 @@
           '&filename=' + encodeURIComponent(file.name);
         if (relPath) url += '&relpath=' + encodeURIComponent(relPath);
         if (unique) url += '&unique=1';
+        if (overwrite) url += '&overwrite=1';
         if (ftpPublish) url += '&ftpPublish=1';
         if (revision) url += '&revision=' + encodeURIComponent(revision);
         if (uploadId) url += '&uploadId=' + uploadId;
@@ -4556,6 +4557,35 @@
       });
     }
 
+    /* Asks once about files that would be replaced.
+     * Returns the files to upload, or null when the user cancels. */
+    async function reviewUploadConflicts(uploads, destination) {
+      const existing = [];
+      const size = 500;
+      for (let start = 0; start < uploads.length; start += size) {
+        const form = new URLSearchParams();
+        for (const item of uploads.slice(start, start + size)) {
+          form.append('path', joinPath(item.relPath ? joinPath(destination, item.relPath) : destination, item.file.name));
+        }
+        const found = await postForm('/api/fs/upload/check', form);
+        for (const entry of found.existing) {
+          if (entry.file) existing.push(uploads[start + entry.index]);
+        }
+      }
+      if (!existing.length) return uploads;
+      const names = existing.slice(0, 5).map(item => displayFsText(item.file.name)).join('\n') +
+        (existing.length > 5 ? '\n…' : '');
+      if (confirm(formatText(existing.length === 1 ? 'This file already exists here:\n{names}\n\nReplace it?' :
+        '{count} files already exist here:\n{names}\n\nReplace them?', { count: existing.length, names }))) {
+        existing.forEach(item => { item.overwrite = true; });
+        return uploads;
+      }
+      const fresh = uploads.filter(item => !existing.includes(item));
+      if (fresh.length && confirm(formatText('Upload the other {count} file(s) and keep the existing ones?',
+        { count: fresh.length }))) return fresh;
+      return null;
+    }
+
     async function uploadFiles(files, uniqueDestination) {
       if (!files || !files.length || state.uploadBusy) return;
       if (!uniqueDestination && folderNotReady()) return;
@@ -4564,7 +4594,7 @@
         return;
       }
       if (!confirmShadowMountWrite(uniqueDestination || state.path, 'upload')) return;
-      const uploads = Array.from(files).map((item) => {
+      let uploads = Array.from(files).map((item) => {
         if (item && item.file) return item;
         const relative = item && item.webkitRelativePath ?
           item.webkitRelativePath.split('/').slice(0, -1).join('/') : '';
@@ -4580,6 +4610,18 @@
         'Upload to this FTP folder? The server may replace files with the same name.'
       ))) return;
       state.uploadBusy = true;
+      if (!destination.startsWith('/net/') && !ntfsUpload) {
+        try {
+          uploads = await reviewUploadConflicts(uploads, destination);
+        } catch (err) {
+          uploads = null;
+          toast('upload: ' + err.message, 'err');
+        }
+        if (!uploads) {
+          state.uploadBusy = false;
+          return;
+        }
+      }
       state.uploadAbort = false;
       state.uploadXhr = null;
       let ok = 0;
@@ -4620,7 +4662,7 @@
           const receipt = await uploadOne(file, relPath, (loaded) => {
             updateUploadJob(uploadedBytes + loaded, totalBytes, startedAt,
               index, uploads.length, file.name, failed, state.uploadAbort);
-          }, destination, Boolean(uniqueDestination), revision, ftpPublish);
+          }, destination, Boolean(uniqueDestination), revision, ftpPublish, uploads[index].overwrite);
           if (uniqueDestination) uniqueLocation = receipt.path || '';
           if (ntfsUpload && receipt.currentPath) destination = receipt.currentPath;
           if (receipt.previousPath) previousLocation = receipt.previousPath;

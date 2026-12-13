@@ -867,6 +867,10 @@ dispatch_request(const http_request_t *req, const char *initial_body,
       return transfer_upload_request(req, initial_body, initial_size,
                                      content_size);
     }
+    if(!strcmp(req->path, "/api/fs/upload/check")) {
+      return transfer_upload_check_request(req, initial_body, initial_size,
+                                           content_size);
+    }
     if(!strcmp(req->path, "/api/fs/text/save")) {
       return transfer_text_save_request(req, initial_body, initial_size,
                                         content_size);
@@ -922,6 +926,28 @@ dispatch_request(const http_request_t *req, const char *initial_body,
 typedef struct client_arg {
   int fd;
 } client_arg_t;
+
+
+/* A page from another website must not command BFpilot through the owner's
+ * browser. Programs that are not browsers send none of these headers. */
+static int
+foreign_page_request(const char *headers) {
+  char host[256], value[512];
+  if(header_value(headers, "Sec-Fetch-Site", value, sizeof(value)))
+    return strcmp(value, "same-origin") && strcmp(value, "none");
+  if(!header_value(headers, "Host", host, sizeof(host))) return 0;
+  const char *names[] = {"Origin", "Referer"};
+  for(int i = 0; i < 2; i++) {
+    if(!header_value(headers, names[i], NULL, 0)) continue;
+    if(!header_value(headers, names[i], value, sizeof(value))) return i == 0;
+    const char *from = strstr(value, "://");
+    if(!from) return i == 0 && value[0];
+    from += 3;
+    size_t size = strcspn(from, "/?#");
+    return size != strlen(host) || strncasecmp(from, host, size) != 0;
+  }
+  return 0;
+}
 
 
 static void *
@@ -1010,6 +1036,11 @@ client_thread(void *arg) {
       goto done;
     }
     memcpy(req.path, decoded_path, strlen(decoded_path) + 1);
+    if(!strncmp(req.path, "/api/", 5) && foreign_page_request(buf)) {
+      websrv_conn_set_keep_alive(0);
+      websrv_send_error_json(fd, 403, "Open BFpilot directly to use this");
+      goto done;
+    }
     if(!strcmp(req.method, "GET") &&
        (!strcmp(req.path, "/fs") || !strncmp(req.path, "/fs/", 4))) {
       if(!header_value(buf, "If-Range", NULL, 0))
