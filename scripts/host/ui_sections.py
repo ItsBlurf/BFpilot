@@ -86,12 +86,12 @@ for vp in VIEWPORTS:
             page.screenshot(path=str(OUT / f"{vname}-payloads-{tab.lower()}.png"))
             res["payloads/" + tab] = {"axe": len(v), "overflow": o}
         # Autoload: the status line follows the switch after Save, without a restart.
-        for turn_on, want in ((True, "The list is empty"), (False, "Autoload is off")):
+        for turn_on, want in ((True, "On The list is empty"), (False, "Off Autoload is off")):
             page.set_checked('#sx-al-on', turn_on)
             page.click('#section-host button:has-text("Save")')
             try:
-                page.wait_for_function("t => document.getElementById('section-host').innerText.includes(t)",
-                                       arg=want, timeout=5000)
+                page.wait_for_function("""t => [...document.querySelectorAll('#section-host .sx-bar-top')]
+                    .some(e => e.innerText.replace(/\\s+/g, ' ').trim() === t)""", arg=want, timeout=5000)
                 shown = True
             except Exception:
                 shown = False

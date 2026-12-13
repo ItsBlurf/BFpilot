@@ -529,6 +529,7 @@
           await post('/api/payloads/autoload/save', null, { enabled: cfg.enabled, entries: cfg.entries.map(e => ({ name: e.name, delay_ms: e.delay_ms, enabled: e.enabled !== false })) });
           BF.toast(t('Saved'));
           refreshPayCounts();
+          tick();
         } catch (e) { fail(e); }
       }, 'primary'),
       button(t('Run now'), async () => { try { BF.toast((await post('/api/payloads/autoload/run')).message); } catch (e) { fail(e); } })]);
