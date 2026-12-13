@@ -2,8 +2,10 @@
  * BFpilot - the user's own settings, finish notices, console facts and cache.
  * Routes under /api/settings/: prefs, console, cache/clear.
  *
- * Settings /data/BFpilot/settings.json  {"notify_jobs":bool,"text_size":"normal"}
+ * Settings /data/BFpilot/settings.json
+ *   {"notify_jobs":bool,"fullscreen":bool,"text_size":"normal"}
  * text_size is the console browser's choice; other devices keep their own.
+ * fullscreen: the page the home screen opens moves to fullscreen by itself.
  */
 #pragma once
 

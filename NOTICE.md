@@ -84,6 +84,14 @@ code for them is written from scratch; no source is copied.
   the fan target device interface.
 - [strongt1me/ps5-cooling-system-center-pro](https://github.com/strongt1me/ps5-cooling-system-center-pro)
   (GPLv3): the published measurements showing which SoC sensor follows the GPU.
+- [owendswang/ps5-web-browser-fullscreen](https://github.com/owendswang/ps5-web-browser-fullscreen)
+  (GPLv3): the first public fullscreen browser on the PS5, and that it can be
+  done by changing the system menu while it runs. BFpilot does it differently:
+  it opens its page through the menu's own link and finds the five numbers it
+  changes by the code around them. None of that project's code was read or used.
+- [Hermes](https://github.com/facebook/hermes) (MIT, Meta Platforms) and
+  [hermes-dec](https://github.com/P1sec/hermes-dec) (AGPLv3, P1 Security):
+  used while studying the menu's script on a PC; not part of BFpilot.
 
 These projects are credited as the original public work in areas BFpilot
 also implements, following the credits in

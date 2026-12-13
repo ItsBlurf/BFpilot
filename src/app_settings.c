@@ -30,7 +30,7 @@
 
 static const char *const text_sizes[] = {"normal", "large", "xlarge", NULL};
 
-typedef struct { int notify_jobs; char text_size[12]; } prefs_t;
+typedef struct { int notify_jobs, fullscreen; char text_size[12]; } prefs_t;
 
 static pthread_mutex_t prefs_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -42,6 +42,7 @@ static int text_size_ok(const char *value) {
 /* A missing or damaged file means the defaults. */
 static void prefs_load(prefs_t *p) {
   p->notify_jobs = 1;
+  p->fullscreen = 0;
   snprintf(p->text_size, sizeof(p->text_size), "normal");
   char *text = NULL;
   size_t size = 0;
@@ -50,11 +51,18 @@ static void prefs_load(prefs_t *p) {
   if(!jl_parse(&d, text, size, 32)) {
     char value[12];
     p->notify_jobs = jl_get_bool(&d, jl_root(&d), "notify_jobs", 1);
+    p->fullscreen = jl_get_bool(&d, jl_root(&d), "fullscreen", 0);
     if(!jl_get_string(&d, jl_root(&d), "text_size", value, sizeof(value)) && text_size_ok(value))
       snprintf(p->text_size, sizeof(p->text_size), "%s", value);
   }
   jl_free(&d);
   free(text);
+}
+
+/* The opening brace and "ok" are the caller's. */
+static void prefs_write(jw_buf *b, const prefs_t *p) {
+  jw_fmt(b, "\"notify_jobs\":%s,\"fullscreen\":%s,\"text_size\":\"%s\"}", p->notify_jobs ? "true" : "false",
+         p->fullscreen ? "true" : "false", p->text_size);
 }
 
 static int prefs_request(const http_request_t *req) {
@@ -63,7 +71,8 @@ static int prefs_request(const http_request_t *req) {
   prefs_load(&p);
   pthread_mutex_unlock(&prefs_lock);
   jw_buf b = {0};
-  jw_fmt(&b, "{\"ok\":true,\"notify_jobs\":%s,\"text_size\":\"%s\"}", p.notify_jobs ? "true" : "false", p.text_size);
+  jw_raw(&b, "{\"ok\":true,");
+  prefs_write(&b, &p);
   return ex_send_json(req, 200, &b);
 }
 
@@ -72,16 +81,18 @@ static int prefs_save_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
   char size[12] = "";
   int has_size = ex_arg(req, "text_size", size, sizeof(size));
-  long long notify = ex_arg_int(req, "notify_jobs", -1);
-  if((has_size && !text_size_ok(size)) || (!has_size && notify < 0))
+  long long notify = ex_arg_int(req, "notify_jobs", -1), fullscreen = ex_arg_int(req, "fullscreen", -1);
+  if((has_size && !text_size_ok(size)) || (!has_size && notify < 0 && fullscreen < 0))
     return ex_send_error(req, 400, "Unknown setting");
   prefs_t p;
   pthread_mutex_lock(&prefs_lock);
   prefs_load(&p);
   if(has_size) snprintf(p.text_size, sizeof(p.text_size), "%s", size);
   if(notify >= 0) p.notify_jobs = notify != 0;
+  if(fullscreen >= 0) p.fullscreen = fullscreen != 0;
   jw_buf b = {0};
-  jw_fmt(&b, "{\"notify_jobs\":%s,\"text_size\":\"%s\"}", p.notify_jobs ? "true" : "false", p.text_size);
+  jw_raw(&b, "{");
+  prefs_write(&b, &p);
   int rc = ex_write_json_atomic(SETTINGS_PATH, &b);
   pthread_mutex_unlock(&prefs_lock);
   jw_free(&b);

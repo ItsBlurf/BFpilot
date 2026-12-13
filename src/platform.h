@@ -43,6 +43,14 @@ int bfpilot_platform_firmware(char *out, size_t size);
 /* Model name, for example "CFI-1216A". */
 int bfpilot_platform_model(char *out, size_t size);
 
+/* ---- system menu (SceShellUI), for fullscreen.c ---- */
+/* The menu's largest private memory range, where its scripts are loaded. */
+int bfpilot_platform_menu_heap(int pid, uint64_t *start, uint64_t *end);
+int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size);
+int bfpilot_platform_menu_write(int pid, uint64_t address, const void *data, size_t size);
+/* Opens a system link, as the menu itself does, for the user on the TV. */
+int bfpilot_platform_open_uri(const char *uri);
+
 /* ---- processes ---- */
 typedef struct bfpilot_proc {
   int pid;

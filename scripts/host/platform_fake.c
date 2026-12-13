@@ -202,6 +202,56 @@ int sceKernelSendNotificationRequest(int device, void *request, size_t size, int
   return 0;
 }
 
+/* ---- system menu ----
+ * menu.bin is its memory, from MENU_BASE on; uri.log every opened link, and
+ * menu-at-open.bin the memory as it was then. */
+
+#define MENU_BASE 0x200e00000ull
+
+static int menu_io(uint64_t address, void *out, const void *in, size_t size) {
+  char p[512];
+  fake_path(p, sizeof(p), "menu.bin");
+  FILE *f = fopen(p, in ? "r+b" : "rb");
+  if(!f || address < MENU_BASE || fseek(f, (long)(address - MENU_BASE), SEEK_SET)) { if(f) fclose(f); return -EFAULT; }
+  size_t done = in ? fwrite(in, 1, size, f) : fread(out, 1, size, f);
+  fclose(f);
+  return done == size ? 0 : -EFAULT;
+}
+
+int bfpilot_platform_menu_heap(int pid, uint64_t *start, uint64_t *end) {
+  char p[512];
+  struct stat st;
+  (void)pid;
+  fake_path(p, sizeof(p), "menu.bin");
+  if(stat(p, &st)) return -ENOENT;
+  *start = MENU_BASE;
+  *end = MENU_BASE + (uint64_t)st.st_size;
+  return 0;
+}
+
+int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size) {
+  (void)pid;
+  return menu_io(address, out, NULL, size);
+}
+
+int bfpilot_platform_menu_write(int pid, uint64_t address, const void *data, size_t size) {
+  (void)pid;
+  fake_log("menu_writes.log", "%llx %zu", (unsigned long long)(address - MENU_BASE), size);
+  if(fake_exists("menu_readonly")) return -EPERM;
+  return menu_io(address, NULL, data, size);
+}
+
+int bfpilot_platform_open_uri(const char *uri) {
+  char from[512], to[512], command[1100];
+  fake_log("uri.log", "%s", uri);
+  if(fake_exists("uri_fail")) return -EREMOTEIO;
+  fake_path(from, sizeof(from), "menu.bin");
+  fake_path(to, sizeof(to), "menu-at-open.bin");
+  snprintf(command, sizeof(command), "cp --sparse=always '%s' '%s' 2>/dev/null", from, to);
+  if(system(command)) return 0;
+  return 0;
+}
+
 /* ---- processes ---- */
 
 typedef struct {

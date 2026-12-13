@@ -21,6 +21,10 @@
 #include <sys/user.h>
 #include <unistd.h>
 
+#include <ps5/kernel.h>
+#include <ps5/mdbg.h>
+
+#include "kernel_guard.h"
 #include "pkg_worker_client.h"
 
 #define ICC_FAN_DEVICE "/dev/icc_fan"
@@ -110,6 +114,76 @@ int bfpilot_platform_model(char *out, size_t size) {
   name[sizeof(name) - 1] = 0;
   snprintf(out, size, "%.60s", name);
   return 0;
+}
+
+int bfpilot_platform_menu_heap(int pid, uint64_t *start, uint64_t *end) {
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, pid};
+  size_t size = 0;
+  if(sysctl(mib, 4, NULL, &size, NULL, 0) < 0) return -errno;
+  size += size / 4 + 4096; /* the menu keeps mapping while we ask */
+  char *map = malloc(size);
+  if(!map) return -ENOMEM;
+  if(sysctl(mib, 4, map, &size, NULL, 0) < 0) { int e = errno; free(map); return -e; }
+  *start = *end = 0;
+  const size_t needed = offsetof(struct kinfo_vmentry, kve_protection) + sizeof(int);
+  for(size_t off = 0; off + needed <= size;) {
+    const struct kinfo_vmentry *e = (const struct kinfo_vmentry *)(map + off);
+    if(e->kve_structsize < (int)needed) break;
+    if((e->kve_type == KVME_TYPE_DEFAULT || e->kve_type == KVME_TYPE_SWAP) &&
+       e->kve_protection == (KVME_PROT_READ | KVME_PROT_WRITE) && e->kve_end - e->kve_start > *end - *start) {
+      *start = e->kve_start;
+      *end = e->kve_end;
+    }
+    off += (size_t)e->kve_structsize;
+  }
+  free(map);
+  return *end ? 0 : -ENOENT;
+}
+
+int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size) {
+  bfpilot_kernel_begin();
+  errno = 0;
+  int rc = mdbg_copyout(pid, (intptr_t)address, out, size) ? -(errno ? errno : EIO) : 0;
+  bfpilot_kernel_end();
+  return rc;
+}
+
+int bfpilot_platform_menu_write(int pid, uint64_t address, const void *data, size_t size) {
+  bfpilot_kernel_begin();
+  errno = 0;
+  int rc = mdbg_copyin(pid, data, (intptr_t)address, size) ? -(errno ? errno : EIO) : 0;
+  bfpilot_kernel_end();
+  return rc;
+}
+
+int sceKernelLoadStartModule(const char *path, size_t args, const void *argp, uint32_t flags, void *option, int *result);
+/* Only fullscreen needs these libraries, so they load on its first use. */
+static int system_functions(const char *library, const char *const names[2], intptr_t found[2]) {
+  int module = sceKernelLoadStartModule(library, 0, NULL, 0, NULL, NULL);
+  if(module <= 0) return -ENOENT;
+  bfpilot_kernel_begin();
+  for(int i = 0; i < 2; i++) found[i] = kernel_dynlib_dlsym(-1, (uint32_t)module, names[i]);
+  bfpilot_kernel_end();
+  return found[0] && found[1] ? 0 : -ENOENT;
+}
+
+int bfpilot_platform_open_uri(const char *uri) {
+  static const char *const user_names[2] = {"sceUserServiceInitialize", "sceUserServiceGetForegroundUser"};
+  static const char *const link_names[2] = {"sceShellUIUtilInitialize", "sceShellUIUtilLaunchByUri"};
+  static intptr_t user[2], link[2]; /* fullscreen.c lets one caller in at a time */
+  struct { uint32_t size; int32_t user; } param = {sizeof(param), -1};
+  if(!link[1]) {
+    intptr_t f[2];
+    int rc = system_functions("/system/common/lib/libSceUserService.sprx", user_names, user);
+    if(!rc) rc = system_functions("/system_ex/common_ex/lib/libSceShellUIUtil.sprx", link_names, f);
+    if(rc) return rc;
+    (void)((int (*)(const void *))user[0])(NULL); /* refuses harmlessly when already started */
+    if(((int (*)(void))f[0])() < 0) return -EREMOTEIO;
+    link[0] = f[0];
+    link[1] = f[1];
+  }
+  if(((int (*)(int32_t *))user[1])(&param.user) < 0) return -ESRCH;
+  return ((int (*)(const char *, const void *))link[1])(uri, &param) < 0 ? -EREMOTEIO : 0;
 }
 
 /* The console's kinfo_proc matches the SDK layout for these fields; check the

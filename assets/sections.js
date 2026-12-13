@@ -836,7 +836,7 @@
     const fanBox = h('div', { class: 'sx-panel' });
     const temps = h('dl', { class: 'sx-kv' });
     const dnsBox = h('div', { class: 'sx-panel' });
-    const textBox = h('div', { class: 'sx-panel' }), noticeBox = h('div', { class: 'sx-panel' });
+    const textBox = h('div', { class: 'sx-panel' }), noticeBox = h('div', { class: 'sx-panel' }), fullBox = h('div', { class: 'sx-panel' });
     const info = h('dl', { class: 'sx-kv' }), cacheSize = h('strong');
     const scroll = paneParts(f.pane, [h('h2', { text: t('Settings'), style: 'margin:0' })]);
     function drawText() {
@@ -864,7 +864,7 @@
       cacheSize.textContent = c.cache ? BF.shortSize(c.cache) : t('empty');
     }
     drawText();
-    put(scroll, h('div', { class: 'sx-grid' }, textBox, noticeBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures and fan') }), temps,
+    put(scroll, h('div', { class: 'sx-grid' }, textBox, fullBox, noticeBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures and fan') }), temps,
       note(t('The PS5 does not name its GPU sensor. BFpilot shows the one that follows the GPU closest.'))),
       h('div', { class: 'sx-panel' }, h('h3', { text: t('Console') }), info), fanBox, dnsBox,
       h('div', { class: 'sx-panel' }, h('h3', { text: t('Cache') }),
@@ -926,15 +926,19 @@
     const [prefs] = await Promise.all([get('/api/settings/prefs').catch(() => null), drawInfo(), tick()]);
     if (!alive()) return;
     if (prefs) {
-      const on = h('input', { type: 'checkbox', id: 'sx-notify', checked: prefs.notify_jobs });
-      on.addEventListener('change', async () => {
-        try { await post('/api/settings/prefs', { notify_jobs: on.checked ? 1 : 0 }); BF.toast(t('Saved')); }
-        catch (e) { on.checked = !on.checked; fail(e); }
-      });
-      put(noticeBox, h('h3', { text: t('PS5 notifications') }), h('label', { for: 'sx-notify' }, on, t('Tell me when a long job finishes')),
-        h('div', { style: 'height:calc(8px * var(--ts))' }),
-        note(t('Copying, moving, deleting, extracting and payload downloads that take 15 seconds or more, and autoload.')));
-    } else noticeBox.remove();
+      const toggle = (box, title, name, id, label, about) => {
+        const on = h('input', { type: 'checkbox', id, checked: prefs[name] });
+        on.addEventListener('change', async () => {
+          try { await post('/api/settings/prefs', { [name]: on.checked ? 1 : 0 }); BF.toast(t('Saved')); }
+          catch (e) { on.checked = !on.checked; fail(e); }
+        });
+        put(box, h('h3', { text: title }), h('label', { for: id }, on, label), h('div', { style: 'height:calc(8px * var(--ts))' }), note(about));
+      };
+      toggle(fullBox, t('Fullscreen'), 'fullscreen', 'sx-full', t('Open BFpilot in fullscreen on the PS5'),
+        t('For the BFpilot icon on the home screen. The button next to Exit switches between fullscreen and the normal window at any time.'));
+      toggle(noticeBox, t('PS5 notifications'), 'notify_jobs', 'sx-notify', t('Tell me when a long job finishes'),
+        t('Copying, moving, deleting, extracting and payload downloads that take 15 seconds or more, and autoload.'));
+    } else { fullBox.remove(); noticeBox.remove(); }
     every(2000, tick);
     every(30000, drawInfo);
   }

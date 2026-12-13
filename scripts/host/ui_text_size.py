@@ -77,7 +77,7 @@ for screen in SCREENS:
     wide = width > 760
     for size, factor in SIZES.items():
         tag = f"{name} {size}"
-        page.goto(URL, wait_until="load")
+        page.goto(URL + ("?fullscreen=1" if name == "ps5-1080" else ""), wait_until="load")
         page.wait_for_selector("#list .file-row")
         open_section(page, "settings")
         page.wait_for_selector(".sx-chips button")

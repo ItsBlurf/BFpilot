@@ -631,6 +631,13 @@
     .ps5 .shell { grid-template-columns: calc(150px * var(--ts)) minmax(0, 1fr) calc(272px * var(--ts)); padding: calc(10px * var(--ts)); gap: calc(10px * var(--ts)); }
     .ps5 .brand { width: calc(38px * var(--ts)); height: calc(38px * var(--ts)); }
     .ps5 .title > h1 { font-size: calc(16px * var(--ts)); }
+    /* The TV has one more button, and uses its whole width. */
+    .ps5 .top-inner { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto auto; }
+    .ps5 .top-inner, .ps5 .shell, .ps5 .section-host { width: 100%; }
+    #fullscreen { display: inline-flex; align-items: center; justify-content: center; padding: 0 calc(8px * var(--ts)); }
+    #fullscreen[hidden], .w-small #fullscreen { display: none; }
+    #fullscreen svg { width: calc(16px * var(--ts)); height: calc(16px * var(--ts)); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    html:not(.full) #fullscreen .shrink, .full #fullscreen .grow { display: none; }
     .ps5 .chk-col input { width: calc(16px * var(--ts)); height: calc(16px * var(--ts)); min-height: 0; }
 
     /* Sections (0.5.0): Files stays the default view; others load on first open. */
@@ -979,8 +986,9 @@
     /* Header in two rows; drives keep one line each. */
     .w-mid .storage-summary .storage-item-btn { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .w-head .top-inner { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; }
+    .ps5.w-head .top-inner { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto; }
     .w-head .sections { grid-row: 2; grid-column: 1 / -1; }
-    .w-small .top-inner {
+    .w-small .top-inner, .ps5.w-small .top-inner {
       grid-template-columns: auto minmax(0, 1fr) auto auto;
     }
     .w-small .brand { grid-row: 1; grid-column: 1; }
@@ -1229,6 +1237,9 @@
       <div class="status" id="status"><span class="dot"></span><span>Connecting</span></div>
       <button id="job-results" type="button" title="View latest operation results">Results</button>
       <button id="view-logs" class="button" title="View System Logs">Logs</button>
+      <button id="fullscreen" type="button" title="Fullscreen" aria-label="Fullscreen" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path class="grow" d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/><path class="shrink" d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg>
+      </button>
       <button id="terminate-top" class="danger" title="Terminate Payload">Exit</button>
     </div>
   </header>
@@ -5587,6 +5598,55 @@
     }
     uiEvent(`viewport ${window.innerWidth}x${window.innerHeight} dpr=${window.devicePixelRatio || 1} gamepad=${navigator.getGamepads ? 'api' : 'none'}`);
 
+    /* ---- Fullscreen: BFpilot asks the PS5 to open this page again, without
+       the browser around it or back in it. The address says which one it is:
+       /?fullscreen=1&view=settings#/folder */
+    const pageMode = /[?&]fullscreen=([01])/.exec(window.location.search);
+    const FULL = Boolean(pageMode && pageMode[1] === '1');
+    let openingFullscreen = false;
+    async function postFullscreen(route) {
+      const response = await fetch('/api/settings/fullscreen' + route,
+        { method: 'POST', cache: 'no-store', headers: { 'X-BFpilot-Action': 'extras' } });
+      const body = await response.json().catch(() => ({}));
+      if (!body.ok) throw new Error(body.error || ('HTTP ' + response.status));
+    }
+    async function setFullscreen(on) {
+      if (openingFullscreen) return;
+      if (state.uploadBusy) { toast(formatText('Wait until the upload has finished'), 'err'); return; }
+      openingFullscreen = true;
+      el('fullscreen').disabled = true;
+      try {
+        await postFullscreen('?' + new URLSearchParams({ on: on ? 1 : 0, view: currentSection,
+          path: state.historyReady ? state.path : '' })); // not loaded yet: the new page knows the last folder
+      } catch (err) {
+        toast(formatText(err.message), 'err');
+      }
+      openingFullscreen = false;
+      el('fullscreen').disabled = false;
+    }
+    function startFullscreen() {
+      if (!IS_PS5_BROWSER) return;
+      const button = el('fullscreen'), label = formatText(FULL ? 'Exit fullscreen' : 'Fullscreen');
+      document.documentElement.classList.toggle('full', FULL);
+      button.title = label;
+      button.setAttribute('aria-label', label);
+      button.hidden = false;
+      button.addEventListener('click', () => setFullscreen(!FULL));
+      if (pageMode) {
+        postFullscreen('/ready').catch(() => {}); // the PS5 has read the window size
+        const view = /[?&]view=([a-z]+)/.exec(window.location.search);
+        if (view) showSection(view[1]);
+      }
+      // The console's browser may drop its own storage, so BFpilot keeps these.
+      api('/api/settings/prefs').then((prefs) => {
+        window.BFText.set(prefs.text_size);
+        if (!prefs.fullscreen || pageMode) return;
+        // Once only: reloading this page must not open fullscreen again.
+        window.history.replaceState(window.history.state, '', '?fullscreen=0' + window.location.hash);
+        setFullscreen(true);
+      }).catch(() => {});
+    }
+
     /* ---- Sections ---------------------------------------------------- */
     const SECTIONS = ['files', 'packages', 'payloads', 'storage', 'settings'];
     let currentSection = 'files';
@@ -6385,6 +6445,8 @@
 
       requestAnimationFrame(pollGamepad);
 
+      startFullscreen();
+
       await placesReady;
       const initialPath = historyPath() || readSavedPath() || state.path;
       let loaded = await loadDirectory(initialPath);
@@ -6394,9 +6456,6 @@
       if (!state.placesTimer) {
         state.placesTimer = setInterval(() => refreshPlaces(true), 8000);
       }
-
-      // The console's browser may drop its own storage, so BFpilot keeps that choice.
-      if (IS_PS5_BROWSER) api('/api/settings/prefs').then((prefs) => window.BFText.set(prefs.text_size)).catch(() => {});
 
       api('/api/status').then((info) => {
         const status = el('status');

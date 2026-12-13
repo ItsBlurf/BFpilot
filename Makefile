@@ -132,7 +132,7 @@ WEB_SRCS += src/appinst_direct.c
 # 0.5.0 extras: Payloads, Running, Packages, Storage, Settings.
 WEB_SRCS += src/platform_ps5.c src/json_lite.c src/extras_util.c src/extras_routes.c
 WEB_SRCS += src/processes.c src/payloads.c src/autoload.c src/version_compare.c
-WEB_SRCS += src/titles.c src/storage.c src/packages.c src/settings_system.c src/app_settings.c
+WEB_SRCS += src/titles.c src/storage.c src/packages.c src/settings_system.c src/app_settings.c src/fullscreen.c
 ifeq ($(BFPILOT_HTTPS),1)
 WEB_SRCS += src/https_fetch.c src/github_dns.c src/payload_catalog.c
 endif
