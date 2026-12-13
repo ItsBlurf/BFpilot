@@ -3492,6 +3492,7 @@
           el('folder-filter').value = state.folderFilter;
         }
         state.folderEntries = sortEntries(data.entries || []);
+        if (data.skipped) toast(formatText('{count} item(s) in this folder could not be read', { count: data.skipped }), 'err');
         applyFolderFilter();
         state.focusedIndex = 0;
         state.selected.clear();
@@ -3608,6 +3609,7 @@
         }
       }
       let completed = true;
+      state.pageQueue = entries.length > 1;
       for (const entry of entries) {
         const source = entryPath(entry);
         try {
@@ -3673,6 +3675,7 @@
           }
         }
       }
+      state.pageQueue = false;
 
       if (ntfsTarget && viewedTarget && cleanPath(target) !== cleanPath(state.path))
         await openPath(target, { historyMode: 'replace' });
@@ -4389,9 +4392,12 @@
       } catch (err) { el('archive-message').textContent = err.message; }
       finally { el('archive-start').disabled = false; }
     }
-    async function extractSelected() {
+    function extractSelected() {
+      extractArchives(selectedEntries());
+    }
+
+    function extractArchives(entries) {
       archiveRetryBatch = '';
-      const entries = selectedEntries();
       if (!entries.length || entries.length > 2048 || entries.some(entry => entry.dir || entry.virtual || !isArchiveName(entry.name))) {
         toast(formatText('Select up to 2048 supported archive files'), 'err');
         return;
@@ -4424,6 +4430,7 @@
       const ntfs = state.networkProtocol === 'ntfs';
       const folder = state.path;
       let current = '';
+      state.pageQueue = paths.length > 1;
       for (const path of paths) {
         try {
           if (ntfs) {
@@ -4444,6 +4451,7 @@
           break;
         }
       }
+      state.pageQueue = false;
       if (ntfs && current && state.path === folder) {
         await openPath(current, { historyMode: 'replace' });
         return;
@@ -5175,6 +5183,7 @@
 
       let ok = 0;
       let fail = 0;
+      state.pageQueue = chmodCurrentEntries.length > 1;
       for (const entry of chmodCurrentEntries) {
         try {
           const res = await api(
@@ -5188,6 +5197,7 @@
           fail++;
         }
       }
+      state.pageQueue = false;
       applyBtn.disabled = false;
       applyBtn.textContent = formatText('Apply Permissions');
       closeChmodModal();
@@ -5385,6 +5395,8 @@
         openEditor(next);
       } else if (canViewImage(item)) {
         openImageViewer(next);
+      } else if (isArchiveName(item.name) && !item.virtual && !state.readOnly && !next.startsWith('/smb/')) {
+        extractArchives([item]);
       } else {
         window.open(fileUrl(next), '_blank');
       }
@@ -5976,6 +5988,12 @@
         });
       });
       el('open-folder').addEventListener('click', openSelectedFolder);
+      /* The page sends these items one by one, so leaving it stops the rest. */
+      window.addEventListener('beforeunload', event => {
+        if (!state.uploadBusy && !state.pageQueue) return;
+        event.preventDefault();
+        event.returnValue = '';
+      });
       el('chmod').addEventListener('click', chmodSelected);
       el('extract').addEventListener('click', extractSelected);
       el('archive-form').addEventListener('submit', startArchiveBatch);

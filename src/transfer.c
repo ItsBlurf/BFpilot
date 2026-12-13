@@ -1546,6 +1546,24 @@ ntfs_import_worker(struct copy_arg *a) {
 }
 #endif
 
+/* Some USB drives briefly report "not found" for an item that is there.
+ * Try once more, but only when a second look confirms the move is possible. */
+static int
+rename_retrying_not_found(const char *src, const char *parent, const char *dst) {
+  if(rename(src, dst) == 0) return 0;
+  if(errno != ENOENT) return -1;
+  struct stat st;
+  usleep(200000);
+  if(lstat(src, &st) == 0 && stat(parent, &st) == 0 && S_ISDIR(st.st_mode) &&
+     lstat(dst, &st) != 0 && errno == ENOENT) {
+    bfpilot_log("transfer move: false not-found, trying once more src=%s", src);
+    return rename(src, dst);
+  }
+  errno = ENOENT;
+  return -1;
+}
+
+
 static void *
 copy_worker(void *arg) {
   struct copy_arg *a = arg;
@@ -1661,7 +1679,7 @@ copy_worker(void *arg) {
       free(a);
       return NULL;
     }
-    if(rename(a->src, final_dst) == 0) {
+    if(rename_retrying_not_found(a->src, a->dst, final_dst) == 0) {
       /* A same-device rename does not read/copy the tree or invent counts. */
       job_set_current("Moved by atomic rename");
       bfpilot_search_mark_stale(a->is_move ? "move" : "copy");
@@ -2184,6 +2202,7 @@ list_request(const http_request_t *req) {
 
   int first = 1;
   int error = 0;
+  unsigned long skipped = 0;
   for(;;) {
     errno = 0;
     struct dirent *ent = readdir(d);
@@ -2193,10 +2212,18 @@ list_request(const http_request_t *req) {
     }
     if(!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
     char full[1024];
-    if(join_path_checked(full, sizeof(full), path, ent->d_name) != 0) continue;
+    if(join_path_checked(full, sizeof(full), path, ent->d_name) != 0) {
+      skipped++;
+      continue;
+    }
     struct stat st;
     if(bfpilot_fs_fstatat(dirfd(d), ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
       if(errno == ENOENT) continue;
+      /* A failing drive must not be read further. Other errors concern one item. */
+      if(errno != EIO && errno != ESTALE && errno != EBADF && errno != EFAULT) {
+        skipped++;
+        continue;
+      }
       error = errno;
       break;
     }
@@ -2220,7 +2247,7 @@ list_request(const http_request_t *req) {
     free(b.data);
     return serve_error(req, 500, strerror(error));
   }
-  if(json_append(&b, "]}") != 0) {
+  if(json_appendf(&b, "],\"skipped\":%lu}", skipped) != 0) {
     free(b.data);
     return -1;
   }
