@@ -6227,14 +6227,27 @@
       if (!confirm(formatText('Terminate BFpilot now?\n\nThis will safely exit the payload and return to the PS5 home screen.'))) {
         return;
       }
+      const label = btn ? btn.textContent : '';
       if (btn) {
         btn.disabled = true;
         btn.textContent = formatText('Exiting...');
       }
 
+      const stop = (force) => fetch('/api/control/shutdown?token=bs5fm-local-reload' +
+        (force ? '&force=1' : ''), { method: 'POST' });
       try {
-        await fetch('/api/control/shutdown?token=bs5fm-local-reload&force=1', { method: 'POST' });
-      } catch (e) {}
+        let response = await stop(false);
+        if (response.status === 409) {
+          const reason = ((await response.json().catch(() => ({}))).error) || formatText('BFpilot is busy');
+          const force = confirm(formatText(reason) + '\n\n' + formatText('Exit anyway? Unfinished work will stop.'));
+          response = force ? await stop(true) : null;
+        }
+        if (!response || !response.ok) {
+          if (response) alert(formatText('BFpilot could not exit. Try again.'));
+          if (btn) { btn.disabled = false; btn.textContent = label; }
+          return;
+        }
+      } catch (e) { /* the connection can close before the answer arrives */ }
 
       try {
         window.location.href = 'psbase:shell?c=play_go_resume';

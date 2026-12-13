@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Host test for Exit and reload while other requests are active.
+
+Usage: test_shutdown.py BIN FIXTURE_ROOT REPO (starts the server itself)
+"""
+import json
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+BIN, FIX, REPO = sys.argv[1:4]
+BASE = "http://127.0.0.1:5905"
+TOKEN = "/api/control/shutdown?token=bs5fm-local-reload"
+failures = []
+servers = []
+
+
+def check(cond, label):
+    print(("ok   " if cond else "FAIL ") + label, flush=True)
+    if not cond:
+        failures.append(label)
+
+
+def get(path, post=False, timeout=10):
+    request = urllib.request.Request(BASE + path, data=b"" if post else None)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def status():
+    try:
+        code, answer = get("/api/status", timeout=2)
+        return answer if code == 200 else None  # 409 while it shuts down
+    except (OSError, ValueError):
+        return None
+
+
+def spawn():
+    servers.append(subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, FIX,
+                                     f"/tmp/bfextras/shutdown-{len(servers)}.log"]))
+    return servers[-1]
+
+
+def wait(test, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        value = test()
+        if value:
+            return value
+        time.sleep(0.05)
+    return None
+
+
+def stalled_request():
+    """A request that stays active: the body never arrives."""
+    s = socket.create_connection(("127.0.0.1", 5905))
+    s.sendall(b"POST /api/fs/upload?path=/data/stalled.bin HTTP/1.1\r\nHost: x\r\n"
+              b"X-BFpilot-Action: extras\r\nContent-Length: 1000000\r\n\r\nabc")
+    time.sleep(0.4)
+    return s
+
+
+subprocess.run(["pkill", "-x", "bfpilot-host"])
+time.sleep(0.5)
+first = spawn()
+check(wait(status, 10), "server started")
+time.sleep(6)  # let startup work finish
+
+held = stalled_request()
+began = time.time()
+code, answer = get(TOKEN, post=True)
+took = time.time() - began
+check(code == 409 and "active" in answer.get("error", ""), f"Exit refused while a request runs ({answer})")
+check(0.4 < took < 0.95, f"refusal fits the reload timeout ({took:.2f} s)")
+check(status() is not None, "server works again after a refused Exit")
+began = time.time()
+code, answer = get(TOKEN + "&force=1", post=True)
+check(code == 200 and answer.get("ok"), "forced Exit accepted while a request is stuck")
+gone = wait(lambda: first.poll() is not None, 20)
+check(gone and first.returncode == 0, f"forced Exit ended the process ({time.time() - began:.1f} s)")
+held.close()
+
+first = spawn()
+check(wait(status, 10), "server started again")
+time.sleep(6)
+old_pid = status()["pid"]
+polling = True
+
+
+def poll():
+    while polling:
+        try:
+            get("/api/fs/list?path=/data", timeout=2)
+        except (OSError, ValueError):
+            time.sleep(0.02)
+
+
+threads = [threading.Thread(target=poll, daemon=True) for _ in range(3)]
+for t in threads:
+    t.start()
+held = stalled_request()
+threading.Timer(3.0, held.close).start()  # like the request that launched the new copy
+second = spawn()
+new = wait(lambda: (lambda s: s if s and s["pid"] != old_pid else None)(status()), 25)
+polling = False
+for t in threads:
+    t.join()
+check(new is not None, "reload takes over while a page polls and a request finishes late")
+check(wait(lambda: first.poll() is not None, 5), "old copy ended after the reload")
+check(second.poll() is None, "new copy keeps running")
+subprocess.run(["pkill", "-x", "bfpilot-host"])
+for s in servers:
+    s.wait(timeout=10)
+print(f"shutdown test failures={len(failures)}")
+sys.exit(bool(failures))

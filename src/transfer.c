@@ -1188,7 +1188,6 @@ static int remove_stale_stage(const char *path) {
   return rc;
 }
 static atomic_int sweep_running;
-int transfer_stage_sweep_busy(void) { return atomic_load(&sweep_running); }
 static void *stale_stage_thread(void *unused) {
   (void)unused;
   int removed = bfpilot_stage_sweep("copy", remove_stale_stage);

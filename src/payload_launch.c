@@ -55,6 +55,40 @@ is_payload_name(const char *path) {
 #endif
 static int connect_elfldr_once(void);
 
+static pthread_mutex_t g_send_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned g_sending;
+static int g_send_closed;
+
+static int
+send_begin(void) {
+  pthread_mutex_lock(&g_send_lock);
+  int rc = g_send_closed ? -ECANCELED : 0;
+  if(!rc) g_sending++;
+  pthread_mutex_unlock(&g_send_lock);
+  return rc;
+}
+
+static void
+send_end(void) {
+  pthread_mutex_lock(&g_send_lock);
+  g_sending--;
+  pthread_mutex_unlock(&g_send_lock);
+}
+
+int
+bfpilot_launch_finish_for_exit(int wait_ms) {
+  for(;;) {
+    pthread_mutex_lock(&g_send_lock);
+    g_send_closed = 1;
+    unsigned sending = g_sending;
+    pthread_mutex_unlock(&g_send_lock);
+    if(!sending) return 0;
+    if(wait_ms <= 0) return -ETIMEDOUT;
+    usleep(20 * 1000);
+    wait_ms -= 20;
+  }
+}
+
 static int
 connect_elfldr(void) {
   int waited = 0;
@@ -314,7 +348,11 @@ int
 bfpilot_launch_payload_path(const char *path) {
   bfpilot_launch_mark_t mark;
   bfpilot_proc_launch_begin(&mark);
-  int rc = launch_payload_path_raw(path);
+  int rc = send_begin();
+  if(!rc) {
+    rc = launch_payload_path_raw(path);
+    send_end();
+  }
   const char *base = path ? strrchr(path, '/') : NULL;
   bfpilot_proc_launch_end(&mark, base ? base + 1 : path, 0, rc == 0);
   return rc;
@@ -332,7 +370,11 @@ bfpilot_launch_packed_payload(const unsigned char *packed, size_t packed_size,
   }
   bfpilot_launch_mark_t mark;
   bfpilot_proc_launch_begin(&mark);
-  int rc = launch_payload_memory_raw(data, size, label);
+  int rc = send_begin();
+  if(!rc) {
+    rc = launch_payload_memory_raw(data, size, label);
+    send_end();
+  }
   free(data);
   bfpilot_proc_launch_end(&mark, label, 1, rc == 0);
   return rc;

@@ -34,6 +34,8 @@ python3 "$repo/scripts/host/test_api_more.py" "$work/fix" "$work/fake" || rc=1
 python3 "$repo/scripts/host/test_github_dns.py" "$work/dns-queries.txt" || rc=1
 pkill -x bfpilot-host; sleep 0.5
 python3 "$repo/scripts/host/test_autoload.py" "$bin" "$work/fix" "$work/fake" "$repo" || rc=1
+pkill -x bfpilot-host
+python3 "$repo/scripts/host/test_shutdown.py" "$bin" "$work/fix" "$repo" || rc=1
 pkill -x bfpilot-host; pkill -f tls_fixture.py; pkill -f fake_elfldr.py; pkill -f fake_dns.py
 umount "$work/fix/data/pkg/Other Drive.pkg"; rm -f /dev/shm/bf-other.pkg
 echo "suite rc=$rc (logs in $work)"

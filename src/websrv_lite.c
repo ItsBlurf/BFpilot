@@ -779,23 +779,34 @@ shutdown_request(const http_request_t *req) {
   /* Exclude new dispatches before checking detached jobs. A request already
      admitted could otherwise start a job after we observed an idle server. */
   pthread_mutex_lock(&g_websrv_lock);
-  int exclusive = g_dispatching == 1 && !g_shutdown_pending;
-  if(exclusive) g_shutdown_pending = 1;
+  int first = !g_shutdown_pending;
+  if(first) g_shutdown_pending = 1;
   pthread_mutex_unlock(&g_websrv_lock);
-  if(!exclusive) return websrv_send_error_json(req->fd, 409, "Another request is active");
-  if(transfer_stage_sweep_busy() || bfpilot_autoload_busy() || bfpilot_payload_download_busy())
-    return websrv_send_error_json(req->fd, 409, "Startup cleanup, autoload or a download is active");
-  if(!is_force && transfer_job_busy()) {
-    return websrv_send_error_json(req->fd, 409,
-                                  "file-manager job is still running");
+  if(!first) return websrv_send_error_json(req->fd, 409, "Shutdown in progress");
+
+  /* Short requests, such as a page refreshing its status, finish by
+     themselves. The reload path waits one second for this answer. Startup
+     cleanup needs no wait: the next start continues it. */
+  int alone = 0;
+  for(int waited = 0; ; waited += 20) {
+    pthread_mutex_lock(&g_websrv_lock);
+    alone = g_dispatching == 1;
+    pthread_mutex_unlock(&g_websrv_lock);
+    if(alone || waited >= (is_force ? 3000 : 500)) break;
+    usleep(20 * 1000);
   }
-  if(!is_force && bfpilot_tile_bootstrap_busy()) {
-    return websrv_send_error_json(req->fd, 409,
-                                  "Media tile installation is still running");
-  }
-  if(!is_force && bfpilot_pkg_is_busy()) {
-    return websrv_send_error_json(req->fd, 409,
-                                  "PKG submission is still running");
+  const char *busy = is_force ? NULL :
+      !alone ? "Another request is active" :
+      bfpilot_autoload_busy() ? "Autoload is still running" :
+      bfpilot_payload_download_busy() ? "A payload download is still running" :
+      transfer_job_busy() ? "file-manager job is still running" :
+      bfpilot_tile_bootstrap_busy() ? "Media tile installation is still running" :
+      bfpilot_pkg_is_busy() ? "PKG submission is still running" : NULL;
+  if(busy) {
+    pthread_mutex_lock(&g_websrv_lock);
+    g_shutdown_pending = 0;
+    pthread_mutex_unlock(&g_websrv_lock);
+    return websrv_send_error_json(req->fd, 409, busy);
   }
 
   const char body[] = "{\"ok\":true,\"shutdown\":true}";

@@ -33,6 +33,7 @@
 #include "tile_bootstrap.h"
 #include "extras_routes.h"
 #include "kernel_guard.h"
+#include "payload_launch.h"
 #include "transfer.h"
 #include "version.h"
 #include "websrv.h"
@@ -272,11 +273,20 @@ handoff_existing_server(unsigned short port) {
   snprintf(response, sizeof(response),
            "/api/control/shutdown?token=%s", BFPILOT_RELOAD_TOKEN);
   char shutdown_response[512];
-  if(local_http_get(port, response, shutdown_response,
-                    sizeof(shutdown_response)) == 0 &&
-     strstr(shutdown_response, "200 OK") &&
-     strstr(shutdown_response, "\"ok\":true") &&
-     wait_for_old_server_down(port)) {
+  int accepted = 0;
+  /* An open browser page can have a short request in flight: ask again. */
+  for(int attempt = 0; attempt < 12 && !accepted; attempt++) {
+    if(attempt) usleep(300000);
+    if(local_http_get(port, response, shutdown_response,
+                      sizeof(shutdown_response)) != 0) {
+      /* The answer can be lost while the old server closes. */
+      accepted = bfpilot_loopback_listener_absent(port);
+      continue;
+    }
+    accepted = strstr(shutdown_response, "200 OK") &&
+               strstr(shutdown_response, "\"ok\":true");
+  }
+  if(accepted && wait_for_old_server_down(port)) {
     bfpilot_notify("BFpilot reloaded", "Old listener stopped cleanly");
     bfpilot_log("handoff: old listener stopped cleanly");
     return 1;
@@ -404,7 +414,7 @@ main(int argc, char **argv) {
     return 0;
   }
 
-  int owner = bfpilot_listener_lock(BFPILOT_DATA_DIR "/.listener-owner", 30);
+  int owner = bfpilot_listener_lock(BFPILOT_DATA_DIR "/.listener-owner", 150);
   if(owner < 0) {
     bfpilot_log("listener ownership unavailable rc=%d", owner);
     bfpilot_notify("BFpilot could not start", "Another BFpilot instance may still be running");
@@ -449,6 +459,8 @@ main(int argc, char **argv) {
   bfpilot_log("pkg worker stop rc=%d", pkg_worker_stop_rc);
   bfpilot_search_shutdown();
   bfpilot_checkpoint("shutdown cleanup returned");
+  int launch_rc = bfpilot_launch_finish_for_exit(12000);
+  if(launch_rc) bfpilot_log("exit: a launch was still being sent rc=%d", launch_rc);
   close(owner);
   bfpilot_process_exit(0);
   return 0;
