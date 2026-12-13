@@ -64,8 +64,10 @@ extern "C" bool Ps5UnrarFlushBufferedOutput(File *DestFile)
 // BFpilot: gives the write buffer back once an archive is done.
 extern "C" void Ps5UnrarReleaseOutput()
 {
-  if (Ps5UnrarOutputUsed!=0 && Ps5UnrarOutputFile!=NULL)
-    return;
+  // Data left after a failed write must never reach the next archive.
+  Ps5UnrarOutputUsed=0;
+  Ps5UnrarOutputFile=NULL;
+  Ps5UnrarOutputFlushing=false;
   free(Ps5UnrarOutputBuffer);
   Ps5UnrarOutputBuffer=NULL;
 }
@@ -343,6 +345,11 @@ void ComprDataIO::UnpWrite(byte *Addr,size_t Count)
         std::wstring EmptyName;
         ErrHandler.WriteError(EmptyName,
                               DestFile!=NULL ? DestFile->FileName:EmptyName);
+        #ifdef PS5_PAYLOAD
+        // WriteError() returns in SILENT builds and the file would look complete.
+        Ps5UnrarDiscardBufferedOutput();
+        ErrHandler.Exit(RARX_WRITE);
+        #endif
       }
     }
   CurUnpWrite+=Count;
