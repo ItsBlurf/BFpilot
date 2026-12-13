@@ -663,6 +663,11 @@ bfpilot_pkg_parse_details(const char *path, bfpilot_pkg_details_t *details) {
 #endif
   int fd = open(path, flags);
   if(fd < 0) return -errno;
+  /* Use what was opened, not what the name meant a moment ago. */
+  if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
+    close(fd);
+    return -EINVAL;
+  }
 
   bfpilot_pkg_reader_t reader={(void *)(intptr_t)fd,(uint64_t)st.st_size,pkg_fd_read};
   int rc = bfpilot_pkg_parse_reader(&reader,details);
@@ -690,6 +695,11 @@ bfpilot_pkg_read_icon(const char *path, void **icon_buf, size_t *icon_size) {
 #endif
   int fd = open(path, flags);
   if(fd < 0) return -errno;
+  /* Use what was opened, not what the name meant a moment ago. */
+  if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
+    close(fd);
+    return -EINVAL;
+  }
 
   bfpilot_pkg_reader_t reader={(void *)(intptr_t)fd,(uint64_t)st.st_size,pkg_fd_read};
   int rc=bfpilot_pkg_icon_reader(&reader,icon_buf,icon_size);

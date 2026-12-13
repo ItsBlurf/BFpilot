@@ -22,7 +22,10 @@
 #include "extras_util.h"
 #include "paths.h"
 #include "pkg_file.h"
+#include "net_records.h"
+#include "remote_io.h"
 #include "search.h"
+#include "smb.h"
 #include "titles.h"
 #include "title_id.h"
 #include "version_compare.h"
@@ -30,9 +33,13 @@
 #define FOLDERS_PATH BFPILOT_DATA_DIR "/pkg-folders.json"
 #define SCAN_DIRS_MAX 20000
 #define SCAN_ENTRIES_MAX 200000
+#define NET_DEPTH 3
+#define NET_DIRS_MAX 2000
+#define NET_PLACES_MAX 64
 
 typedef struct {
   char path[1024];
+  char place[160];      /* name of the network connection, or empty */
   uint64_t size;
   int64_t mtime;
   char title[160], title_id[16], content_id[64], version[32], category[32], platform[8];
@@ -47,6 +54,7 @@ static struct {
   pkg_item_t *items;
   int count;
   int scanning;
+  int network; /* the running scan looks at network connections */
   volatile int cancel;
   int64_t scanned_at;
   int truncated;
@@ -162,8 +170,139 @@ static int walk(scan_t *s, const char *dir, dev_t dev, int depth, int recursive)
 
 static void scan_root(scan_t *s, const char *root, int recursive) {
   struct stat st;
-  if(lstat(root, &st) || !S_ISDIR(st.st_mode)) return;
+  if(lstat(root, &st)) { if(fatal_errno(errno)) s->errors++; return; }
+  if(!S_ISDIR(st.st_mode)) return;
   walk(s, root, st.st_dev, 0, recursive);
+}
+
+/* ---- network connections, only when asked for ---- */
+
+typedef struct {
+  char root[64];
+  char label[128];
+  int shares; /* an SMB server: its shares come first */
+} net_place_t;
+
+typedef struct {
+  net_place_t items[NET_PLACES_MAX];
+  int count;
+} net_places_t;
+
+static void add_place(net_places_t *places, const char *prefix, const char *id, const char *label, int shares) {
+  if(places->count == NET_PLACES_MAX) return;
+  net_place_t *p = &places->items[places->count++];
+  snprintf(p->root, sizeof(p->root), "%s%s", prefix, id);
+  snprintf(p->label, sizeof(p->label), "%s", label);
+  p->shares = shares;
+}
+
+static int add_smb_place(const bfpilot_smb_record_t *r, void *context) {
+  add_place(context, "/smb/", r->id, r->label[0] ? r->label : r->server, 1);
+  return 0;
+}
+
+static int add_net_place(const bfpilot_net_record_t *r, int has_password, void *context) {
+  (void)has_password;
+  add_place(context, "/net/", r->id, r->label[0] ? r->label : r->server, 0);
+  return 0;
+}
+
+typedef struct {
+  char (*names)[256];
+  int count;
+} net_names_t;
+
+static int keep_name(net_names_t *names, const char *name) {
+  char (*n)[256] = realloc(names->names, (size_t)(names->count + 1) * sizeof(*n));
+  if(!n) return -ENOMEM;
+  names->names = n;
+  snprintf(n[names->count++], sizeof(*n), "%s", name);
+  return 0;
+}
+
+static int keep_share(const bfpilot_smb_entry_t *e, void *context) {
+  size_t n = strlen(e->name);
+  /* Shares ending in $ are for administration. */
+  if(!e->directory || !n || n > 255 || e->name[n - 1] == '$') return 0;
+  return keep_name(context, e->name);
+}
+
+/* Depth 0 is the connection itself: its packages and its pkg folder. */
+static int net_walk(scan_t *s, bfpilot_io_t *io, const char *dir, const char *label, int depth) {
+  if(cache.cancel) return -ECANCELED;
+  if(++s->dirs > NET_DIRS_MAX) { s->truncated = 1; return -E2BIG; }
+  bfpilot_io_dir_t *d = NULL;
+  int rc = bfpilot_io_opendir(io, dir, &d);
+  if(rc) return rc;
+  net_names_t folders_here = {0};
+  char name[256], path[1024];
+  struct stat st;
+  while(!cache.cancel && !s->truncated && (rc = bfpilot_io_readdir(d, name, sizeof(name), &st)) > 0) {
+    rc = 0;
+    if(++s->entries > SCAN_ENTRIES_MAX) { s->truncated = 1; break; }
+    if(name[0] == '.' || snprintf(path, sizeof(path), "%s/%s", dir, name) >= (int)sizeof(path)) continue;
+    if(S_ISREG(st.st_mode) && has_pkg_ext(name)) {
+      int before = s->count;
+      add_pkg(s, path, &st);
+      if(s->count > before) snprintf(s->items[before].place, sizeof(s->items[before].place), "%s", label);
+    } else if(S_ISDIR(st.st_mode) && (depth ? depth <= NET_DEPTH : !strcasecmp(name, "pkg"))) {
+      if((rc = keep_name(&folders_here, name))) break;
+    }
+  }
+  int closed = bfpilot_io_closedir(d);
+  if(!rc) rc = closed;
+  for(int i = 0; !rc && i < folders_here.count && !cache.cancel && !s->truncated; i++) {
+    snprintf(path, sizeof(path), "%s/%s", dir, folders_here.names[i]);
+    rc = net_walk(s, io, path, label, depth + 1);
+    /* One folder without access does not hide the others. */
+    if(rc == -EACCES || rc == -EPERM || rc == -ENOENT) rc = 0;
+  }
+  free(folders_here.names);
+  return rc;
+}
+
+static int net_scan_folder(scan_t *s, const char *root, const char *label) {
+  bfpilot_io_t *io = NULL;
+  int rc = bfpilot_io_endpoint(root, &io);
+  if(!rc) rc = net_walk(s, io, root, label, 0);
+  bfpilot_io_end(io);
+  return rc;
+}
+
+/* Returns the number of connections looked at, and names the failed ones. */
+static int scan_network(scan_t *s, char *failed, size_t failed_size) {
+  net_places_t *places = calloc(1, sizeof(*places));
+  if(!places) return 0;
+  if(bfpilot_smb_records(add_smb_place, places)) s->errors++;
+  if(bfpilot_net_records(add_net_place, places)) s->errors++;
+  int count = places->count;
+  for(int i = 0; i < count && !cache.cancel && !s->truncated; i++) {
+    net_place_t *p = &places->items[i];
+    int rc = 0;
+    if(!p->shares) rc = net_scan_folder(s, p->root, p->label);
+    else {
+      net_names_t shares = {0};
+      rc = bfpilot_smb_list(p->root, keep_share, &shares);
+      for(int j = 0; !rc && j < shares.count && !cache.cancel && !s->truncated; j++) {
+        char root[400], label[160];
+        snprintf(root, sizeof(root), "%s/%s", p->root, shares.names[j]);
+        snprintf(label, sizeof(label), "%s", p->label);
+        int one = net_scan_folder(s, root, label);
+        /* A share this user may not open is normal on a NAS. */
+        if(one && one != -EACCES && one != -EPERM && one != -ENOENT) rc = one;
+      }
+      free(shares.names);
+    }
+    if(rc && !cache.cancel && !s->truncated) {
+      s->errors++;
+      bfpilot_log("packages: network connection %s failed rc=%d", p->root, rc);
+      size_t used = strlen(failed);
+      if(used + strlen(p->label) + 3 < failed_size)
+        snprintf(failed + used, failed_size - used, "%s%s", used ? ", " : "", p->label);
+    }
+  }
+  free(places);
+  return count;
 }
 
 static void fill_details(pkg_item_t *it) {
@@ -207,11 +346,9 @@ static void fill_details(pkg_item_t *it) {
   snprintf(it->state, sizeof(it->state), "%s", c > 0 ? "older" : c == 0 ? "same" : "newer");
 }
 
-static void *scan_thread(void *arg) {
-  (void)arg;
-  scan_t s = {0};
+static void scan_drives(scan_t *scan) {
+  scan_t s = *scan;
   char root[64];
-  int64_t started = ex_now();
   /* Drives: the root itself (not recursive) and <root>/pkg (recursive). */
   for(int i = 0; i < 8 && !cache.cancel; i++) {
     snprintf(root, sizeof(root), "/mnt/usb%d", i);
@@ -247,21 +384,40 @@ static void *scan_thread(void *arg) {
     free(indexed[i]);
   }
   free(indexed);
+  *scan = s;
+}
+
+static void *scan_thread(void *arg) {
+  int network = arg != NULL;
+  scan_t s = {0};
+  char failed[96] = "";
+  int64_t started = ex_now();
+  if(network) (void)scan_network(&s, failed, sizeof(failed));
+  else scan_drives(&s);
   for(int i = 0; i < s.count && !cache.cancel; i++) fill_details(&s.items[i]);
-  bfpilot_log("packages: scan found %d (dirs %d, errors %d, %llds)", s.count, s.dirs, s.errors,
+  bfpilot_log("packages: %s scan found %d (dirs %d, errors %d, %llds)", network ? "network" : "drive", s.count, s.dirs, s.errors,
               (long long)(ex_now() - started));
   pthread_mutex_lock(&cache.lock);
   if(cache.cancel) {
     free(s.items);
     snprintf(cache.note, sizeof(cache.note), "Scan cancelled");
   } else {
+    /* The other kind of scan keeps its results. */
+    int found = s.count;
+    pkg_item_t *all = realloc(s.items, (size_t)(found + cache.count + 1) * sizeof(*all));
+    if(all) {
+      s.items = all;
+      for(int i = 0; i < cache.count; i++)
+        if((cache.items[i].place[0] != 0) != network) all[s.count++] = cache.items[i];
+    }
     free(cache.items);
     cache.items = s.items;
     cache.count = s.count;
     cache.truncated = s.truncated;
     cache.errors = s.errors;
     cache.scanned_at = ex_now();
-    snprintf(cache.note, sizeof(cache.note), "%s", s.truncated ? "Stopped early: too many folders or packages" :
+    if(failed[0]) snprintf(cache.note, sizeof(cache.note), "Could not read: %s", failed);
+    else snprintf(cache.note, sizeof(cache.note), "%s", s.truncated ? "Stopped early: too many folders or packages" :
              s.errors ? "Some drives could not be read" : "");
   }
   cache.scanning = 0;
@@ -270,10 +426,11 @@ static void *scan_thread(void *arg) {
   return NULL;
 }
 
-static int start_scan(void) {
+static int start_scan(int network) {
   pthread_mutex_lock(&cache.lock);
   if(cache.scanning) { pthread_mutex_unlock(&cache.lock); return 0; }
   cache.scanning = 1;
+  cache.network = network;
   cache.cancel = 0;
   pthread_mutex_unlock(&cache.lock);
   pthread_attr_t attr;
@@ -281,7 +438,7 @@ static int start_scan(void) {
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   pthread_attr_setstacksize(&attr, 512 * 1024); /* recursion depth is bounded */
   pthread_t t;
-  int rc = pthread_create(&t, &attr, scan_thread, NULL);
+  int rc = pthread_create(&t, &attr, scan_thread, network ? &cache : NULL);
   pthread_attr_destroy(&attr);
   if(rc) {
     pthread_mutex_lock(&cache.lock);
@@ -297,11 +454,11 @@ static int list_request(const http_request_t *req) {
   pthread_mutex_lock(&cache.lock);
   int need = refresh || (!cache.scanned_at && !cache.scanning);
   pthread_mutex_unlock(&cache.lock);
-  if(need && start_scan()) return ex_send_error(req, 500, "Could not start the scan");
+  if(need && start_scan(0)) return ex_send_error(req, 500, "Could not start the scan");
   jw_buf b = {0};
   pthread_mutex_lock(&cache.lock);
-  jw_fmt(&b, "{\"ok\":true,\"scanning\":%s,\"scanned_at\":%lld,\"truncated\":%s,\"errors\":%d,\"note\":",
-         cache.scanning ? "true" : "false", (long long)cache.scanned_at, cache.truncated ? "true" : "false", cache.errors);
+  jw_fmt(&b, "{\"ok\":true,\"scanning\":%s,\"network\":%s,\"scanned_at\":%lld,\"truncated\":%s,\"errors\":%d,\"note\":",
+         cache.scanning ? "true" : "false", cache.scanning && cache.network ? "true" : "false", (long long)cache.scanned_at, cache.truncated ? "true" : "false", cache.errors);
   jw_str(&b, cache.note);
   jw_raw(&b, ",\"packages\":[");
   for(int i = 0; i < cache.count; i++) {
@@ -309,6 +466,7 @@ static int list_request(const http_request_t *req) {
     jw_raw(&b, i ? ",{" : "{");
     int f = 1;
     jw_key(&b, &f, "path"); jw_str(&b, it->path);
+    if(it->place[0]) { jw_key(&b, &f, "place"); jw_str(&b, it->place); }
     jw_key(&b, &f, "size"); jw_fmt(&b, "%llu", (unsigned long long)it->size);
     jw_key(&b, &f, "mtime"); jw_fmt(&b, "%lld", (long long)it->mtime);
     jw_key(&b, &f, "title"); jw_str(&b, it->title);
@@ -374,6 +532,22 @@ int bfpilot_packages_route(const http_request_t *req, int *handled) {
   const char *p = req->path;
   if(!strcmp(p, "/api/packages/list")) return list_request(req);
   if(!strncmp(p, "/api/packages/folders", 21)) return folders_request(req);
+  if(ex_is_post(req) && !strcmp(p, "/api/packages/scan-network")) {
+    if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
+    net_places_t *places = calloc(1, sizeof(*places));
+    if(!places) return ex_send_error(req, 500, "Out of memory");
+    (void)bfpilot_smb_records(add_smb_place, places);
+    (void)bfpilot_net_records(add_net_place, places);
+    int count = places->count;
+    free(places);
+    if(!count) return ex_send_error(req, 409, "No network connection is saved. Add one in Files first.");
+    pthread_mutex_lock(&cache.lock);
+    int busy = cache.scanning;
+    pthread_mutex_unlock(&cache.lock);
+    if(busy) return ex_send_error(req, 409, "A scan is already running");
+    if(start_scan(1)) return ex_send_error(req, 500, "Could not start the scan");
+    return ex_send_ok(req, "Scanning network connections");
+  }
   if(ex_is_post(req) && !strcmp(p, "/api/packages/cancel")) {
     if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
     pthread_mutex_lock(&cache.lock);

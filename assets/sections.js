@@ -578,12 +578,12 @@
       const grid = h('div', { class: 'sx-cards' });
       const info = h('span', { class: 'sx-note' });
       const scroll = paneParts(f.pane, [h('h3', { text: f.nav.querySelector('[aria-selected="true"] span').textContent }),
-        button(t('Scan again'), () => load(1)), info]);
+        button(t('Scan again'), () => load(1)), button(t('Scan network'), scanNetwork), info]);
       put(scroll, grid);
       draw();
       function draw() {
         if (!data) { put(grid, empty(t('Looking for packages…'))); return; }
-        info.textContent = data.scanning ? t('Scanning…') : t('Scanned {when}', { when: when(data.scanned_at) }) + (data.note ? ' · ' + data.note : '');
+        info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…')) : t('Scanned {when}', { when: when(data.scanned_at) }) + (data.note ? ' · ' + data.note : '');
         const items = data.packages.filter(p => match(p, pk.view)).sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
         put(grid, ...(items.length ? items.map(p => {
           const [label, kind] = stateText[p.state] || stateText.unknown;
@@ -592,14 +592,14 @@
             [h('div', {}, badge(label, kind)),
               [p.title_id, p.version && t('version {v}', { v: p.version }),
                 p.installed_version && p.state !== 'not_installed' && t('installed {v}', { v: p.installed_version }), size(p.size)].filter(Boolean).join(' · '),
-              p.path],
+              p.place ? p.place + ': /' + p.path.split('/').slice(3).join('/') : p.path],
             [button(t('Install'), () => {
               if ((p.state === 'same' || p.state === 'newer') &&
                 !confirm(t('{what}. Install this package anyway?', { what: label }))) return;
               BF.installPaths([p.path]);
             }, 'warn'),
             button(t('Show in Files'), () => BF.openInFiles(p.path))]);
-        }) : [empty(data.scanning ? t('Scanning…') : t('No packages here. Packages on USB or M.2 drives, in /data/pkg, in your scan folders and those found by Index All in Files are listed.'))]));
+        }) : [empty(data.scanning ? t('Scanning…') : t('No packages here. Packages on USB or M.2 drives, in /data/pkg, in your scan folders and those found by Index All in Files are listed. Scan network looks in the connections saved in Files.'))]));
       }
       drawPackages = draw;
     }
@@ -611,7 +611,7 @@
       put(scroll, h('div', { class: 'sx-form' }, folderInput, button(t('Add folder'), async () => {
         try { await post('/api/packages/folders/add', { path: folderInput.value }); folderInput.value = ''; drawFolders(); load(1); } catch (e) { fail(e); }
       }, 'primary')), list,
-      note(t('Always scanned: the top of each USB and M.2 drive and its pkg folder, /data/pkg, and packages found by Index All in Files.')));
+      note(t('Always scanned: the top of each USB and M.2 drive and its pkg folder, /data/pkg, and packages found by Index All in Files. Scan network looks at the top of each saved connection and in its pkg folder.')));
       async function drawFolders() {
         try {
           const d = await get('/api/packages/folders');
@@ -621,6 +621,9 @@
         } catch (e) { fail(e); }
       }
       drawFolders();
+    }
+    async function scanNetwork() {
+      try { await post('/api/packages/scan-network'); load(0); } catch (e) { fail(e); }
     }
     async function load(force) {
       const alive = viewAlive();

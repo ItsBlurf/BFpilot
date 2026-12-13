@@ -143,8 +143,11 @@ with open(big, "wb") as f:
 want = digest(big)
 for n in range(5):
     open(os.path.join(share, f"folder/deep/f{n}"), "wb").write(os.urandom(3_000_000 * n + 7))
-os.system(f"chmod -R a+rX {root}")
 subprocess.run([sys.executable, f"{REPO}/scripts/host/make_fixture.py", fix], check=True, stdout=subprocess.DEVNULL)
+for name in ("Top.pkg", "PKG/a/Deep.pkg", "other/Hidden.pkg", "PKG/a/b/c/d/TooDeep.pkg"):
+    os.makedirs(os.path.dirname(os.path.join(share, name)), exist_ok=True)
+    shutil.copy(f"{fix}/data/pkg/Fixture Data Game.pkg", os.path.join(share, name))
+os.system(f"chmod -R a+rX {root}")
 subprocess.run(["pkill", "-x", "bfpilot-host"])
 time.sleep(0.5)
 web = http.server.ThreadingHTTPServer(("127.0.0.1", 8088), Dav)
@@ -180,6 +183,31 @@ try:
         j, t = copy(remote + "/big.bin", out + "-cancelled", stop)
         left = [f for _, _, fs in os.walk(f"{fix}{out}-cancelled") for f in fs]
         check(j.get("error") and not left, f"{protocol} cancel leaves nothing: {j.get('error')} {left}")
+
+    # Packages on saved connections, only when asked for.
+    call("/api/fs/net/save", {"protocol": "ftp", "server": "127.0.0.1:1", "base": "/", "label": "off"})
+
+    def packages():
+        while True:
+            j = call("/api/packages/list")[1]
+            if not j["scanning"]:
+                return j
+            time.sleep(0.1)
+    before = packages()
+    check(not any(p.get("place") for p in before["packages"]), "network packages are not looked for by themselves")
+    request = urllib.request.Request(BASE + "/api/packages/scan-network", data=b"", headers={"X-BFpilot-Action": "extras"})
+    s = urllib.request.urlopen(request).status
+    after = packages()
+    found = sorted((p["place"], "/".join(p["path"].split("/")[3:]), p["title_id"]) for p in after["packages"] if p.get("place"))
+    title = next(p["title_id"] for p in before["packages"] if p["path"].endswith("Fixture Data Game.pkg"))
+    check(s == 200 and found == sorted((place, name, title) for place in ("ftp", "webdav")
+                                       for name in ("Top.pkg", "PKG/a/Deep.pkg")), f"packages on FTP and WebDAV {found}")
+    check(after["note"] == "Could not read: off", f"a connection that is off is named: {after['note']}")
+    local = {p["path"] for p in before["packages"]}
+    check(local <= {p["path"] for p in after["packages"]}, "packages on drives stay listed")
+    call("/api/packages/list", refresh=1)
+    again = packages()
+    check(sum(1 for p in again["packages"] if p.get("place")) == 4, "a drive scan keeps the network packages")
 
     raw = open(big, "rb").read()
     s, j = call("/api/fs/upload", raw, path="/data/up", filename="up.bin")

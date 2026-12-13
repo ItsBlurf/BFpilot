@@ -200,6 +200,19 @@ try:
     s, j = batch("delete", [("path", remote + "/out/small.bin"), ("path", remote + "/out/up.bin")])
     check(s == 200 and not j["error"] and os.listdir(os.path.join(share, "out")) == ["big.bin"],
           f"several items deleted on SMB {j.get('error')}")
+    # Packages on the share are found when asked for.
+    os.makedirs(os.path.join(share, "pkg/sub"))
+    shutil.copy(os.path.join(fix, "data/pkg/Fixture Data Game.pkg"), os.path.join(share, "pkg/sub/Net.pkg"))
+    os.system(f"chmod -R a+rX {share}/pkg")
+    urllib.request.urlopen(urllib.request.Request(BASE + "/api/packages/scan-network", data=b"",
+                                                  headers={"X-BFpilot-Action": "extras"})).read()
+    while True:
+        _, j = call("/api/packages/list")
+        if not j["scanning"]:
+            break
+        time.sleep(0.1)
+    found = [(p["place"], p["path"], bool(p["title_id"])) for p in j["packages"] if p.get("place")]
+    check(found == [("t", remote + "/pkg/sub/Net.pkg", True)], f"package on the share {found} {j['note']}")
     # The receiver pauses longer than the library's 10 s timeout.
     with urllib.request.urlopen(BASE + "/fs" + remote + "/big.bin", timeout=60) as r:
         seen = hashlib.sha256(r.read(1 << 20))
