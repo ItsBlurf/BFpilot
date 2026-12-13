@@ -159,7 +159,7 @@ static int refuse(const void *ctx) {
 static int create(struct bfpilot_ntfs_image *reader, uint64_t parent, const char *name,
                   uint64_t total, struct pattern *p, uint64_t victim, uint64_t *id) {
     const char *staged = ".bfpilot-upload.part";
-    struct bfpilot_ntfs_file_source source = {total, fill_pattern, p};
+    struct bfpilot_ntfs_file_source source = {total, fill_pattern, p, 0};
     return bfpilot_ntfs_image_create_file(reader, parent, staged, strlen(staged), name, strlen(name),
                                          UINT64_C(133485408000000000), &source, victim,
                                          NULL, NULL, id, NULL);
@@ -202,7 +202,7 @@ static void test_file_ops(const char *path) {
     p = (struct pattern){0};
     {
         const char *staged = ".bfpilot-upload.part";
-        struct bfpilot_ntfs_file_source source = {10, fill_pattern, &p};
+        struct bfpilot_ntfs_file_source source = {10, fill_pattern, &p, 0};
         assert(bfpilot_ntfs_image_create_file(reader, BFNTFS_ROOT, staged, strlen(staged), "guard.bin", 9,
                                              1, &source, 0, refuse, NULL, &id, NULL) == -EBUSY);
         assert(p.offset == 0);

@@ -4688,7 +4688,7 @@
         'Upload to this FTP folder? The server may replace files with the same name.'
       ))) return;
       state.uploadBusy = true;
-      if (!destination.startsWith('/net/') && !ntfsUpload) {
+      if (!destination.startsWith('/net/')) {
         try {
           uploads = await reviewUploadConflicts(uploads, destination);
         } catch (err) {

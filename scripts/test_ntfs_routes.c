@@ -132,7 +132,7 @@ static int upload_text(char generation[33], const char *name, const char *text) 
     char path[256], next[33];
     const char *stage;
     struct memory_source memory = {text, strlen(text)};
-    struct bfpilot_ntfs_file_source source = {strlen(text), memory_fill, &memory};
+    struct bfpilot_ntfs_file_source source = {strlen(text), memory_fill, &memory, 0};
     member(path, generation, name);
     int rc = bfpilot_ntfs_upload(path, &source, next, &stage);
     if (next[0])
@@ -154,7 +154,7 @@ static void test_space_refusal(char generation[33]) {
     struct bfntfs_info space;
     snprintf(root, sizeof(root), "/@ntfs-image/%s", generation);
     assert(!bfpilot_ntfs_mount_space(root, &space) && space.free_bytes);
-    struct bfpilot_ntfs_file_source big = {space.free_bytes + 1024 * 1024, unread_fill, NULL};
+    struct bfpilot_ntfs_file_source big = {space.free_bytes + 1024 * 1024, unread_fill, NULL, 0};
     member(path, generation, "too big.bin");
     assert(bfpilot_ntfs_upload(path, &big, next, &stage) == -ENOSPC && !strcmp(stage, "space") && !next[0]);
     struct bfntfs_entry entry;

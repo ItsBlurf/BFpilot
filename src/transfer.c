@@ -1482,7 +1482,7 @@ static int ntfs_import_entry(const char *path, const char *relative,
       return -ESTALE;
     }
     struct ntfs_file_body body = {fd, (uint64_t)st->st_size, 0};
-    struct bfpilot_ntfs_file_source source = {(uint64_t)st->st_size, ntfs_file_fill, &body};
+    struct bfpilot_ntfs_file_source source = {(uint64_t)st->st_size, ntfs_file_fill, &body, 0};
     const char *stage = "";
     rc = bfpilot_ntfs_upload(target, &source, next, &stage);
     if(rc && body.error) rc = -body.error; /* the writer reports fill failures as EINVAL */
@@ -5097,7 +5097,7 @@ static int ntfs_text_read(const char *path, char **data, size_t *size) {
 static int ntfs_text_write(const char *path, const char *data, size_t size,
                            char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1]) {
   struct ntfs_memory memory = {data, size};
-  struct bfpilot_ntfs_file_source source = {size, ntfs_memory_fill, &memory};
+  struct bfpilot_ntfs_file_source source = {size, ntfs_memory_fill, &memory, 0};
   const char *stage = "";
   int rc = bfpilot_ntfs_upload(path, &source, generation, &stage);
   bfpilot_log("ntfs text write rc=%d stage=%s size=%lu path=%s generation=%s",
@@ -6464,7 +6464,9 @@ ntfs_upload_request(const http_request_t *req, const char *upload_id, const char
   struct ntfs_upload_body body = {req, initial_data,
                                   initial_size < content_size ? initial_size : content_size,
                                   content_size, 0, 0, 0};
-  struct bfpilot_ntfs_file_source source = {content_size, ntfs_upload_fill, &body};
+  char replace[8];
+  struct bfpilot_ntfs_file_source source = {content_size, ntfs_upload_fill, &body,
+      !websrv_get_query_arg(req, "overwrite", replace, sizeof(replace)) || strcmp(replace, "1")};
   char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
   const char *stage = "";
   long started_ms = monotonic_ms();
@@ -6532,9 +6534,17 @@ transfer_upload_check_request(const http_request_t *req, const char *initial_dat
     char path[1024];
     struct stat st;
     int rc = -EINVAL, remote = 0;
-    if(size > 5 && !strncmp(cursor, "path=", 5) && index < BFPILOT_DOWNLOAD_MAX_PATHS &&
-       !form_component_decode(cursor + 5, size - 5, path, sizeof(path)) &&
-       (bfpilot_path_decode_byte_tokens(path), path_is_safe(path))) {
+    int decoded = size > 5 && !strncmp(cursor, "path=", 5) && index < BFPILOT_DOWNLOAD_MAX_PATHS &&
+       !form_component_decode(cursor + 5, size - 5, path, sizeof(path));
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+    struct bfntfs_entry entry;
+    if(decoded && bfpilot_ntfs_path(path)) {
+      rc = bfpilot_ntfs_resolve(path, &entry);
+      if(!rc) st.st_mode = entry.kind == BFNTFS_FILE ? S_IFREG : S_IFDIR;
+      decoded = 0;
+    }
+#endif
+    if(decoded && (bfpilot_path_decode_byte_tokens(path), path_is_safe(path))) {
       if(!bfpilot_io_virtual_path(path)) rc = lstat(path, &st) == 0 ? 0 : -errno;
       else {
         remote = 1;

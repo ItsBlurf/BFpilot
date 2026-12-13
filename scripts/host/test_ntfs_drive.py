@@ -144,6 +144,32 @@ try:
         check(s in (400, 404), f"{bad} is refused {s} {j.get('error')}")
     s, j = call("/api/fs/ntfs/volume", b"", path=other, partition=1)
     check(s == 400, f"a drive without NTFS is refused: {j.get('error')}")
+    # Uploads into a writable image ask before replacing, like everywhere else.
+    image = f"{fix}/data/test/image.ntfs"
+    shutil.copyfile(os.path.join(root, "bare.img"), image)
+    s, j = call("/api/fs/ntfs/volume", b"", path="/data/test/image.ntfs", writable=1)
+    check(s == 200 and j["writable"], f"image opened for writing {s} {j}")
+
+    def top_now():
+        j = call("/api/fs/list", path="/@ntfs-image")[1]
+        return j["path"].rstrip("/") + "/" + j["entries"][0]["name"]
+
+    s, j = call("/api/fs/upload/check", {"path": top_now() + "/bare.txt"})
+    check(s == 200 and j["existing"] == [{"index": 0, "file": True}], f"upload check sees the file in the image {j}")
+    s, j = call("/api/fs/upload/check", {"path": top_now() + "/other.txt"})
+    check(s == 200 and not j["existing"], "upload check: a new name is free")
+    s, j = call("/api/fs/upload", b"new", path=top_now(), filename="bare.txt")
+    same = call("/fs" + urllib.parse.quote(top_now() + "/bare.txt"))[1]
+    check(s == 409 and same == b"bare", f"an existing file in the image is kept {s} {j.get('error')} {same}")
+    s, j = call("/api/fs/upload", b"new", path=top_now(), filename="BARE.TXT")
+    names = [e["name"] for e in call("/api/fs/list", path=top_now())[1]["entries"]]
+    check(s == 409 and names.count("bare.txt") == 1 and "BARE.TXT" not in names, f"other upper and lower case is the same name {s} {names}")
+    s, j = call("/api/fs/upload", b"new", path=top_now(), filename="bare.txt", overwrite=1)
+    same = call("/fs" + urllib.parse.quote(top_now() + "/bare.txt"))[1]
+    check(s == 200 and same == b"new", f"a confirmed replacement works {s} {same}")
+    s, j = call("/api/fs/upload", b"two", path=top_now(), filename="two.txt")
+    check(s == 200, f"a new file uploads {s}")
+    run("ntfsfix", "-n", image)
     # Pulling the drive while it is selected.
     s, j = call("/api/fs/ntfs/volume", b"", path=late, partition=10)
     s, j = call("/api/fs/list", path=j["root"])

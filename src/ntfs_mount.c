@@ -603,6 +603,8 @@ int bfpilot_ntfs_upload(const char *path, const struct bfpilot_ntfs_file_source 
         rc = bfpilot_ntfs_image_lookup(image, dir.id, name, strlen(name), &existing);
         if (!rc && existing.kind != BFNTFS_FILE)
             rc = -EISDIR;
+        else if (!rc && source->keep_existing)
+            rc = -EEXIST;
         else if (!rc) {
             victim = existing.id;
             victim_bytes = existing.size;

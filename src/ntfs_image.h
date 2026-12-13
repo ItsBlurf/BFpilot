@@ -57,6 +57,7 @@ struct bfpilot_ntfs_file_source {
     uint64_t total;
     bfntfs_fill fill;
     void *context;
+    int keep_existing; /* refuse with -EEXIST instead of replacing */
 };
 /* Write the file under staged, then publish it as name in one transaction,
  * replacing the entry victim when nonzero. A refusal leaves name unchanged. */
