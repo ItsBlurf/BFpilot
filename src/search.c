@@ -1832,7 +1832,7 @@ search_ensure_index(int entries) {
     if(idx) {
       g_search.index = idx;
       /* A change seen while no index was in memory also outdates the saved one. */
-      if(!g_search.stale_reason[0]) {
+      if(g_search.stale_generation == 0) {
         g_search.stale = 0;
         g_search.stale_generation++;
       }
