@@ -234,11 +234,15 @@ int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size
   return menu_io(address, out, NULL, size);
 }
 
-int bfpilot_platform_menu_write(int pid, uint64_t address, const void *data, size_t size) {
+int bfpilot_platform_menu_change(int pid, const bfpilot_menu_change_t *list, int count) {
+  uint8_t now[2];
   (void)pid;
-  fake_log("menu_writes.log", "%llx %zu", (unsigned long long)(address - MENU_BASE), size);
+  fake_log("menu_pauses.log", "%d", count);
   if(fake_exists("menu_readonly")) return -EPERM;
-  return menu_io(address, NULL, data, size);
+  for(int i = 0; i < count; i++)
+    if(menu_io(list[i].address, now, NULL, list[i].size) || memcmp(now, list[i].from, list[i].size)) return -ESTALE;
+  for(int i = 0; i < count; i++) if(menu_io(list[i].address, NULL, list[i].to, list[i].size)) return -EFAULT;
+  return 0;
 }
 
 int bfpilot_platform_open_uri(const char *uri) {

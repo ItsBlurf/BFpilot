@@ -171,27 +171,31 @@ static int check_spot(int s, uint16_t *value) {
   return 0;
 }
 
-static int set_spot(int s, int on) {
-  uint16_t value, want = on ? spots[s].to : spots[s].from;
-  int rc = check_spot(s, &value);
-  if(rc || value == want) return rc;
-  unsigned char raw[2] = {(unsigned char)want, (unsigned char)(want >> 8)};
-  rc = bfpilot_platform_menu_write(g_found.pid, g_found.at[s], raw, spots[s].width);
-  if(rc) return rc;
-  rc = check_spot(s, &value);
-  return rc ? rc : value == want ? 0 : -EIO;
+/* All of them in one pause of the menu. Without all, only the temporary ones. */
+static int set_spots(int on, int all) {
+  bfpilot_menu_change_t list[SPOTS];
+  uint16_t value;
+  int count = 0, rc;
+  for(int s = 0; s < SPOTS; s++) {
+    uint16_t want = on ? spots[s].to : spots[s].from;
+    if(!all && !spots[s].temporary) continue;
+    if((rc = check_spot(s, &value))) return rc;
+    if(value == want) continue;
+    list[count++] = (bfpilot_menu_change_t){g_found.at[s], spots[s].width, {(uint8_t)value, (uint8_t)(value >> 8)},
+                                           {(uint8_t)want, (uint8_t)(want >> 8)}};
+  }
+  if(count && (rc = bfpilot_platform_menu_change(g_found.pid, list, count))) return rc;
+  for(int s = 0; s < SPOTS; s++) {
+    if(!all && !spots[s].temporary) continue;
+    if((rc = check_spot(s, &value))) return rc;
+    if(value != (on ? spots[s].to : spots[s].from)) return -EIO;
+  }
+  return 0;
 }
 
-/* Puts numbers back; temporary_only leaves the raised limits in place. */
-static int put_back(int temporary_only) {
-  int rc = 0;
-  for(int s = 0; s < SPOTS; s++) {
-    if(temporary_only && !spots[s].temporary) continue;
-    int one = set_spot(s, 0);
-    if(one) one = set_spot(s, 0);
-    if(one) rc = one;
-  }
-  return rc;
+static int put_back(int all) {
+  int rc = set_spots(0, all);
+  return rc ? set_spots(0, all) : 0;
 }
 
 static int prepare(void) {
@@ -203,8 +207,8 @@ static int prepare(void) {
     g_found.pid = 0;
     if((rc = find_spots(pid))) return rc;
   }
-  for(int s = 0; s < SPOTS && !rc; s++) rc = set_spot(s, 1);
-  if(rc) (void)put_back(0);
+  rc = set_spots(1, 1);
+  if(rc) (void)put_back(1);
   return rc;
 }
 
@@ -237,17 +241,16 @@ static int open_link(int full, unsigned short port, const char *view, const char
 int bfpilot_fullscreen_open(int full, unsigned short port, const char *view, const char *path) {
   if(pthread_mutex_trylock(&g_lock)) return -EBUSY;
   atomic_store(&g_page_ready, 0);
-  int rc = full ? prepare() : 0;
-  if(!rc) {
-    int waited = 0, back = 0;
+  int waited = 0, back = 0, ready = 0, rc = full ? prepare() : 0;
+  if(rc) bfpilot_log("fullscreen: the menu could not be changed rc=%d", rc);
+  else {
     rc = open_link(full, port, view, path);
     /* The new page asks for "ready" once it runs: by then the menu has read
      * the numbers. */
-    while(!rc && !atomic_load(&g_page_ready) && waited < OPEN_WAIT_MS) { usleep(50 * 1000); waited += 50; }
-    if(full) back = put_back(1);
-    bfpilot_log("fullscreen: %s link rc=%d page=%d after %d ms, sizes put back rc=%d", full ? "on" : "off", rc,
-                atomic_load(&g_page_ready), waited, back);
-    if(!rc && !atomic_load(&g_page_ready)) rc = -ETIMEDOUT;
+    while(!rc && !(ready = atomic_load(&g_page_ready)) && waited < OPEN_WAIT_MS) { usleep(50 * 1000); waited += 50; }
+    if(full) back = put_back(0);
+    bfpilot_log("fullscreen: %s link rc=%d page=%d after %d ms, sizes put back rc=%d", full ? "on" : "off", rc, ready, waited, back);
+    if(!rc && !ready) rc = -ETIMEDOUT;
   }
   pthread_mutex_unlock(&g_lock);
   return rc;

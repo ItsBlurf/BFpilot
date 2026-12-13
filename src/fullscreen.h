@@ -16,6 +16,7 @@
  * The opened page is /?fullscreen=1&view=settings#/folder. It posts to
  * .../fullscreen/ready once it runs, which is when the sizes go back.
  *
+ * Changing the numbers pauses the menu for a few milliseconds, twice per opening.
  * Nothing on disk changes. A console whose menu does not match is left alone.
  */
 #pragma once

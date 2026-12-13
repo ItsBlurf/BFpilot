@@ -15,10 +15,13 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/param.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/user.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <ps5/kernel.h>
@@ -148,10 +151,73 @@ int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size
   return rc;
 }
 
-int bfpilot_platform_menu_write(int pid, uint64_t address, const void *data, size_t size) {
-  bfpilot_kernel_begin();
+/* The system lets nobody write another program's memory directly (the SDK's
+ * mdbg_copyin gets "not permitted" on 11.60), except its debugger. */
+#define DEBUGGER_AUTHID 0x4800000000010003ull
+#define STOP_WAIT_MS 2000
+
+static int debugger(int request, int pid, void *address, int data) {
   errno = 0;
-  int rc = mdbg_copyin(pid, data, (intptr_t)address, size) ? -(errno ? errno : EIO) : 0;
+  return __syscall(SYS_ptrace, request, pid, address, data) ? -(errno ? errno : EIO) : 0;
+}
+
+static int debugger_copy(int op, int pid, uint64_t address, void *data, size_t size) {
+  struct ptrace_io_desc io = {.piod_op = op, .piod_offs = (void *)(uintptr_t)address, .piod_addr = data, .piod_len = size};
+  int rc = debugger(PT_IO, pid, &io, 0);
+  return rc ? rc : io.piod_len == size ? 0 : -EIO;
+}
+
+/* Waits for the stop that attaching asked for. Other signals can come first;
+ * the program gets them, or the last one through *signal when time is up. */
+static int wait_for_stop(int pid, int *signal) {
+  for(int waited = 0; waited < STOP_WAIT_MS * 1000; waited += 500) {
+    int status = 0, rc = waitpid(pid, &status, WNOHANG);
+    if(rc < 0) return -errno;
+    if(!rc) { usleep(500); continue; }
+    if(!WIFSTOPPED(status)) return -ESRCH;
+    if(WSTOPSIG(status) == SIGSTOP) return 0;
+    *signal = WSTOPSIG(status);
+    if(!debugger(PT_CONTINUE, pid, (void *)1, *signal)) *signal = 0;
+  }
+  return -ETIMEDOUT;
+}
+
+static int change_stopped(int pid, const bfpilot_menu_change_t *list, int count) {
+  for(int i = 0; i < count; i++) {
+    uint8_t now[2] = {0};
+    int rc = debugger_copy(PIOD_READ_D, pid, list[i].address, now, list[i].size);
+    if(rc) return rc;
+    if(memcmp(now, list[i].from, list[i].size)) return -ESTALE;
+  }
+  for(int i = 0; i < count; i++) {
+    uint8_t to[2] = {list[i].to[0], list[i].to[1]};
+    int rc = debugger_copy(PIOD_WRITE_D, pid, list[i].address, to, list[i].size);
+    if(rc) return rc;
+  }
+  return 0;
+}
+
+int bfpilot_platform_menu_change(int pid, const bfpilot_menu_change_t *list, int count) {
+  uint8_t all[16], caps[16];
+  const int self = getpid();
+  memset(all, 0xff, sizeof(all));
+  /* Held until the menu runs again: BFpilot's own exit waits for this lock,
+   * and a program whose debugger exits is ended with it. */
+  bfpilot_kernel_begin();
+  uint64_t authid = kernel_get_ucred_authid(self);
+  int rc = !authid || kernel_get_ucred_caps(self, caps) ? -EPERM : 0;
+  if(!rc) {
+    if(kernel_set_ucred_authid(self, DEBUGGER_AUTHID) || kernel_set_ucred_caps(self, all)) rc = -EPERM;
+    if(!rc && !(rc = debugger(PT_ATTACH, pid, NULL, 0))) {
+      int signal = 0, released = -1;
+      rc = wait_for_stop(pid, &signal);
+      if(!rc) rc = change_stopped(pid, list, count);
+      for(int i = 0; i < 100 && (released = debugger(PT_DETACH, pid, (void *)1, signal)) && released != -ESRCH; i++) usleep(20 * 1000);
+      if(released && !rc) rc = released;
+    }
+    (void)kernel_set_ucred_authid(self, authid);
+    (void)kernel_set_ucred_caps(self, caps);
+  }
   bfpilot_kernel_end();
   return rc;
 }

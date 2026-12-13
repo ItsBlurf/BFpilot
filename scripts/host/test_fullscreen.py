@@ -112,15 +112,15 @@ asked = urllib.parse.urlsplit(param["url"])
 check(q["type"] == ["ActionCardWebBrowser"] and param["hideHeader"] and not param["enableSplitScreen"]
       and asked.netloc == "127.0.0.1:5905" and asked.query == "fullscreen=1&view=files"
       and urllib.parse.unquote(asked.fragment) == "/data/My & Größe?#", f"the link carries this page and folder {param}")
-writes = len(lines("menu_writes.log"))
+check(lines("menu_pauses.log") == ["5", "2"], f"the menu pauses twice, for five and two numbers {lines('menu_pauses.log')}")
 page()
-check(post("/api/settings/fullscreen", on=1)[0] == 200 and len(lines("menu_writes.log")) - writes == 4,
+check(post("/api/settings/fullscreen", on=1)[0] == 200 and lines("menu_pauses.log")[2:] == ["2", "2"],
       "a second time only the two temporary numbers change, there and back")
 page()
 s, j = post("/api/settings/fullscreen", on=0, view="settings")
 param = json.loads(urllib.parse.parse_qs(lines("uri.log")[-1].split("?", 1)[1])["param"][0])
 check(s == 200 and "hideHeader" not in param and "fullscreen=0" in param["url"]
-      and len(lines("menu_writes.log")) - writes == 4, "back to the window changes no memory")
+      and len(lines("menu_pauses.log")) == 4, "back to the window changes no memory")
 
 # Two requests at once, and a page that never comes.
 slow = []
@@ -146,10 +146,10 @@ check(post("/api/settings/fullscreen", on=1)[0] == 200 and values(a=2, b=5) == A
 
 def refused(label, bundles, code=501):
     menu(bundles)
-    before, n, w = open(MENU, "rb").read(), len(lines("uri.log")), len(lines("menu_writes.log"))
+    before, n, w = open(MENU, "rb").read(), len(lines("uri.log")), len(lines("menu_pauses.log"))
     s, j = post("/api/settings/fullscreen", on=1)
     check(s == code and open(MENU, "rb").read() == before and len(lines("uri.log")) == n
-          and len(lines("menu_writes.log")) == w, f"{label} {s} {j.get('error')}")
+          and len(lines("menu_pauses.log")) == w, f"{label} {s} {j.get('error')}")
 
 
 refused("another firmware: nothing is touched", {3: other, 9: browser})

@@ -47,7 +47,13 @@ int bfpilot_platform_model(char *out, size_t size);
 /* The menu's largest private memory range, where its scripts are loaded. */
 int bfpilot_platform_menu_heap(int pid, uint64_t *start, uint64_t *end);
 int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size);
-int bfpilot_platform_menu_write(int pid, uint64_t address, const void *data, size_t size);
+typedef struct {
+  uint64_t address;
+  uint8_t size, from[2], to[2];
+} bfpilot_menu_change_t;
+/* Pauses the menu for a few milliseconds and changes all of list, or nothing
+ * when any place no longer holds its old bytes (-ESTALE). */
+int bfpilot_platform_menu_change(int pid, const bfpilot_menu_change_t *list, int count);
 /* Opens a system link, as the menu itself does, for the user on the TV. */
 int bfpilot_platform_open_uri(const char *uri);
 
