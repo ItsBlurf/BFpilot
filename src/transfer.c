@@ -895,8 +895,11 @@ copy_file_serial(int in, int out, const char *src, const char *dst,
     return -1;
   }
   atomic_fetch_add(&g_job.serial_files, 1);
-  bfpilot_log("copy serial start src=%s dst=%s size=%llu buf=%u mmap=%d",
-              src, dst, expected_size, (unsigned int)buf_size, is_mmap);
+  /* One line per small file costs a disk write each and pushes older, more
+   * useful lines out of the log. Errors name their file themselves. */
+  if(expected_size >= 16ULL * 1024 * 1024)
+    bfpilot_log("copy serial start src=%s dst=%s size=%llu buf=%u mmap=%d",
+                src, dst, expected_size, (unsigned int)buf_size, is_mmap);
 
   int rc = 0;
   int saved_errno = 0;

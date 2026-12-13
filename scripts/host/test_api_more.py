@@ -401,5 +401,20 @@ for spelling in ("/data", "/data/", "//data", "/./data", "/data/.", "/user//", "
         if got < 400:
             sys.exit(1)
 
+# A full connection is closed with notice, so the next request never fails.
+import http.client
+conn, served, announced = http.client.HTTPConnection("127.0.0.1", 5905, timeout=10), 0, 0
+try:
+    for _ in range(200):
+        conn.request("GET", "/api/version")
+        reply = conn.getresponse()
+        reply.read()
+        served += reply.status == 200
+        announced += reply.getheader("Connection") == "close"
+except (OSError, http.client.HTTPException) as e:
+    print("connection ended without notice:", repr(e))
+conn.close()
+check(served == 200 and announced == 3, f"a full connection says it closes ({served} replies, {announced} notices)")
+
 print(f"\n{len(failures)} failures")
 sys.exit(1 if failures else 0)

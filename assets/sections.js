@@ -660,7 +660,8 @@
     function drives(list) {
       const seen = new Set();
       return list.filter(x => x.statvfs && x.totalBytes > 0 && !['root', 'mounts', 'network'].includes(x.kind)).filter(x => {
-        const key = x.dev + ':' + x.totalBytes;
+        // /user and /data are one drive, though the console gives them different device numbers.
+        const key = (['user', 'internal'].includes(x.kind) ? 'console' : x.dev) + ':' + x.totalBytes;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -709,6 +710,7 @@
       }).catch(e => put(summary, warn(e.message)));
       try {
         const d = await get('/api/storage/largest?' + new URLSearchParams({ root: '/', kind: 'files', type: 'all', limit: 6 }));
+        await titlesReady.catch(() => {});
         put(top, h('h3', { text: t('Biggest files') }), bigRows(d.results, 'files'),
           h('div', { class: 'sx-form', style: 'margin-top:10px' }, button(t('See more'), () => f.nav.querySelector('[data-view="files"]').click())));
       } catch (e) { put(top, h('h3', { text: t('Biggest files') }), indexProblem(e)); }
@@ -719,7 +721,11 @@
     function bigRows(results, kind) {
       if (!results.length) return empty(t('Nothing found.'));
       const max = Math.max(...results.map(r => Number(r.size) || 0), 1);
-      return h('div', { class: 'sx-rows' }, results.map(r => row([r.path.split('/').pop() || r.path],
+      // Games are all called app.pkg, so show whose file it is.
+      const owner = (path) => (titles || []).filter(x => x.name && x.folder && (path + '/').startsWith(x.folder + '/'))
+        .sort((a, b) => b.folder.length - a.folder.length)[0]?.name;
+      const label = (path) => [owner(path), path.split('/').pop() || path].filter(Boolean).join(' · ');
+      return h('div', { class: 'sx-rows' }, results.map(r => row([label(r.path)],
         [r.path, h('div', { class: 'sx-meter', 'aria-hidden': 'true' }, h('span', { style: `width:${Math.max(1, Math.round(Number(r.size) * 100 / max))}%` }))],
         [h('span', { class: 'sx-size', text: size(r.size) }), button(t('Show in Files'), () => BF.openInFiles(kind === 'folders' ? r.path + '/' : r.path))])));
     }
@@ -747,6 +753,7 @@
         put(list, empty(t('Loading…')));
         try {
           const d = await get('/api/storage/largest?' + new URLSearchParams({ root: st.root, kind, type: st.bigType, limit: 50 }));
+          await titlesReady.catch(() => {});
           if (mine !== asked) return;
           info.textContent = t('From the search index of {when}.', { when: when(d.builtAt) }) + (d.stale ? ' ' + t('Files changed since; run Index All in Files for fresh numbers.') : '');
           put(list, bigRows(d.results, kind));

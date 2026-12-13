@@ -1042,7 +1042,8 @@ client_thread(void *arg) {
     }
 
     int want_close = client_wants_close(buf);
-    int keep = !want_close;
+    /* The last reply on a full connection says so, or the next request fails. */
+    int keep = !want_close && req_count + 1 < BFPILOT_HTTP_KEEPALIVE_MAX;
     websrv_conn_set_keep_alive(keep);
 
     http_request_t req;
