@@ -2850,13 +2850,20 @@ ArchiveDaemonMain(void *arg) {
     return (void *)(intptr_t)2;
   }
 
-  int lock_fd = open(BFPILOT_ARCHIVE_DAEMON_LOCK, O_RDWR | O_CREAT, 0666);
+  int lock_fd = open(BFPILOT_ARCHIVE_DAEMON_LOCK, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600);
   if(lock_fd < 0) {
     LogLine("archive daemon lock open failed errno=%d", errno);
     return (void *)(intptr_t)3;
   }
+  struct stat lock_info;
+  if(fstat(lock_fd, &lock_info) || !S_ISREG(lock_info.st_mode) || lock_info.st_nlink != 1) {
+    LogLine("archive daemon lock is unavailable or unsafe");
+    close(lock_fd);
+    return (void *)(intptr_t)3;
+  }
   int lock_rc = -1;
   for(int attempt = 0; attempt < 40; attempt++) {
+    if(g_archive_daemon_exit.load()) break;
     lock_rc = flock(lock_fd, LOCK_EX | LOCK_NB);
     if(lock_rc == 0) break;
     int saved_errno = errno;
@@ -2868,7 +2875,11 @@ ArchiveDaemonMain(void *arg) {
     if(attempt == 0) {
       LogLine("archive daemon lock busy; waiting for old daemon");
     }
-    usleep(250000);
+    ArchiveDaemonWait();
+  }
+  if(g_archive_daemon_exit.load()) {
+    close(lock_fd);
+    return NULL;
   }
   if(lock_rc != 0) {
     LogLine("archive daemon lock still busy errno=%d", errno);
@@ -2945,14 +2956,15 @@ bfpilot_archive_start_daemon(void) {
   return 0;
 }
 
-extern "C" void
+extern "C" int
 bfpilot_archive_stop_daemon(void) {
   pthread_mutex_lock(&g_archive_daemon_mutex);
   g_archive_daemon_exit = 1;
   pthread_cond_broadcast(&g_archive_daemon_condition);
   pthread_mutex_unlock(&g_archive_daemon_mutex);
   for(int i = 0; i < 50; i++) {
-    if(!g_archive_daemon_running) break;
+    if(!g_archive_daemon_running) return 0;
     usleep(20000);
   }
+  return g_archive_daemon_running.load() ? -ETIMEDOUT : 0;
 }

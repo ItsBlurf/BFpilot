@@ -434,10 +434,13 @@ main(int argc, char **argv) {
   }
 
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
-  bfpilot_archive_stop_daemon();
-  if(!transfer_archive_busy()) {
+  int daemon_stop_rc = bfpilot_archive_stop_daemon();
+  bfpilot_log("archive daemon stop rc=%d", daemon_stop_rc);
+  if(!daemon_stop_rc && !transfer_archive_busy()) {
     int archive_service_stop_rc = bfpilot_full_archive_stop();
     bfpilot_log("full archive service stop rc=%d", archive_service_stop_rc);
+  } else {
+    bfpilot_log("full archive service stop skipped: daemon or archive still busy");
   }
 #endif
   int pkg_worker_stop_rc = bfpilot_pkg_worker_stop();

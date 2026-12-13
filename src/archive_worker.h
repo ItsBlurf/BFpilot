@@ -20,7 +20,7 @@ int bfpilot_archive_run_prepared_job(void);
 int bfpilot_archive_start_daemon(void);
 /* Call only after both the job and prepared status have been published. */
 void bfpilot_archive_notify_prepared(void);
-void bfpilot_archive_stop_daemon(void);
+int bfpilot_archive_stop_daemon(void);
 /* Start requires the caller's ordinary archive reservation. Items are copied
    before return. The batch retains admission ownership between worker jobs. */
 int bfpilot_archive_batch_start(const bfab_job_t *);
