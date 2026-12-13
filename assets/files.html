@@ -6374,6 +6374,8 @@
           return;
         }
       } catch (e) { /* the connection can close before the answer arrives */ }
+      state.uploadBusy = false;
+      state.pageQueue = false;
 
       try {
         window.location.href = 'psbase:shell?c=play_go_resume';

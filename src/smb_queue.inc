@@ -203,8 +203,26 @@ static ssize_t smb_queue_write(struct smb_queue *queue, const void *data, size_t
   return (ssize_t)count;
 }
 
+/* Lets the server answer the rest after a failed request. A late answer must
+ * not find its file closed. */
+static void smb_queue_settle(struct smb_queue *queue) {
+  for (int silent = 0; queue->outstanding && smb2_get_fd(queue->smb) >= 0;) {
+    struct pollfd fd = {.fd = smb2_get_fd(queue->smb),
+                        .events = (short)smb2_which_events(queue->smb)};
+    int ready = poll(&fd, 1, 1000);
+    if (ready < 0 && errno == EINTR) continue;
+    if (ready == 0 && ++silent <= 10) continue;
+    if (ready <= 0 || smb_queue_service(queue, fd.revents) < 0) {
+      shutdown(smb2_get_fd(queue->smb), SHUT_RDWR);
+      return;
+    }
+    silent = 0;
+  }
+}
+
 static int smb_queue_close(struct smb_queue *queue) {
   int rc = smb_queue_drain(queue);
+  if (rc != -ETIMEDOUT) smb_queue_settle(queue);
   /* The library still owns unanswered requests after a lost connection. Their
      memory goes when it ends them. */
   if (queue->outstanding) queue->abandoned = 1;

@@ -1063,10 +1063,18 @@ client_thread(void *arg) {
     buf[header_end] = first_body_byte;
     const char *initial = buf + header_end;
 
-    pthread_mutex_lock(&g_websrv_lock);
-    int admitted = !g_shutdown_pending && !atomic_load(&g_websrv_exit_requested);
-    if(admitted) g_dispatching++;
-    pthread_mutex_unlock(&g_websrv_lock);
+    /* An Exit that is refused decides within four seconds. Wait for it, so it
+       does not fail the next file of an upload. */
+    int admitted = 0;
+    for(int waited = 0; !admitted && waited <= 4000; waited += 20) {
+      pthread_mutex_lock(&g_websrv_lock);
+      int exiting = atomic_load(&g_websrv_exit_requested);
+      admitted = !g_shutdown_pending && !exiting;
+      if(admitted) g_dispatching++;
+      pthread_mutex_unlock(&g_websrv_lock);
+      if(exiting || !strcmp(req.path, "/api/control/shutdown")) break;
+      if(!admitted) usleep(20 * 1000);
+    }
     if(!admitted) {
       websrv_send_error_json(req.fd, 409, "Shutdown in progress");
       break;
