@@ -71,6 +71,29 @@ try:
     check(page.is_visible("#archive-overlay") and "pack.zip" in page.inner_text("#archive-selection"),
           "opening an archive shows the extract dialog")
     page.click("#archive-close")
+    # Several items run as one job on the console, with a question per taken name.
+    put("sub-a", b"1")
+    put("sub-b", b"2")
+    run = "n => executeTransfer(n.verb, state.entries.filter(e => n.names.includes(e.name)), n.to)"
+    page.evaluate("p => openPath(p)", FOLDER)
+    page.wait_for_selector("#list .file-row:has-text('sub-b')")
+    both = {"verb": "copy", "names": ["sub-a", "sub-b"], "to": FOLDER + "/to"}
+    asked.clear()
+    check(page.evaluate(run, both) and not asked and read("to/sub-a") == b"1" and read("to/sub-b") == b"2",
+          f"two files copied as one job {asked}")
+    asked.clear()
+    answers[:] = [False, True]
+    done = page.evaluate(run, both)
+    check(done is False and len(asked) == 2 and "sub-a" in asked[0][1], f"asks for each taken name {asked}")
+    asked.clear()
+    answers[:] = [False, False]
+    check(page.evaluate(run, both) is False and len(asked) == 2, "declining everything starts nothing")
+    for name in ("sub-a", "sub-b"):
+        page.click(f"#list .file-row:has-text('{name}') input[type=checkbox]")
+    asked.clear()
+    page.evaluate("deleteSelected()")
+    check(len(asked) == 1 and read("sub-a") is None and read("sub-b") is None and read("a.sav") == b"new",
+          f"selected files deleted as one job {asked}")
     asked.clear()
     page.reload(wait_until="load")
     check(not asked, "no warning when nothing is running")

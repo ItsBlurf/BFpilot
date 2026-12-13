@@ -52,3 +52,5 @@ int transfer_archive_busy(void);
 
 /* True while a copy/move/delete/download/archive job must not be interrupted. */
 int transfer_job_busy(void);
+int transfer_batch_request(const http_request_t *req, const char *initial_data,
+                           size_t initial_size, size_t content_size);

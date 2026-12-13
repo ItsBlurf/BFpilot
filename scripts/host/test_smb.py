@@ -68,6 +68,8 @@ def job(src, dst, during=None):
         _, j = call("/api/fs/job/status")
         if not j.get("busy"):
             return j, time.time() - began
+        if time.time() - began > 90:
+            return {}, time.time() - began
         if during:
             during(j)
         time.sleep(0.02)
@@ -184,6 +186,31 @@ try:
     s, j = call("/api/fs/upload/check", urllib.parse.urlencode(
         [("path", remote + "/out/none.bin"), ("path", remote + "/out/up.bin")]).encode())
     check(s == 200 and [e["index"] for e in j["existing"]] == [1], f"upload check works on SMB {j}")
+    # Several items as one job, with a name that is taken on the share.
+    def batch(verb, pairs):
+        s, j = call("/api/fs/batch", urllib.parse.urlencode([("verb", verb)] + pairs).encode())
+        idle()
+        return s, j if s != 200 else call("/api/fs/job/status")[1]
+    two = [("path", "/data/in/big.bin"), ("path", "/data/in/small.bin")]
+    s, j = batch("copy", [("dst", remote + "/out")] + two)
+    check(s == 409 and j["conflicts"] == [0], f"taken name on the share is reported {s} {j}")
+    s, j = batch("copy", [("dst", remote + "/out")] + two[:1] + [("replace", "1")] + two[1:])
+    check(s == 200 and not j["error"] and digest(os.path.join(share, "out/big.bin")) == want and
+          os.path.getsize(os.path.join(share, "out/small.bin")) == 5, f"several items to SMB {j.get('error')}")
+    s, j = batch("delete", [("path", remote + "/out/small.bin"), ("path", remote + "/out/up.bin")])
+    check(s == 200 and not j["error"] and os.listdir(os.path.join(share, "out")) == ["big.bin"],
+          f"several items deleted on SMB {j.get('error')}")
+    # The receiver pauses longer than the library's 10 s timeout.
+    with urllib.request.urlopen(BASE + "/fs" + remote + "/big.bin", timeout=60) as r:
+        seen = hashlib.sha256(r.read(1 << 20))
+        time.sleep(13)
+        try:
+            for part in iter(lambda: r.read(1 << 20), b""):
+                seen.update(part)
+        except OSError as e:
+            check(False, f"paused download broke: {e}")
+    check(seen.hexdigest() == want, "a download paused for 13 s is exact")
+    idle()
     # The server disappears in the middle of each direction.
     for label, src, dst in (("read", remote + "/big.bin", "/data/lost"), ("write", "/data/in/big.bin", remote + "/lost")):
         os.makedirs(os.path.join(fix, "data/lost") if label == "read" else os.path.join(share, "lost"), exist_ok=True)
@@ -213,6 +240,11 @@ try:
     j, t = job(remote + "/big.bin", "/data/lost", freeze)
     check(frozen and j.get("error") and t < 45, f"silent server ends the copy after {t:.1f} s: {j.get('error')}")
     os.killpg(smbd.pid, signal.SIGCONT)
+    for _ in range(4):  # often stops halfway through a reply
+        frozen.clear()
+        j, t = job(remote + "/big.bin", "/data/lost", freeze)
+        check(frozen and j.get("error") and t < 45, f"silent server again: {t:.1f} s {j.get('error')}")
+        os.killpg(smbd.pid, signal.SIGCONT)
     j, t = job(remote + "/big.bin", "/data/lost")
     check(not j.get("error") and digest(os.path.join(fix, "data/lost/big.bin")) == want, "copy works again afterwards")
 finally:

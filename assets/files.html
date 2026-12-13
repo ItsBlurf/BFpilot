@@ -1893,6 +1893,7 @@
           const error = new Error(data.error || ('HTTP ' + response.status));
           if (typeof data.stage === 'string') error.stage = data.stage;
           if (typeof data.currentPath === 'string') error.currentPath = data.currentPath;
+          if (Array.isArray(data.conflicts)) error.conflicts = data.conflicts;
           throw error;
         }
         return data;
@@ -2541,6 +2542,7 @@
       const pct = known && total > 0 ? Math.max(0, Math.min(100, (copied / total) * 100)) : 0;
       const parts = [];
 
+      if (Number(job.batchTotal || 0) > 1) parts.push(job.batchIndex + ' / ' + job.batchTotal);
       if (!known) {
         parts.push(shortSize(copied) + formatText(" copied"));
         parts.push(doneFiles + (job.busy ? formatText(" files completed; discovering remaining items") :
@@ -3561,6 +3563,49 @@
       return api('/api/fs/stat?davRevision=1&path=' + encodeURIComponent(path));
     }
 
+    /* Local and SMB items go to the console as one job, so the rest of the list
+     * is still done when this page is closed. */
+    function canRunTogether(paths) {
+      return paths.length > 1 && paths.length <= 2048 &&
+        !paths.some(path => path.startsWith('/net/') || path.startsWith('/@ntfs-image/'));
+    }
+
+    async function runTogether(verb, entries, target) {
+      let items = entries.map(entry => ({ entry, replace: false }));
+      let completed = true;
+      while (items.length) {
+        const fields = new URLSearchParams();
+        fields.set('verb', verb);
+        if (target) fields.set('dst', target);
+        items.forEach(item => {
+          fields.append('path', entryPath(item.entry));
+          if (item.replace) fields.append('replace', '1');
+        });
+        try {
+          await postForm('/api/fs/batch', fields);
+        } catch (err) {
+          if (!err.conflicts || !err.conflicts.length) throw err;
+          const skipped = new Set();
+          err.conflicts.forEach(index => {
+            const item = items[index];
+            if (confirm(formatText('{kind} conflict: "{name}" already exists in the target directory. {action}?', {
+              kind: formatText(item.entry.dir ? 'Folder' : 'File'), name: item.entry.name,
+              action: formatText(item.entry.dir ? 'Merge' : 'Overwrite')
+            }))) item.replace = true;
+            else skipped.add(item);
+          });
+          if (skipped.size) completed = false;
+          items = items.filter(item => !skipped.has(item));
+          continue;
+        }
+        pollJob();
+        const done = await waitJobIdle();
+        if (done.error) throw new Error(done.error);
+        return completed;
+      }
+      return false;
+    }
+
     async function executeTransfer(verb, entries, target) {
       const targetRoot = currentShareRoot(target);
       const ntfsTarget = target.startsWith('/@ntfs-image/');
@@ -3609,6 +3654,17 @@
         }
       }
       let completed = true;
+      if (canRunTogether(entries.map(entryPath)) && canRunTogether([target, target])) {
+        try {
+          completed = await runTogether(verb, entries, target);
+        } catch (err) {
+          if ((err.message || '').toLowerCase().includes('job')) pollJob();
+          toast(verb + ': ' + err.message, 'err');
+          completed = false;
+        }
+        await refreshCurrentView();
+        return completed;
+      }
       state.pageQueue = entries.length > 1;
       for (const entry of entries) {
         const source = entryPath(entry);
@@ -4430,6 +4486,16 @@
       const ntfs = state.networkProtocol === 'ntfs';
       const folder = state.path;
       let current = '';
+      if (canRunTogether(paths)) {
+        try {
+          await runTogether('delete', selectedEntries(), '');
+        } catch (err) {
+          if ((err.message || '').toLowerCase().includes('job')) pollJob();
+          toast('delete: ' + err.message, 'err');
+        }
+        await refreshCurrentView();
+        return;
+      }
       state.pageQueue = paths.length > 1;
       for (const path of paths) {
         try {

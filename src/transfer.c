@@ -359,6 +359,11 @@ struct job_state {
   atomic_long     read_bytes;
   atomic_long     written_bytes;
   atomic_int      last_errno;
+  atomic_int      last_rc;
+  /* A batch keeps the job busy until its last item. */
+  atomic_int      batch_running;
+  atomic_int      batch_index;
+  atomic_int      batch_total;
   atomic_int      pipeline_files;
   atomic_int      serial_files;
   atomic_int      writeback_syncs;
@@ -484,6 +489,8 @@ job_cancelled(void) {
 }
 
 
+static void job_reset(const char *verb);
+
 static int
 job_begin(const char *verb) {
   if(transfer_archive_busy()) return 0;
@@ -495,8 +502,19 @@ job_begin(const char *verb) {
     return 0;
   }
   atomic_store(&g_du_cancel, 1);
-  pthread_mutex_lock(&g_job.lock);
   atomic_store(&g_job.cancel, 0);
+  atomic_store(&g_job.batch_index, 0);
+  atomic_store(&g_job.batch_total, 0);
+  job_reset(verb);
+  return 1;
+}
+
+
+/* Clears the counters for a new job or the next item of a batch. A cancel
+ * request stays. */
+static void
+job_reset(const char *verb) {
+  pthread_mutex_lock(&g_job.lock);
   atomic_store(&g_job.total_known, 1);
   atomic_store(&g_job.total_bytes, 0);
   atomic_store(&g_job.copied_bytes, 0);
@@ -524,7 +542,6 @@ job_begin(const char *verb) {
   g_job.window_sample_bytes = 0;
   g_job.last_instant_bps = 0.0;
   pthread_mutex_unlock(&g_job.lock);
-  return 1;
 }
 
 
@@ -553,7 +570,8 @@ job_end(int rc, const char *err) {
               atomic_load(&g_job.read_bytes), written, elapsed_ms, mbps,
               g_job.source_dev, g_job.destination_dev, g_job.current,
               err ? err : "");
-  atomic_store(&g_job.busy, 0);
+  atomic_store(&g_job.last_rc, rc);
+  if(!atomic_load(&g_job.batch_running)) atomic_store(&g_job.busy, 0);
 }
 
 
@@ -3034,6 +3052,13 @@ spawn_copy_or_move(const http_request_t *req, int is_move) {
 
 
 static int
+delete_path_protected(const char *path) {
+  return !strcmp(path, "/") || !strcmp(path, "/data") ||
+         !strcmp(path, "/system_data") || !strcmp(path, "/user");
+}
+
+
+static int
 delete_handler_values(const http_request_t *req, const char *path,
                       int recursive) {
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
@@ -3046,8 +3071,7 @@ delete_handler_values(const http_request_t *req, const char *path,
   if(!path_is_safe(path)) {
     return serve_error(req, 400, "bad path");
   }
-  if(!strcmp(path, "/") || !strcmp(path, "/data") ||
-     !strcmp(path, "/system_data") || !strcmp(path, "/user")) {
+  if(delete_path_protected(path)) {
     return serve_error(req, 403, "refusing to delete root path");
   }
 
@@ -3307,14 +3331,15 @@ status_handler(const http_request_t *req) {
       "\"startedAt\":%ld,\"endedAt\":%ld,"
       "\"elapsedSeconds\":%ld,\"elapsedMs\":%ld,"
       "\"bytesRead\":%ld,\"bytesWritten\":%ld,"
-      "\"pipelineFiles\":%d,\"serialFiles\":%d,"
+      "\"batchIndex\":%d,\"batchTotal\":%d,\"pipelineFiles\":%d,\"serialFiles\":%d,"
       "\"writebackSyncs\":%d,\"copyBufferSize\":%u,"
       "\"sourceDev\":%lu,\"destinationDev\":%lu,\"errno\":%d,"
       "\"speedBytesPerSec\":%ld,\"averageMBps\":%.2f,"
       "\"instantSpeedBytesPerSec\":%ld,\"instantMBps\":%.2f,"
       "\"etaSeconds\":%ld}",
       download_id, tb, cb, atomic_load(&g_job.total_known) ? "true" : "false", tf, df, ff, (long)started_at, (long)ended_at,
-      elapsed, elapsed_ms, read_bytes, written_bytes, pipeline_files,
+      elapsed, elapsed_ms, read_bytes, written_bytes,
+      atomic_load(&g_job.batch_index), atomic_load(&g_job.batch_total), pipeline_files,
       serial_files, writeback_syncs, (unsigned int)COPY_BUF_SIZE, source_dev,
       destination_dev, last_errno, speed, avg_mbps, instant_speed, instant_mbps, eta) != 0) {
     free(b.data);
@@ -4364,6 +4389,7 @@ download_stream_regular(const http_request_t *req, const char *path,
 
 
 #include "remote_download.inc"
+#include "batch_jobs.inc"
 
 static int
 download_stream_request(const http_request_t *req) {
