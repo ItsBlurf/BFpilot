@@ -362,11 +362,11 @@ build/internal/%.o: src/%.c src/kernel_guard.h src/pkg_protocol.h src/appinst_pk
 
 ifeq ($(HOST_IS_WINDOWS),1)
 $(PKG_WORKER_BIN): $(PKG_WORKER_OBJ)
-	$(call run,$(WINDOWS_CXX_LD_CMD) -o $@ $(WINDOWS_CXX_LINK_PREFIX) $^ $(WINDOWS_PKG_WORKER_LINK_SUFFIX))
+	$(call run,$(WINDOWS_CXX_LD_CMD) -o $@ $(WINDOWS_CXX_LINK_PREFIX) $(PKG_WORKER_OBJ) $(WINDOWS_PKG_WORKER_LINK_SUFFIX))
 	$(call run,$(STRIP_CMD) --strip-all $@)
 else
 $(PKG_WORKER_BIN): $(PKG_WORKER_OBJ)
-	$(call run,"$(CC)" $(COMMON_LDFLAGS) -o $@ $^ -lSceSystemService -lSceUserService -lSceAppInstUtil -lSceNotification -lkernel_sys -lpthread)
+	$(call run,"$(CC)" $(COMMON_LDFLAGS) -o $@ $(PKG_WORKER_OBJ) -lSceSystemService -lSceUserService -lSceAppInstUtil -lSceNotification -lkernel_sys -lpthread)
 	$(call run,$(STRIP_CMD) --strip-all $@)
 endif
 
