@@ -351,6 +351,19 @@ check(s == 409 and read("save.dat") == b"second" and read("other.dat") == b"othe
 s, _ = call("/api/fs/rename", src="/data/keep/other.dat", dst="/data/keep/Other.dat")
 check(s == 200 and read("Other.dat") == b"other", "rename can change upper and lower case")
 
+# ---- a fast sender fills the first read with headers and body together
+import socket
+for size in (65536 - 200, 65536, 300000):
+    data = os.urandom(size)
+    c = socket.create_connection(("127.0.0.1", 5905))
+    c.sendall(b"POST /api/fs/upload?path=/data/keep&filename=burst.bin&overwrite=1 HTTP/1.1\r\nHost: x\r\n"
+              b"Connection: close\r\nContent-Length: %d\r\n\r\n" % size + data)
+    reply = b""
+    while chunk := c.recv(4096):
+        reply += chunk
+    c.close()
+    check(b" 200 " in reply.split(b"\r\n")[0] and read("burst.bin") == data, f"upload of {size} bytes in one burst")
+
 # ---- a page from another website cannot command BFpilot
 for label, headers, want in (
         ("cross-site page", {"Sec-Fetch-Site": "cross-site"}, 403),

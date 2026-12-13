@@ -973,9 +973,11 @@ client_thread(void *arg) {
         req_count < BFPILOT_HTTP_KEEPALIVE_MAX) {
     int header_end = -1;
 
-    while(used < HEADER_MAX) {
+    /* Look before checking for a full buffer: a fast upload can fill it with
+     * the headers and the first part of the body in one read. */
+    for(;;) {
       header_end = find_header_end(buf, used);
-      if(header_end >= 0) break;
+      if(header_end >= 0 || used == HEADER_MAX) break;
       ssize_t n = recv(fd, buf + used, HEADER_MAX - used, 0);
       if(n < 0) {
         if(errno == EINTR) continue;
