@@ -65,6 +65,25 @@ class Tv:
         self.pw.stop()
 
 
+GAPS = """() => {
+  const r = (s) => document.querySelector(s).getBoundingClientRect(), top = r('header.top'), legend = r('#controller-legend');
+  const body = r(legend.height ? '.browser' : '.sx-page'), end = legend.height ? legend.top : innerHeight;
+  return {left: top.left, top: top.top, right: innerWidth - top.right, under: end - body.bottom,
+          scrolls: document.scrollingElement.scrollHeight - innerHeight};
+}"""
+
+
+def fills(t, label):
+    """No empty strip around the bar or under the content."""
+    for name in ("packages", "payloads", "storage", "settings", "files"):
+        t.page.click(f'#sections [data-section="{name}"]')
+        t.page.wait_for_timeout(700)
+        t.page.screenshot(path=str(OUT / f"{label}-{name}.png"))
+        g = t.page.evaluate(GAPS)
+        check(not (g["left"] or g["top"] or g["right"]) and 0 <= g["under"] <= 18 and g["scrolls"] <= 0,
+              f"{label}: {name} fills the window", g)
+
+
 prefs(fullscreen=0, text_size="normal")
 
 # The button in the normal browser window.
@@ -80,6 +99,7 @@ t.page.click('#sections [data-section="storage"]')
 t.page.click("#fullscreen")
 t.page.wait_for_timeout(300)
 check(t.asked[-1]["view"] == "storage", "it asks for this section", t.asked)
+fills(t, "window")
 t.answer = (501, {"ok": False, "error": "Fullscreen does not support this firmware yet"})
 t.page.click("#fullscreen")
 t.page.wait_for_timeout(300)
@@ -97,6 +117,7 @@ t.page.wait_for_timeout(300)
 check(t.asked == [{"on": "0", "view": "settings", "path": "/data/pkg"}], "the button goes back to the window", t.asked)
 t.page.check("#sx-full")
 t.page.wait_for_timeout(300)
+fills(t, "screen")
 for name in ("files", "packages", "payloads", "storage"):
     t.page.click(f'#sections [data-section="{name}"]')
     t.page.wait_for_timeout(700)

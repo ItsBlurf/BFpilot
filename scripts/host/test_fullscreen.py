@@ -119,7 +119,7 @@ check(post("/api/settings/fullscreen", on=1)[0] == 200 and lines("menu_pauses.lo
 page()
 s, j = post("/api/settings/fullscreen", on=0, view="settings")
 param = json.loads(urllib.parse.parse_qs(lines("uri.log")[-1].split("?", 1)[1])["param"][0])
-check(s == 200 and "hideHeader" not in param and "fullscreen=0" in param["url"]
+check(s == 200 and "hideHeader" not in param and param["enableSplitScreen"] is False and "fullscreen=0" in param["url"]
       and len(lines("menu_pauses.log")) == 4, "back to the window changes no memory")
 
 # Two requests at once, and a page that never comes.

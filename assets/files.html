@@ -620,7 +620,7 @@
     html.ps5[data-text="xlarge"] { --file-row-height: 50px; }
     /* The TV page is short (1540x700): the list ends where the legend begins,
      * and a longer Transfer panel scrolls by itself. */
-    .ps5 { --files-height: calc(100vh - var(--top-height, 90px) - max(38px, var(--legend-clear, 0px)) - 8px - 20px * var(--ts)); }
+    .ps5 { --files-height: calc(100vh - var(--top-height, 90px) - max(38px, var(--legend-clear, 0px)) - 20px * var(--ts)); }
     .ps5 .browser { height: var(--files-height); min-height: calc(330px * var(--ts)); }
     .ps5 .target, .ps5 .rail { max-height: var(--files-height); overflow: auto; }
     .ps5.w-mid .target, .ps5.w-mid .rail { max-height: none; }
@@ -628,12 +628,18 @@
     html[data-text="xlarge"].w-mid .pathbar, html[data-text="xlarge"].w-mid .searchbar, html[data-text="xlarge"].w-mid .actions { padding-top: calc(4px * var(--ts)); padding-bottom: calc(4px * var(--ts)); }
     .ps5 body { font-size: calc(12px * var(--ts)); }
     .ps5 button, .ps5 input { min-height: calc(30px * var(--ts)); }
-    .ps5 .shell { grid-template-columns: calc(150px * var(--ts)) minmax(0, 1fr) calc(272px * var(--ts)); padding: calc(10px * var(--ts)); gap: calc(10px * var(--ts)); }
+    .ps5 .shell { grid-template-columns: calc(150px * var(--ts)) minmax(0, 1fr) calc(272px * var(--ts)); gap: calc(10px * var(--ts)); }
     .ps5 .brand { width: calc(38px * var(--ts)); height: calc(38px * var(--ts)); }
     .ps5 .title > h1 { font-size: calc(16px * var(--ts)); }
     /* The TV has one more button, and uses its whole width. */
     .ps5 .top-inner { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto auto; }
-    .ps5 .top-inner, .ps5 .shell, .ps5 .section-host { width: 100%; }
+    .ps5 .top-inner, .ps5 .shell, .ps5 .section-host { width: 100%; padding: calc(10px * var(--ts)) var(--edge); }
+    /* The page fills the browser window: the bar reaches its edges, and the
+     * bottom is only kept free while the legend is there. */
+    .ps5 { --edge: 16px; }
+    .ps5.full { --edge: 28px; }
+    .ps5 body { padding: 0 0 max(38px, var(--legend-clear, 0px)); }
+    .ps5.no-legend body { padding-bottom: 0; }
     #fullscreen { display: inline-flex; align-items: center; justify-content: center; padding: 0 calc(8px * var(--ts)); }
     #fullscreen[hidden], .w-small #fullscreen { display: none; }
     #fullscreen svg { width: calc(16px * var(--ts)); height: calc(16px * var(--ts)); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -650,7 +656,6 @@
     .ps5 .sections button { min-height: calc(36px * var(--ts)); padding: 0 calc(14px * var(--ts)); font-size: calc(15px * var(--ts)); }
     .ps5 .sections .pad-hint { font-size: calc(13px * var(--ts)); }
     .section-host { width: min(calc(1600px * var(--ts)), 100%); margin: 0 auto; padding: calc(14px * var(--ts)); min-height: 0; }
-    .ps5 .section-host { padding: calc(10px * var(--ts)); }
     .section-host[hidden], .shell[hidden], .controller-legend[hidden] { display: none !important; }
     .w-mid.ps5 .shell { grid-template-columns: calc(132px * var(--ts)) minmax(0, 1fr); }
     
@@ -5681,6 +5686,7 @@
       const files = name === 'files';
       document.querySelector('main.shell').hidden = !files;
       el('controller-legend').hidden = !files;
+      document.documentElement.classList.toggle('no-legend', !files);
       el('section-host').hidden = files;
       if (files) {
         if (state.listScroll) { el('list').scrollTop = state.listScroll; state.listScroll = 0; }

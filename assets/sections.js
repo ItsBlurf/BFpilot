@@ -131,6 +131,7 @@
   .sx-bar-top { display: flex; flex-wrap: wrap; gap: calc(8px * var(--ts)); align-items: center; }
   .sx-bar-top h3 { margin: 0 calc(6px * var(--ts)) 0 0; font-size: var(--sx-name); }
   .sx-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: calc(2px * var(--ts)) calc(4px * var(--ts)) calc(12px * var(--ts)) calc(2px * var(--ts)); }
+  .ps5 .sx-scroll { margin-right: -8px; padding-right: 12px; } /* the scrollbar lies beside the panels */
   .sx-panel { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: calc(14px * var(--ts));
     box-shadow: 0 8px 22px var(--shadow); min-width: 0; }
   .sx-panel h3 { margin: 0 0 calc(10px * var(--ts)); font-size: var(--sx-name); }

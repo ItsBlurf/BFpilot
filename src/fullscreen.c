@@ -227,8 +227,10 @@ static int open_link(int full, unsigned short port, const char *view, const char
   if(*path) { jw_raw(&url, "#"); percent(&url, path); }
   jw_raw(&param, "{\"url\":");
   jw_str(&param, url.data ? url.data : "");
-  jw_raw(&param, full ? ",\"size\":\"m\",\"enableSplitScreen\":false,\"hideHeader\":true}"
-                      : ",\"size\":\"m\",\"enableSplitScreen\":true}");
+  /* No split screen: the menu would take the square button for "Resize Card",
+   * and in Files that button selects. The home screen icon opens it like this. */
+  jw_raw(&param, ",\"size\":\"m\",\"enableSplitScreen\":false");
+  jw_raw(&param, full ? ",\"hideHeader\":true}" : "}");
   jw_raw(&link, "pscontrolcenter:main?target=action-card&type=ActionCardWebBrowser&mode=selected&anchor=");
   percent(&link, "{\"vertical\":\"center\",\"horizontal\":\"center\"}");
   jw_raw(&link, "&param=");
