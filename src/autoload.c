@@ -295,6 +295,13 @@ static int start_run(int manual, char *error, size_t error_size) {
   return 0;
 }
 
+int bfpilot_autoload_busy(void) {
+  pthread_mutex_lock(&run.lock);
+  int busy = run.busy;
+  pthread_mutex_unlock(&run.lock);
+  return busy;
+}
+
 void bfpilot_autoload_start(void) {
   char error[160] = "";
   int rc = start_run(0, error, sizeof(error));

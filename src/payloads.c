@@ -444,6 +444,13 @@ static struct {
   int64_t finished_at;
 } job = {.lock = PTHREAD_MUTEX_INITIALIZER, .state = "idle"};
 
+int bfpilot_payload_download_busy(void) {
+  pthread_mutex_lock(&job.lock);
+  int running = job.running;
+  pthread_mutex_unlock(&job.lock);
+  return running;
+}
+
 static void job_progress(void *context, uint64_t done, uint64_t total) {
   (void)context;
   pthread_mutex_lock(&job.lock);

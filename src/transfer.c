@@ -1187,11 +1187,14 @@ static int remove_stale_stage(const char *path) {
               rc == 0 ? "removed" : "kept", path, rc == 0 ? 0 : errno);
   return rc;
 }
+static atomic_int sweep_running;
+int transfer_stage_sweep_busy(void) { return atomic_load(&sweep_running); }
 static void *stale_stage_thread(void *unused) {
   (void)unused;
   int removed = bfpilot_stage_sweep("copy", remove_stale_stage);
   if(removed < 0) bfpilot_log("stale copy stage sweep stopped errno=%d", -removed);
   else bfpilot_log("stale copy stage sweep removed=%d", removed);
+  atomic_store(&sweep_running, 0);
   return NULL;
 }
 void transfer_recover_stale_stages(void) {
@@ -1199,8 +1202,11 @@ void transfer_recover_stale_stages(void) {
   pthread_attr_t attr;
   if(pthread_attr_init(&attr) != 0) return;
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-  if(pthread_create(&thread, &attr, stale_stage_thread, NULL) != 0)
+  atomic_store(&sweep_running, 1);
+  if(pthread_create(&thread, &attr, stale_stage_thread, NULL) != 0) {
+    atomic_store(&sweep_running, 0);
     bfpilot_log("stale copy stage sweep not started");
+  }
   pthread_attr_destroy(&attr);
 }
 

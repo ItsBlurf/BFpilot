@@ -17,3 +17,4 @@ int bfpilot_payloads_route(const http_request_t *req, const char *body, size_t b
 int bfpilot_payloads_launch(const char *name);
 /* 1 when the library holds this file. */
 int bfpilot_payloads_exists(const char *name);
+int bfpilot_payload_download_busy(void);

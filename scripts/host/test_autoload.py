@@ -130,6 +130,8 @@ start()
 j = run_state({"countdown"}, 5)
 check(j["run"]["state"] == "countdown" and 0 < j["run"]["countdown_ms"] <= 5000, "countdown after start")
 check(launches() == before, "nothing launched during the countdown")
+check(call("/api/control/shutdown", post=True, token="bs5fm-local-reload")[0] == 409,
+      "shutdown waits for autoload")
 j = run_state({"done", "failed"}, 20)
 check(j["run"]["state"] == "done" and launches() == before + 2, "boot run launched the list")
 marker = json.load(open(os.path.join(FIX, "data/BFpilot/autoload-state.json")))

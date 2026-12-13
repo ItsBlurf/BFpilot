@@ -19,3 +19,4 @@
 int bfpilot_autoload_route(const http_request_t *req, const char *body, size_t body_size, int *handled);
 /* Called once when the web server is ready. */
 void bfpilot_autoload_start(void);
+int bfpilot_autoload_busy(void);

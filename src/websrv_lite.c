@@ -26,6 +26,8 @@
 #include "appinst_direct.h"
 #include "diag.h"
 #include "extras_routes.h"
+#include "autoload.h"
+#include "payloads.h"
 #include "fs.h"
 #include "listener_start.h"
 #include "path_ops.h"
@@ -68,6 +70,8 @@ static __thread int g_tls_allow_gzip;
 static int             g_websrv_srvfd = -1;
 static pthread_mutex_t g_websrv_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int g_websrv_exit_requested;
+static unsigned g_dispatching;
+static int g_shutdown_pending;
 static atomic_ushort   g_websrv_port = BFPILOT_WEB_PORT;
 static pthread_mutex_t g_launcher_lock = PTHREAD_MUTEX_INITIALIZER;
 static bfpilot_launcher_diag_t g_launcher_diag = {
@@ -772,6 +776,15 @@ shutdown_request(const http_request_t *req) {
   }
   char force[8] = {0};
   int is_force = websrv_get_query_arg(req, "force", force, sizeof(force)) && strcmp(force, "1") == 0;
+  /* Exclude new dispatches before checking detached jobs. A request already
+     admitted could otherwise start a job after we observed an idle server. */
+  pthread_mutex_lock(&g_websrv_lock);
+  int exclusive = g_dispatching == 1 && !g_shutdown_pending;
+  if(exclusive) g_shutdown_pending = 1;
+  pthread_mutex_unlock(&g_websrv_lock);
+  if(!exclusive) return websrv_send_error_json(req->fd, 409, "Another request is active");
+  if(transfer_stage_sweep_busy() || bfpilot_autoload_busy() || bfpilot_payload_download_busy())
+    return websrv_send_error_json(req->fd, 409, "Startup cleanup, autoload or a download is active");
   if(!is_force && transfer_job_busy()) {
     return websrv_send_error_json(req->fd, 409,
                                   "file-manager job is still running");
@@ -1003,7 +1016,18 @@ client_thread(void *arg) {
     buf[header_end] = first_body_byte;
     const char *initial = buf + header_end;
 
+    pthread_mutex_lock(&g_websrv_lock);
+    int admitted = !g_shutdown_pending && !atomic_load(&g_websrv_exit_requested);
+    if(admitted) g_dispatching++;
+    pthread_mutex_unlock(&g_websrv_lock);
+    if(!admitted) {
+      websrv_send_error_json(req.fd, 409, "Shutdown in progress");
+      break;
+    }
     int dispatch_rc = dispatch_request(&req, initial, initial_size, content_size);
+    pthread_mutex_lock(&g_websrv_lock);
+    if(--g_dispatching == 0) g_shutdown_pending = 0;
+    pthread_mutex_unlock(&g_websrv_lock);
     if(dispatch_rc == 0) {
       bfpilot_diag_mark_first_http(req.method, req.path);
     }

@@ -327,6 +327,8 @@ call("/api/payloads/github/download", post=True, repo="fixture/big", tag="v1", a
 time.sleep(1.0)
 _, j = call("/api/payloads/job")
 check(j["state"] == "running" and 0 < j["done"] < j["total"], "progress reported while downloading")
+check(call("/api/control/shutdown", post=True, token="bs5fm-local-reload")[0] == 409,
+      "shutdown waits for payload download")
 s, _ = call("/api/payloads/github/download", post=True, repo="fixture/payloads", tag="v1.1.0", asset="hello.elf", mode="keep")
 check(s == 409, "one download at a time")
 call("/api/payloads/job/cancel", post=True)
