@@ -91,13 +91,11 @@ assert(appinst.includes('BFPILOT_APPINST_INIT_TIMEOUT_TENTHS') &&
        appinst.includes('result->init_result = -ETIMEDOUT'),
        'direct tile AppInst initialization is synchronized and time-bounded')
 assert(appinst.includes('sysctlbyname("kern.version"') &&
-       appinst.includes('PS5_SHELLCORE_AUTHID') &&
-       appinst.includes('PS5_SYSTEM_INSTALL_AUTHID'),
-       'AppInst selects the identity from a safe firmware query')
-assert(appinst.includes('authid_acquire_locked') &&
-       appinst.includes('authid_release_locked') &&
-       appinst.includes('for(int attempt = 0; attempt < 3; attempt++)'),
-       'AppInst limits auth-ID changes to a verified, retry-restored window')
+       pkgWorker.includes('PS5_SHELLCORE_AUTHID') &&
+       pkgWorker.includes('PS5_SYSTEM_INSTALL_AUTHID'),
+       'the package worker selects the identity from a safe firmware query')
+assert(!appinst.includes('kernel_set_ucred') && !appinst.includes('authid_acquire'),
+       'the file manager never changes its own identity')
 
 // --- The embedded Media tile and PKG installer use the same runtime ---
 const paramObj = JSON.parse(param)
