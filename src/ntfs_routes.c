@@ -401,7 +401,17 @@ static int volume_request(const http_request_t *req) {
                        !strncmp(path, "/smb", 4) || !strncmp(path, "/net", 4)))
             return route_error(req, 400, "Choose an image file or disk on console storage");
         writable = bfpilot_form_arg_raw(req->query, "writable", flag, sizeof(flag)) && !strcmp(flag, "1");
-        int rc = bfpilot_ntfs_select_volume(chosen ? path : NULL, writable, &partition);
+        char slot[8];
+        int rc;
+        if (chosen && bfpilot_ntfs_drive_path(path) &&
+            bfpilot_form_arg_raw(req->query, "partition", slot, sizeof(slot))) {
+            char *end;
+            unsigned long number = strtoul(slot, &end, 10);
+            partition = (unsigned)number;
+            rc = !*slot || *end || number > 127 ? -EINVAL : bfpilot_ntfs_select_drive(path, partition);
+        } else {
+            rc = bfpilot_ntfs_select_volume(chosen ? path : NULL, writable, &partition);
+        }
         bfpilot_log("ntfs volume select rc=%d path=%s writable=%d partition=%u",
                     rc, chosen ? path : "(clear)", writable, partition);
         switch (rc) {
@@ -410,6 +420,8 @@ static int volume_request(const http_request_t *req) {
         case -EBUSY: return route_error(req, 409, "A package source is using the NTFS volume; wait for it to finish");
         case -ENOENT: return route_error(req, 404, "File not found");
         case -EACCES: return route_error(req, 403, "Permission denied opening the file");
+        case -EROFS: return route_error(req, 400, "NTFS drives can only be read");
+        case -EIO: case -ENXIO: return route_error(req, 503, "The drive could not be read");
         case -ENOTSUP: return route_error(req, 400, "Choose a regular image file");
         case -EINVAL: return route_error(req, 400, "No NTFS volume was found in this file");
         default: return route_error(req, 503, "Could not save the NTFS volume choice");
@@ -437,7 +449,43 @@ static int volume_request(const http_request_t *req) {
     return sent;
 }
 
+static int add_drive(const struct bfpilot_ntfs_drive *drive, void *context) {
+    struct listing *reply = context;
+    char numbers[96];
+    text(reply, reply->data[reply->length - 1] == '[' ? "{\"path\":" : ",{\"path\":");
+    quoted(reply, drive->path, strlen(drive->path));
+    snprintf(numbers, sizeof(numbers), ",\"partition\":%u,\"size\":%llu}", drive->partition,
+             (unsigned long long)drive->bytes);
+    text(reply, numbers);
+    return reply->error ? -ENOMEM : 0;
+}
+
+/* Reads the connected USB drives, only when the user asks for it. */
+static int drives_request(const http_request_t *req) {
+    if (strcmp(req->method, "GET"))
+        return route_error(req, 405, "Use GET");
+    struct listing reply = {0};
+    text(&reply, "{\"ok\":true,\"drives\":[");
+    bfpilot_log("ntfs drives: looking");
+    int failed = reply.error ? -ENOMEM : bfpilot_ntfs_find_drives(add_drive, &reply);
+    bfpilot_log("ntfs drives: done rc=%d", failed);
+    char end[32];
+    snprintf(end, sizeof(end), "],\"failed\":%d}", failed < 0 ? 0 : failed);
+    text(&reply, end);
+    if (failed < 0 || reply.error) {
+        free(reply.data);
+        return route_error(req, 503, "The NTFS drives could not be listed");
+    }
+    int sent = send_json(req, reply.data, reply.length);
+    free(reply.data);
+    return sent;
+}
+
 int bfpilot_ntfs_route(const http_request_t *req, int *result) {
+    if (!strcmp(req->path, "/api/fs/ntfs/drives")) {
+        *result = drives_request(req);
+        return 1;
+    }
     if (!strcmp(req->path, "/api/fs/ntfs/volume")) {
         *result = volume_request(req);
         return 1;

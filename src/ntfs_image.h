@@ -17,6 +17,9 @@ struct bfpilot_ntfs_image;
  * image returns -ESTALE. Other failures are negative errno values. */
 int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,
                            struct bfpilot_ntfs_image **out);
+/* A USB drive's device name, such as /dev/da0. It opens like an image, with
+ * its own sector size, and refuses every write with -EROFS. */
+int bfpilot_ntfs_drive_path(const char *path);
 void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image);
 
 /* Recheck descriptor and path identity without reading volume metadata. */

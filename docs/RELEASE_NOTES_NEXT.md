@@ -12,6 +12,8 @@
   in both directions, text editing, folder deletion and PKG installation.
 - NTFS image volumes: open an NTFS image file, browse, copy out, upload,
   create folders and text files, rename, move and delete inside it.
+- NTFS USB drives, read-only: Storage, "Look for NTFS drives", then browse and
+  copy to the console. Drives locked with BitLocker cannot be opened.
 - Saved SMB folder shortcuts, manageable while offline.
 - Filter the current folder by name.
 - Sections in the top bar (Files, Packages, Payloads, Storage, Settings);
@@ -21,7 +23,8 @@
   autoload once per console start (5-second cancel window) and a running list
   with stop. Downloads use HTTPS and are checked against published SHA-256.
 - Packages: PKGs on USB drives, the M.2 drive, `/data/pkg` and chosen folders,
-  marked as not installed, update, same or older than installed.
+  marked as not installed, update, same or older than installed. Scan network
+  also looks at saved SMB, FTP and WebDAV connections.
 - Storage: free space per drive, biggest files and folders from the search
   index, installed games/updates/add-ons with uninstall.
 - Settings: fan target (50 °C up to the console default) with an optional
@@ -63,7 +66,8 @@
 - Direct SMB extraction is unsupported; copy the archive locally first.
 - A folder merge does not undo replacements that finished before a later error.
 - PKG queue acceptance is separate from installation completion.
-- NTFS support reads image files; NTFS USB drives are not yet supported directly.
+- BFpilot does not write to NTFS USB drives. Reading them is tested on a PC with
+  disk images, not yet with a real drive on a console.
 
 ## Update
 

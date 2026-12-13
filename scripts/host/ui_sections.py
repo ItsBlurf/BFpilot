@@ -131,6 +131,23 @@ for vp in VIEWPORTS:
                   page.evaluate("!!document.activeElement.closest('.sx-pane')"),
                   page.evaluate("document.activeElement.outerHTML.slice(0,80)"))
             page.screenshot(path=str(OUT / f"{vname}-storage-titles.png"))
+        # NTFS drives are only read when asked for.
+        asked = []
+        drives = {"ok": True, "failed": 0, "drives": [{"path": "/dev/da0", "partition": 2, "size": 1000204886016}]}
+        page.route("**/api/fs/ntfs/**", lambda r: (asked.append(r.request.url), r.fulfill(
+            status=200 if "drives" in r.request.url else 503, json=drives if "drives" in r.request.url
+            else {"ok": False, "error": "The drive could not be read"}))[0])
+        page.click('#sections [data-section="storage"]')
+        page.click('.sx-nav [data-view="overview"]')
+        page.wait_for_selector("text=Look for NTFS drives")
+        check(f"{vname} no drive read before asking", not asked, asked)
+        page.click("text=Look for NTFS drives")
+        page.wait_for_selector("text=NTFS drive 1")
+        page.locator("text=NTFS drive 1").scroll_into_view_if_needed()
+        page.screenshot(path=str(OUT / f"{vname}-storage-ntfs.png"))
+        page.click('.sx-row:has-text("NTFS drive 1") button')
+        page.wait_for_function("() => /could not be read/.test(document.getElementById('toast').textContent)")
+        check(f"{vname} opens the chosen partition", "partition=2" in asked[-1] and "writable=0" in asked[-1], asked)
         check(f"{vname} no page errors", not errors, errors)
         res["errors"] = errors
     except Exception as exc:  # keep going to the next viewport

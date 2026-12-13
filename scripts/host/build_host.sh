@@ -31,6 +31,10 @@ srcs=(lite_main kernel_guard large_alloc packed_blob boot_marker diag websrv_lit
   pkg_source_codec pkg_source_wire_io net_io net_records
   json_lite https_fetch github_dns extras_util extras_routes payload_catalog payloads processes autoload
   version_compare titles storage packages settings_system)
+# NTFS: BFPILOT_HOST_NTFS=path of libbfpilot_slate_ro.a built for Linux
+if [ -n "${BFPILOT_HOST_NTFS:-}" ]; then
+  cflags+=(-DBFPILOT_ENABLE_NTFS_IMAGE=1); srcs+=(ntfs_image ntfs_mount ntfs_partitions ntfs_routes pkg_source_journal)
+fi
 # Memory checks: BFPILOT_HOST_SANITIZE=address,undefined
 sanitize=(${BFPILOT_HOST_SANITIZE:+-fsanitize=$BFPILOT_HOST_SANITIZE -fno-omit-frame-pointer})
 cflags+=("${sanitize[@]}")
@@ -59,5 +63,5 @@ if [ ! -f "$out/smb/libsmb2.a" ] || [ -n "$(find "$repo/third_party/libsmb2" -ne
   mkdir -p "$out/smb"; cp "$(find "$out/smb-build" -name libsmb2.a | head -1)" "$out/smb/libsmb2.a"
 fi
 wraps=-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=posix_memalign
-gcc $wraps "${sanitize[@]}" "${objs[@]}" "$out/smb/libsmb2.a" "$tls/lib/libcurl.a" "$tls/lib/libmbedtls.a" "$tls/lib/libmbedx509.a" "$tls/lib/libmbedcrypto.a" -pthread -o "$out/bfpilot-host"
+gcc $wraps "${sanitize[@]}" "${objs[@]}" "$out/smb/libsmb2.a" "$tls/lib/libcurl.a" "$tls/lib/libmbedtls.a" "$tls/lib/libmbedx509.a" "$tls/lib/libmbedcrypto.a" ${BFPILOT_HOST_NTFS:-} -lm -pthread -o "$out/bfpilot-host"
 echo "built $out/bfpilot-host"

@@ -91,6 +91,13 @@ try:
     for name in ("sub-a", "sub-b"):
         page.click(f"#list .file-row:has-text('{name}') input[type=checkbox]")
     asked.clear()
+    page.evaluate("state.jobTimer = state.jobTimer || setTimeout(() => {}, 0)")   # as during a job
+    for wanted in (False, True):
+        page.click("#list .file-row:has-text('sub-a') input[type=checkbox]")
+        check(page.evaluate("selectedEntries().some(e => e.name === 'sub-a')") is wanted
+              and page.is_checked("#list .file-row:has-text('sub-a') input[type=checkbox]") is wanted,
+              "a tick during a job is a real selection")
+    page.evaluate("state.jobTimer = 0")
     page.evaluate("deleteSelected()")
     check(len(asked) == 1 and read("sub-a") is None and read("sub-b") is None and read("a.sav") == b"new",
           f"selected files deleted as one job {asked}")

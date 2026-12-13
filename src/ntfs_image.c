@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
+#ifdef __linux__
+#include <linux/fs.h>
+#else
+#include <sys/disk.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 
@@ -29,6 +35,15 @@ static int coarse_stat(int rc, struct stat *st) {
 
 _Static_assert(sizeof(off_t) >= sizeof(int64_t), "NTFS images require 64-bit offsets");
 
+/* A raw drive answers whole sectors only and has no cache of its own. */
+#define DRIVE_LINE (64u * 1024u)
+#define DRIVE_LINES 8u
+#define DRIVE_READ_MAX (1024u * 1024u)
+struct drive_cache {
+    uint64_t line[DRIVE_LINES], used[DRIVE_LINES], clock;
+    unsigned char data[DRIVE_LINES][DRIVE_LINE];
+};
+
 struct bfpilot_ntfs_image {
     char *path;
     void *scratch;
@@ -37,21 +52,36 @@ struct bfpilot_ntfs_image {
     struct bfntfs_source source;
     int fd;
     int io_error;
+    uint64_t size;
+    struct drive_cache *drive; /* only for a raw drive, which is never written */
     uint64_t serial;
     bool busy;
     bool read_locked;
     bool wrote;
 };
 
+static bool is_drive(const struct stat *st) {
+    return S_ISCHR(st->st_mode) || S_ISBLK(st->st_mode);
+}
+
 static bool same_file(const struct stat *before, const struct stat *after) {
+    /* The system removes the name of an unplugged drive. */
+    if (is_drive(before))
+        return (before->st_mode & S_IFMT) == (after->st_mode & S_IFMT) &&
+               before->st_dev == after->st_dev && before->st_ino == after->st_ino &&
+               before->st_rdev == after->st_rdev;
     return S_ISREG(after->st_mode) && after->st_nlink &&
            before->st_dev == after->st_dev && before->st_ino == after->st_ino &&
            before->st_size == after->st_size;
 }
 
 static bool same_image(const struct stat *before, const struct stat *after) {
-    return same_file(before, after) &&
-           before->st_ctim.tv_sec == after->st_ctim.tv_sec &&
+    if (!same_file(before, after))
+        return false;
+    /* Times of a drive's name say nothing about its contents. */
+    if (is_drive(before))
+        return true;
+    return before->st_ctim.tv_sec == after->st_ctim.tv_sec &&
            before->st_ctim.tv_nsec == after->st_ctim.tv_nsec &&
            before->st_mtim.tv_sec == after->st_mtim.tv_sec &&
            before->st_mtim.tv_nsec == after->st_mtim.tv_nsec;
@@ -82,7 +112,7 @@ int bfpilot_ntfs_image_read_lease(struct bfpilot_ntfs_image *image, int *lease) 
         return -EINVAL;
     *lease = -1;
     int rc = bfpilot_ntfs_image_check(image);
-    if (rc)
+    if (rc || image->drive)
         return rc;
     int fd = open(image->path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
@@ -106,11 +136,70 @@ int bfpilot_ntfs_image_read_lease(struct bfpilot_ntfs_image *image, int *lease) 
     return rc;
 }
 
+/* Reads whole sectors from the drive. */
+static int drive_fetch(struct bfpilot_ntfs_image *image, uint64_t at, unsigned char *out, size_t length) {
+    while (length) {
+        size_t part = length < DRIVE_READ_MAX ? length : DRIVE_READ_MAX;
+        ssize_t got = pread(image->fd, out, part, (off_t)at);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0 || got % 512)
+            return image->io_error = got < 0 ? -errno : -EIO;
+        at += (uint64_t)got;
+        out += got;
+        length -= (size_t)got;
+    }
+    return 0;
+}
+
+static int drive_read(struct bfpilot_ntfs_image *image, uint64_t at, unsigned char *out, size_t length) {
+    struct drive_cache *cache = image->drive;
+    while (length) {
+        uint64_t line = at / DRIVE_LINE;
+        size_t skip = (size_t)(at % DRIVE_LINE);
+        if (!skip && length >= DRIVE_LINE) {
+            size_t whole = length / DRIVE_LINE * DRIVE_LINE;
+            int rc = drive_fetch(image, at, out, whole);
+            if (rc)
+                return rc;
+            at += whole;
+            out += whole;
+            length -= whole;
+            continue;
+        }
+        unsigned slot = 0;
+        for (unsigned i = 0; i < DRIVE_LINES; i++) {
+            if (cache->used[i] && cache->line[i] == line) {
+                slot = i;
+                break;
+            }
+            if (cache->used[i] < cache->used[slot])
+                slot = i;
+        }
+        if (!cache->used[slot] || cache->line[slot] != line) {
+            uint64_t start = line * DRIVE_LINE, left = image->size - start;
+            cache->used[slot] = 0;
+            int rc = drive_fetch(image, start, cache->data[slot], left < DRIVE_LINE ? (size_t)left : DRIVE_LINE);
+            if (rc)
+                return rc;
+            cache->line[slot] = line;
+        }
+        cache->used[slot] = ++cache->clock;
+        size_t part = DRIVE_LINE - skip < length ? DRIVE_LINE - skip : length;
+        memcpy(out, cache->data[slot] + skip, part);
+        at += part;
+        out += part;
+        length -= part;
+    }
+    return 0;
+}
+
 static int image_read(void *context, uint64_t at, void *out, size_t length) {
     struct bfpilot_ntfs_image *image = context;
-    uint64_t size = (uint64_t)image->identity.st_size;
-    if (at > size || length > size - at)
+    if (at > image->size || length > image->size - at)
         return -EINVAL;
+    if (image->drive)
+        return drive_read(image, at, out, length);
     size_t used = 0;
     while (used < length) {
         ssize_t got = pread(image->fd, (char *)out + used, length - used, (off_t)(at + used));
@@ -159,6 +248,12 @@ static int begin(struct bfpilot_ntfs_image *image) {
     int rc = bfpilot_ntfs_image_check(image);
     if (rc)
         return rc;
+    /* Nothing here writes to a drive, so there is nobody to lock out. */
+    if (image->drive) {
+        image->busy = true;
+        image->io_error = 0;
+        return 0;
+    }
     if (!flock(image->fd, LOCK_SH | LOCK_NB)) {
         image->read_locked = true;
         rc = bfpilot_ntfs_image_check(image);
@@ -334,13 +429,16 @@ static int guarded_write(struct bfpilot_ntfs_image *image, bfpilot_ntfs_write_ch
     int rc = bfpilot_ntfs_image_check(image);
     if (rc)
         return rc;
+    mkdir_stage = "drive-read-only";
+    if (image->drive)
+        return -EROFS;
     mkdir_stage = "image-open";
     int fd = open(image->path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -errno;
     struct bfpilot_ntfs_image writer = {
         .path = image->path, .identity = image->identity, .extent = image->extent,
-        .serial = image->serial, .fd = fd,
+        .serial = image->serial, .fd = fd, .size = image->size,
     };
     struct stat before = image->identity;
     mkdir_stage = "image-lock";
@@ -492,6 +590,38 @@ int bfpilot_ntfs_image_rename(struct bfpilot_ntfs_image *image, uint64_t old_par
     return guarded_write(image, check, context, rename_operation, &args, generation);
 }
 
+int bfpilot_ntfs_drive_path(const char *path) {
+#ifdef __linux__
+    static const char prefix[] = "/dev/loop"; /* host tests */
+#else
+    static const char prefix[] = "/dev/da"; /* USB storage */
+#endif
+    if (strncmp(path, prefix, sizeof(prefix) - 1))
+        return 0;
+    const char *number = path + sizeof(prefix) - 1;
+    size_t digits = strspn(number, "0123456789");
+    return digits >= 1 && digits <= 2 && !number[digits];
+}
+
+static int drive_size(int fd, uint64_t *size, unsigned *sector) {
+#ifdef __linux__
+    int bytes = 0;
+    if (ioctl(fd, BLKGETSIZE64, size) || ioctl(fd, BLKSSZGET, &bytes))
+        return -errno;
+    *sector = (unsigned)bytes;
+#else
+    off_t media = 0;
+    u_int bytes = 0;
+    if (ioctl(fd, DIOCGMEDIASIZE, &media) || ioctl(fd, DIOCGSECTORSIZE, &bytes))
+        return -errno;
+    *size = media > 0 ? (uint64_t)media : 0;
+    *sector = bytes;
+#endif
+    if ((*sector != 512 && *sector != 4096) || !*size || *size % *sector)
+        return -ENOTSUP;
+    return 0;
+}
+
 int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,
                            struct bfpilot_ntfs_image **out) {
     if (!out)
@@ -502,9 +632,10 @@ int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partitio
     struct stat before, descriptor;
     if (lstat(path, &before))
         return -errno;
-    if (!S_ISREG(before.st_mode))
+    bool drive = is_drive(&before) && bfpilot_ntfs_drive_path(path);
+    if (!S_ISREG(before.st_mode) && !drive)
         return -ENOTSUP;
-    if (before.st_size <= 0)
+    if (!drive && before.st_size <= 0)
         return -EINVAL;
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
@@ -523,12 +654,17 @@ int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partitio
     image->identity = descriptor;
     image->path = strdup(path);
     image->scratch = malloc(BFNTFS_WORKSPACE_BYTES);
-    if (!image->path || !image->scratch)
+    image->size = (uint64_t)descriptor.st_size;
+    if (drive)
+        image->drive = calloc(1, sizeof(*image->drive));
+    if (!image->path || !image->scratch || (drive && !image->drive))
         rc = -ENOMEM;
+    if (!rc && drive)
+        rc = drive_size(fd, &image->size, &sector);
     if (!rc)
         rc = bfpilot_ntfs_image_check(image);
     if (!rc)
-        rc = bfpilot_ntfs_partition(image_read, image, (uint64_t)descriptor.st_size,
+        rc = bfpilot_ntfs_partition(image_read, image, image->size,
                                     sector, partition, &image->extent);
     if (!rc) {
         struct bfntfs_info info;
@@ -549,6 +685,7 @@ void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image) {
     if (image && !image->busy) {
         close_descriptor(image);
         free(image->scratch);
+        free(image->drive);
         free(image->path);
         free(image);
     }
@@ -556,10 +693,13 @@ void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image) {
 
 static void format_generation(const struct bfpilot_ntfs_image *image, char *out) {
     const struct stat *st = &image->identity;
+    struct timespec changed = st->st_mtim, status = st->st_ctim;
+    if (image->drive)
+        changed = status = (struct timespec){0};
     const uint64_t identity[] = {
-        (uint64_t)st->st_dev, (uint64_t)st->st_ino, (uint64_t)st->st_size,
-        (uint64_t)st->st_mtim.tv_sec, (uint64_t)st->st_mtim.tv_nsec,
-        (uint64_t)st->st_ctim.tv_sec, (uint64_t)st->st_ctim.tv_nsec,
+        (uint64_t)st->st_dev, (uint64_t)st->st_ino, image->size,
+        (uint64_t)changed.tv_sec, (uint64_t)changed.tv_nsec,
+        (uint64_t)status.tv_sec, (uint64_t)status.tv_nsec,
         image->extent.start, image->extent.length, image->serial,
     };
     const char domain[] = "BFpilot NTFS image generation 1";

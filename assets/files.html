@@ -3136,7 +3136,8 @@
       }
 
       row.addEventListener('click', (event) => {
-        if (pathNavigationBlocked()) return;
+        /* Selecting stays possible while a job runs, so a tick is always real. */
+        if ((parent || event.target.closest('.mode-clickable')) && pathNavigationBlocked()) return;
         if (event.target.closest('.mode-clickable')) {
           event.stopPropagation();
           openChmodModal([entry]);
@@ -5036,17 +5037,21 @@
       return body;
     }
 
+    async function showNtfsVolume(choice) {
+      const data = await ntfsVolume(choice);
+      await refreshPlaces(true);
+      const top = await api('/api/fs/list?path=' + encodeURIComponent(data.root));
+      const volume = (top.entries || [])[0];
+      await openPath(volume ? data.root + '/' + volume.name : data.root, { historyMode: 'push' });
+    }
+
     async function openNtfsSelected() {
       const entry = selectedEntries().find(canOpenNtfs);
       if (!entry) return;
       if (!confirm(formatText('Open "{name}" as the NTFS volume?', {name: entry.name}))) return;
       const writable = confirm(formatText('Allow BFpilot to change files inside "{name}"? Choose Cancel to open it read-only.', {name: entry.name}));
       try {
-        const data = await ntfsVolume({ path: entryPath(entry), writable: writable ? '1' : '0' });
-        await refreshPlaces(true);
-        const top = await api('/api/fs/list?path=' + encodeURIComponent(data.root));
-        const volume = (top.entries || [])[0];
-        await openPath(volume ? data.root + '/' + volume.name : data.root, { historyMode: 'push' });
+        await showNtfsVolume({ path: entryPath(entry), writable: writable ? '1' : '0' });
       } catch (err) {
         toast(formatText('NTFS: ') + err.message, 'err');
       }
@@ -5582,6 +5587,10 @@
         const slash = path.lastIndexOf('/');
         await showSection('files');
         await openPath(slash > 0 ? path.slice(0, slash) : '/', { historyMode: 'push' });
+      },
+      async openNtfs(path, partition) {
+        await showSection('files');
+        await showNtfsVolume({ path, partition, writable: '0' });
       },
       async refreshFiles() { if (state.path) await openPath(state.path, { historyMode: 'replace' }); }
     };

@@ -352,9 +352,64 @@ int bfpilot_ntfs_selected_volume(char path[1024], int *writable) {
     return rc;
 }
 
+#define PARTITIONS_TRIED 32u
+
+/* These only say that this slot holds no readable NTFS volume. */
+static int no_volume_here(int rc) {
+    return rc == -EINVAL || rc == -ENOTSUP || rc == -ENOENT || rc == -EBADMSG;
+}
+
+int bfpilot_ntfs_find_drives(int (*found)(const struct bfpilot_ntfs_drive *, void *), void *context) {
+    int failed = 0;
+    for (unsigned number = 0; number < 16; number++) {
+        struct bfpilot_ntfs_drive drive = {0};
+#ifdef __linux__
+        snprintf(drive.path, sizeof(drive.path), "/dev/loop%u", number);
+#else
+        snprintf(drive.path, sizeof(drive.path), "/dev/da%u", number);
+#endif
+        struct stat st;
+        if (lstat(drive.path, &st))
+            continue;
+        for (unsigned slot = 0; slot <= PARTITIONS_TRIED; slot++) {
+            struct bfpilot_ntfs_image *probe = NULL;
+            struct bfntfs_info info;
+            int rc = bfpilot_ntfs_image_open(drive.path, 512, slot, &probe);
+            if (!rc)
+                rc = bfpilot_ntfs_image_info(probe, 0, &info);
+            bfpilot_ntfs_image_close(probe);
+            if (!rc) {
+                drive.partition = slot;
+                drive.bytes = info.volume_bytes;
+                rc = found(&drive, context);
+                if (rc)
+                    return rc;
+                if (!slot)
+                    break; /* the whole drive is one volume */
+            } else if (!no_volume_here(rc)) {
+                failed += rc != -ENXIO; /* an empty card reader slot */
+                break;
+            }
+        }
+    }
+    return failed;
+}
+
+static int select_volume(const char *path, int writable, int wanted, unsigned *partition_out);
+
+int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partition_out) {
+    return select_volume(path, writable, -1, partition_out);
+}
+
+int bfpilot_ntfs_select_drive(const char *path, unsigned partition) {
+    if (!path || !bfpilot_ntfs_drive_path(path) || partition > PARTITIONS_TRIED)
+        return -EINVAL;
+    return select_volume(path, 0, (int)partition, NULL);
+}
+
 /* Check the candidate is an NTFS volume (bare, or the first NTFS partition),
  * then save the selection atomically. A null path clears it. */
-int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partition_out) {
+static int select_volume(const char *path, int writable, int wanted, unsigned *partition_out) {
     const char *location = getenv("BFPILOT_NTFS_IMAGE_PATH");
     if (location && *location)
         return -EPERM; /* the environment pins the volume */
@@ -367,22 +422,28 @@ int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partiti
         struct stat kind;
         if (!rc && lstat(path, &kind))
             rc = -errno;
-        else if (!rc && !S_ISREG(kind.st_mode))
-            rc = -ENOTSUP; /* image files only; disks need the raw-device backend */
-        for (unsigned tried = 0; !rc && tried <= 8; tried++) {
-            struct bfpilot_ntfs_image *probe = NULL;
-            int opened = bfpilot_ntfs_image_open(path, 512, tried, &probe);
-            bfpilot_ntfs_image_close(probe);
-            if (!opened) {
-                partition = tried;
+        else if (!rc && !S_ISREG(kind.st_mode) && !bfpilot_ntfs_drive_path(path))
+            rc = -ENOTSUP;
+        else if (!rc && !S_ISREG(kind.st_mode) && writable)
+            rc = -EROFS;
+        int opened = -EINVAL;
+        unsigned first = wanted < 0 ? 0 : (unsigned)wanted;
+        unsigned last = wanted < 0 ? PARTITIONS_TRIED : (unsigned)wanted;
+        /* A drive reports its own sector size, an image does not. */
+        for (sector = 512; !rc && opened; sector = 4096) {
+            for (partition = first; opened && no_volume_here(opened) && partition <= last; partition++) {
+                struct bfpilot_ntfs_image *probe = NULL;
+                opened = bfpilot_ntfs_image_open(path, sector, partition, &probe);
+                bfpilot_ntfs_image_close(probe);
+                if (!opened)
+                    break;
+            }
+            if (!opened)
                 break;
-            }
-            if (opened != -EINVAL && opened != -ENOTSUP && opened != -ENOENT &&
-                opened != -EBADMSG) {
+            if (!no_volume_here(opened))
                 rc = opened;
-            } else if (tried == 8) {
+            else if (sector == 4096)
                 rc = -EINVAL; /* no NTFS volume found */
-            }
         }
     }
     const char *file = selection_file();

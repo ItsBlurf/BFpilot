@@ -28,6 +28,9 @@ their own licenses and notices.
 - **Mbed TLS contributors:** HTTPS in the main payload uses
   [Mbed TLS 3.6.8](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8),
   used under Apache-2.0 (its dual license); see `third_party/mbedtls/LICENSE`.
+- **NMagic / Slate NTFS:** `third_party/slate-ntfs` contains the core of
+  [Slate NTFS 0.7.7](https://github.com/NullMagic2/slate-ntfs) (MIT), which
+  reads and writes NTFS volumes; see its `SOURCE.md` and `LICENSE`.
 - **Mozilla and the curl project:** `third_party/cacert/cacert.pem` is Mozilla's
   root certificate list (MPL-2.0 data) as published at https://curl.se/ca/.
 - **ItsBlurf / Payload Manager+:** the GitHub release download in Payloads is
@@ -40,7 +43,8 @@ their own licenses and notices.
 - [WFM v1.16](https://github.com/owendswang/ps5-web-file-manager/releases/tag/v1.16)
   (GPL-3.0) showed that reserving internal SSD space with
   `sceFsBfsExtendFile` speeds up large writes. BFpilot's implementation is
-  independently written; no WFM code is included.
+  independently written; no WFM code is included. WFM also showed that NTFS
+  USB drives can be read through the console's raw `/dev/da` devices.
 - [Elf Arsenal](https://git.etawen.dev/soniciso/elf-arsenal): recursive upload reference.
 - [ps5upload](https://github.com/phantomptr/ps5upload): transfer reference.
 - [ps5-payload-dev](https://github.com/ps5-payload-dev) (John Törnblom): the

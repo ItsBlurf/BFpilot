@@ -677,12 +677,26 @@
         h('div', { class: 'sx-meter', role: 'meter', 'aria-valuenow': pct, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': t('{p}% used', { p: pct }) }, h('span', { style: `width:${pct}%` })));
     }
 
+    async function findNtfs(ev) {
+      const list = ev.target.closest('.sx-panel').querySelector('.sx-rows');
+      put(list, empty(t('Looking…')));
+      try {
+        const d = await get('/api/fs/ntfs/drives');
+        put(list, ...(d.drives.length ? d.drives.map((x, i) => row(t('NTFS drive {n}', { n: i + 1 }), [[size(x.size), x.path.split('/').pop() + (x.partition ? ' / ' + x.partition : '')].join(' · ')], [
+          button(t('Open'), async () => {
+            try { await BF.openNtfs(x.path, x.partition); } catch (e) { fail(e); }
+          }, 'primary')])) : [empty(d.failed ? t('A drive could not be read. Unplug it, plug it in again and retry.') : t('No NTFS drive found. Drives locked with BitLocker cannot be opened.'))]));
+      } catch (e) { put(list, warn(e.message)); }
+    }
     async function overview() {
       const driveGrid = h('div', { class: 'sx-grid' }, empty(t('Loading…')));
       const summary = h('div', { class: 'sx-panel' }, h('h3', { text: t('Installed') }), empty(t('Loading…')));
       const top = h('div', { class: 'sx-panel' }, h('h3', { text: t('Biggest files') }), empty(t('Loading…')));
       const scroll = paneParts(f.pane, [h('h3', { text: t('Overview') })]);
-      put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:12px' }, summary, top));
+      const ntfs = h('div', { class: 'sx-panel', style: 'margin-top:12px' }), found = h('div', { class: 'sx-rows' });
+      put(ntfs, h('div', { class: 'sx-bar-top' }, h('h3', { text: t('Windows (NTFS) USB drives') }), button(t('Look for NTFS drives'), findNtfs)),
+        found, note(t('These drives can be read and copied from. BFpilot does not write to them.')));
+      put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:12px' }, summary, top), ntfs);
       placesReady.then(list => put(driveGrid, ...drives(list).map(driveCard))).catch(e => put(driveGrid, warn(e.message)));
       titlesReady.then(list => {
         const by = { app: 0, patch: 0, addcont: 0 };

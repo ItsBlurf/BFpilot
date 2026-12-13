@@ -20,6 +20,16 @@ int bfpilot_ntfs_selected_volume(char path[1024], int *writable);
  * volume or the first NTFS partition. A null path clears the selection.
  * Refused with -EBUSY while a package source holds the image. */
 int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partition);
+/* Save one partition of a USB drive as the volume, read-only. */
+int bfpilot_ntfs_select_drive(const char *path, unsigned partition);
+/* Looks at each connected USB drive once and reports its NTFS partitions.
+ * Returns the number of drives that could not be read, or -errno. */
+struct bfpilot_ntfs_drive {
+    char path[32];
+    unsigned partition;
+    uint64_t bytes;
+};
+int bfpilot_ntfs_find_drives(int (*found)(const struct bfpilot_ntfs_drive *, void *), void *context);
 /* Diagnostic facts recorded for every folder creation attempt. */
 struct bfpilot_ntfs_mkdir_detail {
     const char *stage;
