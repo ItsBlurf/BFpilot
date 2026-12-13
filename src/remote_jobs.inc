@@ -326,6 +326,10 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
         copy->stage_owned = 1;
     }
   }
+  if (!rc && !streamed && !server_copied) {
+    bfpilot_io_read_ahead(in, expected->st_size);
+    if (expected->st_size > 1024 * 1024) bfpilot_io_write_behind(out);
+  }
   unsigned long long done = 0;
 #ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && !streamed && listed_read) {

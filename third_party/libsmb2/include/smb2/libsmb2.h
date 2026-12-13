@@ -797,6 +797,9 @@ int smb2_fsync(struct smb2_context *smb2, struct smb2fh *fh);
 uint32_t smb2_get_max_read_size(struct smb2_context *smb2);
 uint32_t smb2_get_max_write_size(struct smb2_context *smb2);
 
+/* BFpilot: credits left for sending requests right now. */
+int smb2_get_available_credits(struct smb2_context *smb2);
+
 struct smb2_read_cb_data {
         struct smb2fh *fh;
         uint8_t *buf;

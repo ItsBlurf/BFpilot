@@ -27,6 +27,8 @@
 
 #include <smb2/libsmb2.h>
 
+#include <poll.h>
+
 struct bfpilot_io {
   bfpilot_smb_session_t *session;
   struct smb2_context *smb;
@@ -44,6 +46,7 @@ struct bfpilot_io_file {
   bfpilot_io_t *endpoint;
   int fd;
   struct smb2fh *remote;
+  struct smb_queue *queue;
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   uint64_t ntfs_id;
   off_t ntfs_offset;
@@ -76,6 +79,8 @@ struct bfpilot_io_dir {
   size_t row_capacity;
 #endif
 };
+
+#include "smb_queue.inc"
 
 int bfpilot_io_virtual_path(const char *path) {
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
@@ -146,6 +151,7 @@ static int network_endpoint(const bfpilot_io_t *endpoint) {
 
 int bfpilot_io_seek(bfpilot_io_file_t *file, off_t offset) {
   if (!file || offset < 0) return -EINVAL;
+  if (file->queue) return -EBUSY;
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   if (file->endpoint->ntfs_image) {
     file->ntfs_offset = offset;
@@ -716,6 +722,7 @@ ssize_t bfpilot_io_read(bfpilot_io_file_t *file, void *data, size_t size) {
     return count;
   }
 #endif
+  if (file->queue) return file->queue->writing ? -EBADF : smb_queue_read(file->queue, data, size);
   if (file->remote) {
     uint32_t maximum = smb2_get_max_read_size(file->endpoint->smb);
     if (!maximum)
@@ -737,6 +744,7 @@ ssize_t bfpilot_io_write(bfpilot_io_file_t *file, const void *data,
     return -EROFS;
   if (network_endpoint(file->endpoint))
     return -ENOTSUP;
+  if (file->queue) return file->queue->writing ? smb_queue_write(file->queue, data, size) : -EBADF;
   if (file->remote) {
     uint32_t maximum = smb2_get_max_write_size(file->endpoint->smb);
     if (!maximum)
@@ -764,6 +772,10 @@ int bfpilot_io_fstat(bfpilot_io_file_t *file, struct stat *out) {
   if (file->network_path)
     return bfpilot_net_stat(file->endpoint->network, file->network_path, out);
 #endif
+  if (file->queue && file->queue->writing) {
+    int rc = smb_queue_drain(file->queue);
+    if (rc) return rc;
+  }
   if (file->remote) {
     struct smb2_stat_64 st;
     int rc = smb2_fstat(file->endpoint->smb, file->remote, &st);
@@ -807,6 +819,10 @@ int bfpilot_io_sync(bfpilot_io_file_t *file) {
     return -EROFS;
   if (network_endpoint(file->endpoint))
     return -ENOTSUP;
+  if (file->queue) {
+    int rc = smb_queue_drain(file->queue);
+    if (rc) return rc;
+  }
   return file->remote           ? smb2_fsync(file->endpoint->smb, file->remote)
          : fsync(file->fd) == 0 ? 0
                                 : -errno;
@@ -834,11 +850,12 @@ int bfpilot_io_close(bfpilot_io_file_t *file) {
     return 0;
   }
 #endif
+  int queued = file->queue ? smb_queue_close(file->queue) : 0;
   int rc = file->remote ? smb2_close(file->endpoint->smb, file->remote)
            : close(file->fd) == 0 ? 0
                                   : -errno;
   free(file);
-  return rc;
+  return queued ? queued : rc;
 }
 int bfpilot_io_mkdir(bfpilot_io_t *endpoint, const char *path, mode_t mode) {
   if (!endpoint)

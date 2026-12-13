@@ -52,7 +52,7 @@ gcc "${cflags[@]}" -c "$repo/scripts/host/platform_fake.c" -o obj/platform_fake.
 for g in gen/assets/*.c; do
   o="obj/asset_$(basename "$g" .c).o"; gcc "${cflags[@]}" -Wno-error -c "$g" -o "$o"; objs+=("$o")
 done
-if [ ! -f "$out/smb/libsmb2.a" ]; then
+if [ ! -f "$out/smb/libsmb2.a" ] || [ "$repo/third_party/libsmb2/lib/libsmb2.c" -nt "$out/smb/libsmb2.a" ]; then
   cmake -S "$repo/third_party/libsmb2" -B "$out/smb-build" -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF -DENABLE_EXAMPLES=OFF >/dev/null
   cmake --build "$out/smb-build" -j"$(nproc)" >/dev/null

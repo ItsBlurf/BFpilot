@@ -21,6 +21,7 @@ static int remote_stream_file(struct remote_stream *stream, const char *path,
   if (!rc) rc = bfpilot_io_fstat(file, &opened);
   if (!rc && !remote_identity(expected, &opened, 1)) rc = -ESTALE;
   if (!rc && offset) rc = bfpilot_io_seek(file, offset);
+  if (!rc && left > 1024 * 1024) bfpilot_io_read_ahead(file, offset + (off_t)left);
   while (!rc && left) {
     if (stream->counted && job_cancelled()) { rc = -ECANCELED; break; }
     size_t want = left > stream->capacity ? stream->capacity : (size_t)left;

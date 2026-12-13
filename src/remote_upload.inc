@@ -160,6 +160,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
   if (!rc && !streamed) {
     rc = bfpilot_io_open(endpoint, stage, O_WRONLY | O_CREAT | O_EXCL, 0600, &file);
     if (!rc) owned = 1;
+    if (!rc && content_size > 1024 * 1024) bfpilot_io_write_behind(file);
   }
   if (!rc && !streamed) {
     buffer = alloc_aligned_io_buffer(UPLOAD_BUF_SIZE, &aligned);

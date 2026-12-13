@@ -21,6 +21,9 @@ non-replacing `rename` behavior is preserved.
   application contexts at most. The byte counter covers retained entry/name
   payloads, not allocator overhead, transport buffers or total process RAM.
 
+- `smb2_get_available_credits` reports the credits left, so a caller with several
+  requests on the way never sends one the server has no room for.
+
 These flags express the client's request. A server can resolve native POSIX
 symlinks without exposing a Windows reparse point. Native Samba 4.19.5 controls
 with its default `follow symlinks = yes` demonstrated that distinction. Never

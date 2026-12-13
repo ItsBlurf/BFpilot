@@ -81,6 +81,10 @@ int bfpilot_io_read_confirmed(const bfpilot_io_file_t *);
 /* Stream an opened network file in one request (see bfpilot_net_download). */
 int bfpilot_io_download(bfpilot_io_file_t *, bfpilot_net_write_t, int (*cancelled)(void), void *);
 #endif
+/* Optional for sequential SMB transfers. Others ignore these. Written data is
+ * confirmed by bfpilot_io_sync or bfpilot_io_close. */
+void bfpilot_io_read_ahead(bfpilot_io_file_t *, off_t end);
+void bfpilot_io_write_behind(bfpilot_io_file_t *);
 ssize_t bfpilot_io_read(bfpilot_io_file_t *, void *, size_t);
 ssize_t bfpilot_io_write(bfpilot_io_file_t *, const void *, size_t);
 int bfpilot_io_seek(bfpilot_io_file_t *, off_t offset);

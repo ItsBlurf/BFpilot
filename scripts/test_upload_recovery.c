@@ -113,6 +113,7 @@ ssize_t bfpilot_io_write(bfpilot_io_file_t *file, const void *data, size_t size)
   ssize_t n = write(file->fd, data, size);
   return n < 0 ? -errno : n;
 }
+void bfpilot_io_write_behind(bfpilot_io_file_t *file) { (void)file; }
 int bfpilot_io_sync(bfpilot_io_file_t *file) { return fsync(file->fd) == 0 ? 0 : -errno; }
 int bfpilot_io_close(bfpilot_io_file_t *file) { return close(file->fd) == 0 ? 0 : -errno; }
 int bfpilot_io_rename(bfpilot_io_t *endpoint, const char *source, const char *dest, int replace) {
@@ -192,7 +193,7 @@ static int run_upload(unsigned number, int remote, int fd, const void *data,
   char id[UPLOAD_ID_LENGTH + 1];
   request_id(number, id, sizeof(id));
   http_request_t req = {.fd = fd};
-  snprintf(req.query, sizeof(req.query), "path=%s&filename=sample.bin&uploadId=%s",
+  snprintf(req.query, sizeof(req.query), "path=%s&filename=sample.bin&overwrite=1&uploadId=%s",
            remote ? remote_root : directory, id);
   keep_alive = 1;
   return transfer_upload_request(&req, data, initial_size, size);

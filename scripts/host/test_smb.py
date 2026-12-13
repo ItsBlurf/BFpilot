@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Host test for SMB copies with several requests on the way at once.
+
+Own Samba server on loopback, optional added delay on that port, whole-file
+checks both ways, download, upload, and a server that disappears mid-copy.
+Usage (root, WSL): test_smb.py BIN REPO [DELAY_MS] [SIZE_MB]
+"""
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BIN, REPO = sys.argv[1:3]
+DELAY = float(sys.argv[3]) if len(sys.argv) > 3 else 0
+SIZE = int(sys.argv[4]) if len(sys.argv) > 4 else 64
+PORT = 4455
+BASE = "http://127.0.0.1:5905"
+failures = []
+root = tempfile.mkdtemp(prefix="bf-smb-", dir="/tmp")
+share, admin, fix = (os.path.join(root, d) for d in ("share", "admin", "fix"))
+
+
+def check(ok, label):
+    print(("ok   " if ok else "FAIL ") + label, flush=True)
+    if not ok:
+        failures.append(label)
+
+
+def stop_server():
+    subprocess.run(["pkill", "-x", os.path.basename(BIN)[:15]])
+
+
+def idle():
+    while call("/api/fs/job/status")[1].get("busy"):
+        time.sleep(0.05)
+
+
+def call(route, data=None, **args):
+    url = BASE + route + ("?" + urllib.parse.urlencode(args) if args else "")
+    if isinstance(data, dict):
+        data = urllib.parse.urlencode(data).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=120) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if "json" in r.headers.get("Content-Type", "") else raw)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ConnectionRefusedError):
+            raise
+        return 0, {"error": str(e.reason)}
+
+
+def job(src, dst, during=None):
+    began = time.time()
+    s, j = call("/api/fs/copy", {"src": src, "dst": dst, "overwrite": "0"})
+    if s != 200:
+        return j, 0
+    while True:
+        _, j = call("/api/fs/job/status")
+        if not j.get("busy"):
+            return j, time.time() - began
+        if during:
+            during(j)
+        time.sleep(0.02)
+
+
+def digest(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+def samba():
+    p = subprocess.Popen(["smbd", "--foreground", "--no-process-group", "-s", conf, "-p", str(PORT),
+                          "--log-basename", admin], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    time.sleep(1.5)
+    return p
+
+
+def kill(p):
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    p.wait()
+
+
+for d in (share, admin):
+    os.makedirs(d)
+os.chmod(root, 0o755)
+os.chmod(share, 0o777)
+conf = os.path.join(admin, "smb.conf")
+open(conf, "w").write(f"""[global]
+server role = standalone server
+server min protocol = SMB2
+interfaces = 127.0.0.1
+bind interfaces only = yes
+smb ports = {PORT}
+state directory = {admin}
+cache directory = {admin}
+lock directory = {admin}
+private dir = {admin}
+ncalrpc dir = {admin}/rpc
+pid directory = {admin}
+map to guest = Bad User
+guest account = nobody
+load printers = no
+disable spoolss = yes
+[owned]
+path = {share}
+guest ok = yes
+read only = no
+create mask = 0666
+directory mask = 0777
+""")
+subprocess.run([sys.executable, f"{REPO}/scripts/host/make_fixture.py", fix], check=True, stdout=subprocess.DEVNULL)
+big = os.path.join(share, "big.bin")
+with open(big, "wb") as f:
+    for i in range(SIZE):
+        f.write(hashlib.sha256(str(i).encode()).digest() * 32768)
+    f.write(b"tail" * 333)
+os.chmod(big, 0o666)
+open(os.path.join(share, "small.bin"), "wb").write(b"small")
+want = digest(big)
+stop_server()
+smbd = samba()
+server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, fix, os.path.join(root, "server.log")])
+try:
+    for _ in range(50):
+        try:
+            call("/api/status")
+            break
+        except OSError:
+            time.sleep(0.2)
+    s, j = call("/api/fs/smb/save", {"id": "", "label": "t", "server": f"127.0.0.1:{PORT}", "user": "guest",
+                                     "domain": "", "password": "", "dialect": "0", "encrypt": "0",
+                                     "allowUnsigned": "1", "replacePassword": "1"})
+    check(s == 200, f"connection saved {j}")
+    remote = f"/smb/{j['id']}/owned"
+    if DELAY:
+        for c in (["qdisc", "add", "dev", "lo", "root", "handle", "1:", "prio"],
+                  ["qdisc", "add", "dev", "lo", "parent", "1:3", "handle", "30:", "netem", "delay", f"{DELAY}ms"],
+                  ["filter", "add", "dev", "lo", "parent", "1:0", "protocol", "ip", "u32", "match", "ip", "sport",
+                   str(PORT), "0xffff", "flowid", "1:3"],
+                  ["filter", "add", "dev", "lo", "parent", "1:0", "protocol", "ip", "u32", "match", "ip", "dport",
+                   str(PORT), "0xffff", "flowid", "1:3"]):
+            subprocess.run(["tc"] + c, check=True)
+    os.makedirs(os.path.join(fix, "data/in"))
+    j, t = job(remote + "/big.bin", "/data/in")
+    check(not j.get("error") and digest(os.path.join(fix, "data/in/big.bin")) == want,
+          f"SMB to console is exact: {SIZE / max(t, .001):.0f} MB/s {j.get('error') or ''}")
+    j, t = job(remote + "/small.bin", "/data/in")
+    check(open(os.path.join(fix, "data/in/small.bin"), "rb").read() == b"small", "small file is exact")
+    os.mkdir(os.path.join(share, "out"))
+    os.chmod(os.path.join(share, "out"), 0o777)
+    j, t = job("/data/in/big.bin", remote + "/out")
+    check(not j.get("error") and digest(os.path.join(share, "out/big.bin")) == want,
+          f"console to SMB is exact: {SIZE / max(t, .001):.0f} MB/s {j.get('error') or ''}")
+    began = time.time()
+    s, raw = call("/fs" + remote + "/big.bin")
+    check(s == 200 and hashlib.sha256(raw).hexdigest() == want, f"download is exact: {SIZE / (time.time() - began):.0f} MB/s")
+    idle()
+    s, j = call("/api/fs/upload", raw, path=remote + "/out", filename="up.bin")
+    check(s == 200 and digest(os.path.join(share, "out/up.bin")) == want, f"upload is exact {j.get('averageMBps')} MB/s {s} {j.get('error')}")
+    s, j = call("/api/fs/upload", b"x", path=remote + "/out", filename="up.bin")
+    check(s == 409 and digest(os.path.join(share, "out/up.bin")) == want, "upload does not replace without asking")
+    s, _ = call("/api/fs/upload", b"x", path=remote + "/out", filename="up.bin", overwrite=1)
+    check(s == 200 and os.path.getsize(os.path.join(share, "out/up.bin")) == 1, "confirmed replacement works on SMB")
+    s, j = call("/api/fs/upload/check", urllib.parse.urlencode(
+        [("path", remote + "/out/none.bin"), ("path", remote + "/out/up.bin")]).encode())
+    check(s == 200 and [e["index"] for e in j["existing"]] == [1], f"upload check works on SMB {j}")
+    # The server disappears in the middle of each direction.
+    for label, src, dst in (("read", remote + "/big.bin", "/data/lost"), ("write", "/data/in/big.bin", remote + "/lost")):
+        os.makedirs(os.path.join(fix, "data/lost") if label == "read" else os.path.join(share, "lost"), exist_ok=True)
+        if label == "write":
+            os.chmod(os.path.join(share, "lost"), 0o777)
+        state = {}
+
+        def cut(j):
+            if not state and int(j.get("copiedBytes", j.get("copied_bytes", 0)) or 0) > 4 << 20:
+                state["cut"] = True
+                kill(smbd)
+                subprocess.run(["pkill", "-9", "-f", conf])
+        j, t = job(src, dst, cut)
+        check(state and j.get("error"), f"lost server during {label} is an error after {t:.1f} s: {j.get('error')}")
+        check(call("/api/status")[0] == 200, "BFpilot still answers")
+        if state:
+            smbd = samba()
+        left = [f for _, _, fs in os.walk(os.path.join(fix, "data/lost")) for f in fs]
+        check(not left, f"no partial file under the final name {left}")
+    # The server stops answering but the connection stays open.
+    frozen = []
+
+    def freeze(j):
+        if not frozen and int(j.get("copiedBytes", j.get("copied_bytes", 0)) or 0) > 4 << 20:
+            frozen.append(1)
+            os.killpg(smbd.pid, signal.SIGSTOP)
+    j, t = job(remote + "/big.bin", "/data/lost", freeze)
+    check(frozen and j.get("error") and t < 45, f"silent server ends the copy after {t:.1f} s: {j.get('error')}")
+    os.killpg(smbd.pid, signal.SIGCONT)
+    j, t = job(remote + "/big.bin", "/data/lost")
+    check(not j.get("error") and digest(os.path.join(fix, "data/lost/big.bin")) == want, "copy works again afterwards")
+finally:
+    if DELAY:
+        subprocess.run(["tc", "qdisc", "del", "dev", "lo", "root"])
+    stop_server()
+    server.wait(timeout=10)
+    kill(smbd)
+    subprocess.run(["pkill", "-9", "-f", conf])
+    log = open(os.path.join(root, "server.log"), errors="replace").read()
+    for line in [l for l in log.splitlines() if "ERROR: " in l or "runtime error" in l][:5]:
+        check(False, line)
+    if failures:
+        print("\n".join(log.splitlines()[-25:]))
+    shutil.rmtree(root)
+print(f"smb test failures={len(failures)}")
+sys.exit(bool(failures))
