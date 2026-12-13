@@ -211,6 +211,10 @@ long bfpilot_stage_owner(const char *name, const char *kind) {
 int bfpilot_stage_process_alive(long pid) {
   return kill((pid_t)pid, 0) == 0 || errno != ESRCH;
 }
+/* The drive or its filesystem is failing: touching it again can only hurt. */
+static int fatal_io(int error) {
+  return error == EIO || error == ESTALE || error == EBADF || error == EFAULT;
+}
 int bfpilot_stage_sweep_base(const char *base, const char *kind,
                              int (*remove)(const char *path),
                              int (*alive)(long pid)) {
@@ -227,7 +231,7 @@ int bfpilot_stage_sweep_base(const char *base, const char *kind,
   for(unsigned seen = 0;; seen++) {
     errno = 0;
     entry = readdir(dir);
-    if(!entry) { failure = errno; break; }
+    if(!entry) { if(errno) failure = errno; break; }
     if(seen >= 4096) { failure = E2BIG; break; }
     long owner = bfpilot_stage_owner(entry->d_name, kind);
     if(owner < 0 || owner == self || alive(owner)) continue;
@@ -236,13 +240,18 @@ int bfpilot_stage_sweep_base(const char *base, const char *kind,
     if(n < 0 || (size_t)n >= sizeof(path)) continue;
     if(lstat(path, &entry_st) != 0) {
       if(errno == ENOENT) continue;
-      failure = errno;
-      break;
+      if(!failure || fatal_io(errno)) failure = errno;
+      if(fatal_io(failure)) break;
+      continue;
     }
     if(entry_st.st_dev != base_st.st_dev ||
        !(S_ISDIR(entry_st.st_mode) || S_ISREG(entry_st.st_mode))) continue;
     if(remove(path) == 0) removed++;
-    else if(errno != ENOENT) { failure = errno ? errno : EIO; break; }
+    else if(errno != ENOENT) {
+      int error = errno ? errno : EIO;
+      if(!failure || fatal_io(error)) failure = error;
+      if(fatal_io(failure)) break;
+    }
   }
   if(closedir(dir) != 0 && !failure) failure = errno;
   return failure ? -failure : removed;
@@ -250,17 +259,15 @@ int bfpilot_stage_sweep_base(const char *base, const char *kind,
 int bfpilot_stage_sweep(const char *kind, int (*remove)(const char *path)) {
   int removed = bfpilot_stage_sweep_base("/data/BFpilot/staging", kind, remove,
                                          bfpilot_stage_process_alive);
-  if(removed < 0) return removed;
-  for(int i = 0; i < 8; i++) {
+  int failure = removed < 0 ? removed : 0;
+  if(failure) removed = 0;
+  /* One full or protected drive must not leave the others uncleaned. */
+  for(int i = 0; i < 16 && !fatal_io(-failure); i++) {
     char base[48];
-    snprintf(base, sizeof(base), "/mnt/usb%d/.bfpilot-staging", i);
+    snprintf(base, sizeof(base), "/mnt/%s%d/.bfpilot-staging", i & 1 ? "ext" : "usb", i / 2);
     int rc = bfpilot_stage_sweep_base(base, kind, remove, bfpilot_stage_process_alive);
-    if(rc < 0) return rc;
-    removed += rc;
-    snprintf(base, sizeof(base), "/mnt/ext%d/.bfpilot-staging", i);
-    rc = bfpilot_stage_sweep_base(base, kind, remove, bfpilot_stage_process_alive);
-    if(rc < 0) return rc;
-    removed += rc;
+    if(rc >= 0) removed += rc;
+    else if(!failure || fatal_io(-rc)) failure = rc;
   }
-  return removed;
+  return failure ? failure : removed;
 }

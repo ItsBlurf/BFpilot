@@ -190,8 +190,9 @@ log_message(const char *body, int sync_checkpoint) {
     char old_log[512];
     snprintf(old_log, sizeof(old_log), "%s.old", BFPILOT_LOG_PATH);
     if(rename(BFPILOT_LOG_PATH, old_log) != 0) {
+      /* Keep logging, up to twice the normal size. */
       g_last_errno = errno;
-      goto finish;
+      if(log_st.st_size > (4 * 1024 * 1024)) goto finish;
     }
   }
 

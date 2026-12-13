@@ -141,17 +141,21 @@ static int connect_service(connection_t *c) {
   if(connect(fd,(struct sockaddr *)&address,sizeof(address))!=0){int rc=-errno;close(fd);return rc;}
   c->fd=fd;c->id=next_id();c->activity_ms=now_ms();return 0;
 }
-static int check_service(connection_t *c) {
+/* any_version: enough to stop a helper left behind by another BFpilot build. */
+static int check_service(connection_t *c,int any_version) {
   unsigned char payload[128];frame_t frame;
   int rc=send_frame(c,1,NULL,0);
   if(!rc)rc=receive_frame(c,&frame,payload,sizeof(payload));
+  static const char family[]="BF7Z/1 ";
+  if(!rc && any_version && frame.type==2 && frame.size>=sizeof(family)-1 &&
+     !memcmp(payload,family,sizeof(family)-1))return 0;
   if(!rc && (frame.type!=2 || frame.size!=sizeof(FULL_VERSION)-1 ||
              memcmp(payload,FULL_VERSION,frame.size)))rc=-EPROTO;
   return rc;
 }
 static int ping_service(void) {
   connection_t c;int rc=connect_service(&c);if(rc)return rc;
-  rc=check_service(&c);
+  rc=check_service(&c,0);
   close(c.fd);return rc;
 }
 int bfpilot_full_archive_probe(void) { return ping_service(); }
@@ -170,6 +174,12 @@ static int ensure_service(const bfpilot_full_archive_callbacks_t *callbacks) {
     return -ECANCELED;
   int rc=ping_service();
   if(!rc)return 0;
+  if(rc==-EPROTO) {
+    int stopped=bfpilot_full_archive_stop();
+    bfpilot_log("full archive service: other version found, stop rc=%d",stopped);
+    if(stopped)return stopped;
+    rc=-ENOENT;
+  }
   if(rc!=-ENOENT && rc!=-ECONNREFUSED)return rc;
 #ifdef BFPILOT_FULL_ARCHIVE_EMBED
   rc=bfpilot_launch_packed_payload(bfpilot_full_archive_elf,
@@ -202,7 +212,7 @@ static int ensure_service(const bfpilot_full_archive_callbacks_t *callbacks) {
    after it has removed the old socket. Wait at most two seconds. */
 static int wait_service_unlock(void) {
   int fd=open(BFPILOT_FULL_ARCHIVE_LOCK,O_RDWR|O_NOFOLLOW|O_NONBLOCK);
-  if(fd<0)return -errno;
+  if(fd<0)return errno==ENOENT?0:-errno;
   struct stat st;
   int rc=fstat(fd,&st)<0?-errno:(!S_ISREG(st.st_mode)?-EINVAL:0);
   for(int i=0;!rc;i++) {
@@ -219,7 +229,7 @@ int bfpilot_full_archive_stop(void) {
   if(rc==-ENOENT || rc==-ECONNREFUSED)return 0;
   if(rc)return rc;
   unsigned char payload[1024];frame_t frame;
-  rc=check_service(&c);
+  rc=check_service(&c,1);
   if(!rc){c.id=next_id();rc=send_frame(&c,100,NULL,0);}
   if(!rc)rc=receive_frame(&c,&frame,payload,sizeof(payload));
   if(!rc && (frame.type!=101 || frame.size))rc=frame.type==25?-EBUSY:-EPROTO;

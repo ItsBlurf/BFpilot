@@ -31,7 +31,7 @@ def snapshot(source,destination):
  return struct.pack('>IIIIQQIII',2,1,0,1,100,73,len(current),0,0)+current+struct.pack('>II',len(source),len(destination))+source+destination
 results=[]
 for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_magic',
-             'stop_delay','stop_timeout','stop_unknown']:
+             'stop_delay','stop_timeout','stop_unknown','stop_old_version']:
  if endpoint.exists():endpoint.unlink()
  listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);listener.bind(str(endpoint));listener.listen(4);listener.settimeout(.2)
  lock_file=lock.open('w');fcntl.flock(lock_file,fcntl.LOCK_EX)
@@ -45,7 +45,7 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
    try:
     client.settimeout(4);kind,identifier,payload=read_frame(client)
     if kind==1:
-     pong=frame(2,identifier,b'unknown' if case=='stop_unknown' else b'BF7Z/1 26.03-2-bf2')
+     pong=frame(2,identifier,b'unknown' if case=='stop_unknown' else b'BF7Z/1 25.01-0' if case=='stop_old_version' else b'BF7Z/1 26.03-2-bf2')
      fragmented(client,(b'BAD!'+pong[4:]) if case=='wrong_magic' else pong)
      if case.startswith('stop_') and case!='stop_unknown':
       kind,identifier,payload=read_frame(client)
@@ -54,7 +54,7 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
     elif kind==100:
      counts['stop']=counts.get('stop',0)+1
      fragmented(client,frame(101,identifier))
-     if case=='stop_delay':
+     if case in ['stop_delay','stop_old_version']:
       time.sleep(.25)
       fcntl.flock(lock_file,fcntl.LOCK_UN)
     elif kind==10:
@@ -96,7 +96,7 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
  elapsed=time.monotonic()-start
  stop.set();thread.join(5);listener.close();fcntl.flock(lock_file,fcntl.LOCK_UN);lock_file.close()
  if case.startswith('stop_'):
-  expected={'stop_delay':0,'stop_timeout':-errno.ETIMEDOUT,'stop_unknown':-errno.EPROTO}[case]
+  expected={'stop_delay':0,'stop_old_version':0,'stop_timeout':-errno.ETIMEDOUT,'stop_unknown':-errno.EPROTO}[case]
   ok=(process.returncode==0 and not errors and process.stdout.strip()==f'stop={expected}'
       and counts.get('stop',0)==int(case!='stop_unknown') and elapsed<5
       and (case!='stop_delay' or elapsed>=.25))

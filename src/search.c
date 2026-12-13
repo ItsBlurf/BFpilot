@@ -1831,9 +1831,11 @@ search_ensure_index(int entries) {
   if(!g_search.index) {
     if(idx) {
       g_search.index = idx;
-      g_search.stale = 0;
-      g_search.stale_reason[0] = 0;
-      g_search.stale_generation++;
+      /* A change seen while no index was in memory also outdates the saved one. */
+      if(!g_search.stale_reason[0]) {
+        g_search.stale = 0;
+        g_search.stale_generation++;
+      }
       idx = NULL;
     }
   } else if(entries && !g_search.index->entries) {

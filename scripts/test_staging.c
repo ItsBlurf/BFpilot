@@ -15,6 +15,7 @@ static int failures;
 static void check(const char *name,int pass) { fprintf(report,"%s %s\n",pass?"PASS":"FAIL",name);fflush(report);failures+=!pass; }
 static int removed_count;
 static int fail_remove(const char *path){(void)path;removed_count++;errno=EIO;return -1;}
+static int deny_remove(const char *path){(void)path;removed_count++;errno=EACCES;return -1;}
 static int test_remove(const char *path){char cmd[1200];snprintf(cmd,sizeof(cmd),"rm -rf '%s'",path);removed_count++;return system(cmd)==0?0:-1;}
 static int test_alive(long pid){return pid==424242;}
 static int put(const char *path) { int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0400);if(fd<0)return -1;int rc=write(fd,"staged bytes",12)==12 && fsync(fd)==0 && close(fd)==0;return rc?0:-1; }
@@ -94,6 +95,8 @@ int main(void) {
   snprintf(p6,sizeof(p6),"%s/copy-99992-1-2-4",sweep);put(p6);
   snprintf(link,sizeof(link),"%s/copy-99993-1-2-5",sweep);symlink(tree,link);
   check("sweep aborts on first fatal removal",bfpilot_stage_sweep_base(sweep,"copy",fail_remove,test_alive)==-EIO && removed_count==1);
+  removed_count=0;
+  check("sweep goes on after a protected entry",bfpilot_stage_sweep_base(sweep,"copy",deny_remove,test_alive)==-EACCES && removed_count==2);
   removed_count=0;
   int n=bfpilot_stage_sweep_base(sweep,"copy",test_remove,test_alive);
   struct stat ls;
