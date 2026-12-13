@@ -179,7 +179,7 @@ for vp in VIEWPORTS:
         pw.stop()
 
 # Files: "Add to Payloads" copies the selected payload into the library.
-pw, browser, page, errors = session(VIEWPORTS[2])
+pw, browser, page, errors = session(VIEWPORTS[3])
 try:
     page.on("dialog", lambda d: d.accept())   # replace when the name exists
     page.goto(URL + "?path=/data/test/payload-src", wait_until="networkidle")
@@ -208,7 +208,7 @@ finally:
     pw.stop()
 
 # Leaving a view while it still waits for the console must not leave its timer running.
-pw, browser, page, errors = session(VIEWPORTS[0])
+pw, browser, page, errors = session(VIEWPORTS[1])
 try:
     asked = []
     page.on("request", lambda r: asked.append(r.url.split("5905")[-1]) if "/api/" in r.url else None)

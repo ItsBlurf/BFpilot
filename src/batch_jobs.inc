@@ -67,6 +67,7 @@ batch_worker(void *context) {
   struct batch_arg *a = context;
   int is_delete = !strcmp(a->verb, "delete");
   size_t done = 0;
+  long batch_start_ms = monotonic_ms();
   for(; done < a->count; done++) {
     if(done) job_reset(a->verb);
     atomic_store(&g_job.batch_index, (int)done + 1);
@@ -93,9 +94,16 @@ batch_worker(void *context) {
   }
   bfpilot_log("transfer batch end verb=%s done=%lu total=%lu", a->verb,
               (unsigned long)done, (unsigned long)a->count);
+  int rc = done < a->count, cancelled = atomic_load(&g_job.cancel);
+  char verb[sizeof(a->verb)], detail[256];
+  snprintf(verb, sizeof(verb), "%s", a->verb);
+  if(rc) snprintf(detail, sizeof(detail), "%s", g_job.error);
+  else if(a->count == 1) snprintf(detail, sizeof(detail), "%s", path_basename(a->items[0].path));
+  else snprintf(detail, sizeof(detail), "%lu items", (unsigned long)a->count);
   batch_free(a);
   atomic_store(&g_job.batch_running, 0);
   atomic_store(&g_job.busy, 0);
+  if(!cancelled) job_notice(verb, rc, detail, monotonic_ms() - batch_start_ms);
   return NULL;
 }
 

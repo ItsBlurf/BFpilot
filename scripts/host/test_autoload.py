@@ -88,12 +88,14 @@ for body, label in ((b"{", "bad JSON"), (b'{"entries":[{"name":"../x.elf"}]}', "
                     (b'{"entries":[{"name":"BFpilot.elf"}]}', "BFpilot itself"),
                     (b'{"entries":[{"name":"a.elf","delay_ms":61000}]}', "delay too long"),
                     (b'{"entries":[{"name":"a.elf","delay_ms":-1}]}', "negative delay"),
+                    (b'{"wait_ms":500,"entries":[]}', "a wait too short to cancel"), (b'{"wait_ms":61000,"entries":[]}', "a wait too long"),
                     (json.dumps({"entries": [{"name": f"p{i}.elf"} for i in range(17)]}).encode(), "17 entries")):
     s, j = call("/api/payloads/autoload/save", post=True, body=body)
     check(s == 400, f"save rejects {label}")
 s, j = call("/api/payloads/autoload/save", post=True, body=b"{}", action="")
 check(s == 403, "save needs the action header")
 s, j = call("/api/payloads/autoload")
+check(j["config"]["wait_ms"] == 3000 and j["limits"]["wait_min_ms"] == 1000, "waits 3 seconds by default")
 check(s == 200 and j["config"]["entries"] == [] and j["run"]["state"] == "idle", "empty config by default")
 s, j = call("/api/payloads/autoload/run", post=True)
 check(s == 400, "manual run of an empty list refused")
@@ -129,12 +131,14 @@ set_boot(1797000000)
 before = launches()
 start()
 j = run_state({"countdown"}, 5)
-check(j["run"]["state"] == "countdown" and 0 < j["run"]["countdown_ms"] <= 5000, "countdown after start")
+check(j["run"]["state"] == "countdown" and 0 < j["run"]["countdown_ms"] <= 3000, "countdown after start")
 check(launches() == before, "nothing launched during the countdown")
 check(call("/api/control/shutdown", post=True, token="bs5fm-local-reload")[0] == 409,
       "shutdown waits for autoload")
 j = run_state({"done", "failed"}, 20)
 check(j["run"]["state"] == "done" and launches() == before + 2, "boot run launched the list")
+notes = open(os.path.join(FAKE, "notify.log")).read()
+check("Autoload finished with problems|" in notes, "a PS5 notification tells how the boot run ended")
 marker = json.load(open(os.path.join(FIX, "data/BFpilot/autoload-state.json")))
 check(marker["boot_sec"] == 1797000000, "boot marker written")
 before = launches()
@@ -143,6 +147,18 @@ j = run_state({"skipped"}, 5)
 check(j["run"]["state"] == "skipped", "restart on the same boot does not run again")
 time.sleep(6)
 check(launches() == before, "nothing launched after restart")
+
+# ---- a wait the user chose
+set_boot(1797050000)
+cfg["wait_ms"] = 8000
+call("/api/payloads/autoload/save", post=True, body=json.dumps(cfg).encode())
+start()
+j = run_state({"countdown"}, 5)
+check(6000 < j["run"]["countdown_ms"] <= 8000 and j["config"]["wait_ms"] == 8000, "the chosen wait is used")
+call("/api/payloads/autoload/cancel", post=True)
+run_state({"cancelled"}, 5)
+cfg["wait_ms"] = 3000
+call("/api/payloads/autoload/save", post=True, body=json.dumps(cfg).encode())
 
 # ---- cancel during countdown on a new boot
 set_boot(1797100000)

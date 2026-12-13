@@ -8,6 +8,8 @@
  *                  (another tool fighting over the target)
  *   duty, cpu      numbers (defaults 300 and 55)
  *   soc            number of SoC sensors (default 8)
+ *   notify_ms      shortest job that sends a finish notice (default 15000)
+ *   notify.log     every PS5 notification, one per line
  *   procs.txt      "pid ppid uid rss_kb name behavior" lines; behavior is
  *                  term (exits on SIGTERM), kill (only SIGKILL) or stuck
  *   signals.log    every signal BFpilot sends: "pid sig"
@@ -172,6 +174,31 @@ int bfpilot_platform_cpu_temp(int *celsius) {
 int bfpilot_platform_soc_temp(int sensor, int *celsius) {
   if(sensor < 0 || sensor >= fake_number("soc", 8)) return -ENOENT;
   *celsius = 50 + sensor;
+  return 0;
+}
+
+int bfpilot_platform_firmware(char *out, size_t size) {
+  snprintf(out, size, "11.60");
+  return 0;
+}
+
+int bfpilot_platform_model(char *out, size_t size) {
+  snprintf(out, size, "CFI-HOST");
+  return 0;
+}
+
+long bfpilot_fake_notify_ms(void) { return fake_number("notify_ms", 15000); }
+
+/* The request is 45 bytes of header, then the text (see notify.c). */
+int sceKernelSendNotificationRequest(int device, void *request, size_t size, int flags) {
+  (void)device; (void)size; (void)flags;
+  char p[512];
+  fake_path(p, sizeof(p), "notify.log");
+  FILE *f = fopen(p, "a");
+  if(!f) return -1;
+  for(const char *c = (const char *)request + 45; *c; c++) fputc(*c == '\n' ? '|' : *c, f);
+  fputc('\n', f);
+  fclose(f);
   return 0;
 }
 

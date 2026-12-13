@@ -77,6 +77,23 @@ static void BatchInitialize() {
     LogLine("archive batch recovery blocked rc=%d; private files retained", g_batch_init_error);
 }
 extern "C" int bfpilot_archive_batch_busy(void) { return g_batch_owner.load(); }
+/* One PS5 notification per queue. Weak: the worker's own tests run without it. */
+extern "C" void bfpilot_notify_job(const char *, const char *, long) __attribute__((weak));
+static time_t g_batch_started = 0;
+struct BatchNotice { bool due; const char *title; char detail[64]; long elapsed_ms; };
+static BatchNotice BatchFinishNotice() { // caller holds g_batch_lock
+  BatchNotice n = {};
+  if(BatchActive() || !g_batch_started || (g_batch.flags & BFAB_CANCEL_REQUESTED)) return n;
+  unsigned failed = 0;
+  for(unsigned i = 0; i < g_batch.count; i++) if(g_batch.items[i].state != BFAB_DONE) failed++;
+  n.due = true;
+  n.title = failed ? "Extraction finished with problems" : "Extraction finished";
+  if(failed) snprintf(n.detail, sizeof(n.detail), "%u of %u archives failed", failed, g_batch.count);
+  else snprintf(n.detail, sizeof(n.detail), "%u archive%s", g_batch.count, g_batch.count == 1 ? "" : "s");
+  n.elapsed_ms = (long)(time(nullptr) - g_batch_started) * 1000;
+  g_batch_started = 0;
+  return n;
+}
 static int BatchStart(const bfab_job_t *input, const char *expected_batch) {
   BatchLock lock;
   if(!g_batch_ready) return -EAGAIN;
@@ -102,6 +119,7 @@ static int BatchStart(const bfab_job_t *input, const char *expected_batch) {
   memcpy(g_batch_items.get(), input->items, input->count * sizeof(bfab_item_t));
   g_batch = *input; g_batch.items = g_batch_items.get();
   g_batch_reconcile = false;
+  g_batch_started = time(nullptr);
   g_batch_owner.store(1);
   if(previous[0] && strcmp(previous, g_batch.id)) {
     int cleanup = bfab_store_retire(g_batch_directory, previous);
@@ -243,7 +261,9 @@ static bool BatchTick() {
         (g_status.errno_code ? g_status.errno_code : EIO) : 0);
   }
   if(!BatchActive() && g_batch_safe_to_release.load()) g_batch_owner.store(0);
+  const BatchNotice notice = BatchFinishNotice();
   pthread_mutex_unlock(&g_batch_lock);
+  if(notice.due && bfpilot_notify_job) bfpilot_notify_job(notice.title, notice.detail, notice.elapsed_ms);
   // A ready next item does not need to wait for the legacy 250 ms poll.
   bfpilot_archive_notify_prepared();
   return true;

@@ -35,7 +35,7 @@ def read(name):
 
 put("a.sav", b"old")
 put("pack.zip", b"PK\x05\x06" + bytes(18))
-pw, browser, page, errors = session(VIEWPORTS[0])
+pw, browser, page, errors = session(VIEWPORTS[1])
 asked, answers = [], []
 
 

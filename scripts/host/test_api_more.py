@@ -419,5 +419,75 @@ except (OSError, http.client.HTTPException) as e:
 conn.close()
 check(served == 200 and announced == 3, f"a full connection says it closes ({served} replies, {announced} notices)")
 
+# ---- the user's settings
+def prefs(**change):
+    if change:
+        return call("/api/settings/prefs", post=True, **change)[0]
+    return {k: v for k, v in call("/api/settings/prefs")[1].items() if k != "ok"}
+
+
+SAVED = os.path.join(FIX, "data/BFpilot/settings.json")
+check(prefs() == {"notify_jobs": True, "text_size": "normal"}, "settings start with the defaults")
+check(prefs(text_size="xlarge") == 200 and prefs(notify_jobs=0) == 200, "settings are saved one at a time")
+check(prefs() == {"notify_jobs": False, "text_size": "xlarge"}, "one setting does not undo the other")
+check([prefs(text_size="huge"), prefs(other=1)] == [400, 400], "unknown settings are refused")
+check(call("/api/settings/prefs", post=True, action="", text_size="normal")[0] == 403, "settings need the action header")
+open(SAVED, "w").write("{broken")
+check(prefs() == {"notify_jobs": True, "text_size": "normal"}, "a damaged settings file means the defaults")
+
+
+# ---- PS5 notifications for long jobs
+def notes():
+    p = os.path.join(FAKE, "notify.log")
+    return open(p).read().splitlines() if os.path.exists(p) else []
+
+
+def run_job(route, body):
+    r = urllib.request.Request(BASE + route, data=urllib.parse.urlencode(body).encode())
+    with urllib.request.urlopen(r, timeout=60) as x:
+        x.read()
+    while call("/api/fs/job/status")[1]["busy"]:
+        time.sleep(.05)
+    time.sleep(.2)
+
+
+os.makedirs(os.path.join(FIX, "data/note/to"), exist_ok=True)
+for n in "abc":
+    open(os.path.join(FIX, f"data/note/{n}.txt"), "w").write(n)
+before = notes()
+run_job("/api/fs/copy", {"src": "/data/note/a.txt", "dst": "/data/note/to", "overwrite": "0"})
+check(notes() == before, "a short copy ends quietly")
+fake("notify_ms", 0)
+run_job("/api/fs/copy", {"src": "/data/note/b.txt", "dst": "/data/note/to", "overwrite": "0"})
+check(notes()[len(before):] == ["Copy finished|b.txt"], f"a long copy is reported {notes()[len(before):]}")
+before = notes()
+run_job("/api/fs/batch", [("verb", "delete"), ("path", "/data/note/to/a.txt"), ("path", "/data/note/to/b.txt")])
+check(notes()[len(before):] == ["Delete finished|2 items"], f"several items are one notice {notes()[len(before):]}")
+before = notes()
+prefs(notify_jobs=0)
+run_job("/api/fs/copy", {"src": "/data/note/c.txt", "dst": "/data/note/to", "overwrite": "0"})
+check(notes() == before and os.path.exists(os.path.join(FIX, "data/note/to/c.txt")), "no notice when turned off")
+prefs(notify_jobs=1)
+fake("notify_ms")
+
+# ---- console facts and the cache
+CACHE = os.path.join(FIX, "data/BFpilot/cache")
+os.makedirs(os.path.join(CACHE, "github"), exist_ok=True)
+os.makedirs(os.path.join(CACHE, "keep"), exist_ok=True)
+outside = os.path.join(FIX, "data/note/outside.txt")
+open(outside, "w").write("stay")
+open(os.path.join(CACHE, "x.json"), "w").write("x" * 1000)
+open(os.path.join(CACHE, "github/y.json"), "w").write("y" * 500)
+link = os.path.join(CACHE, "link.json")
+if not os.path.islink(link):
+    os.symlink(outside, link)
+j = call("/api/settings/console")[1]
+check(j["firmware"] == "11.60" and j["model"] == "CFI-HOST" and j["cache"] >= 1500 and j["uptime_s"] >= -1 and "ip" in j, f"console facts {j}")
+check(call("/api/settings/cache/clear", post=True, action="")[0] == 403, "clearing needs the action header")
+check(call("/api/settings/cache/clear", post=True)[0] == 200 and call("/api/settings/console")[1]["cache"] == 0, "cache cleared")
+check(open(outside).read() == "stay" and os.path.islink(link) and os.path.isdir(os.path.join(CACHE, "keep")), "links and other folders are left alone")
+os.remove(link)
+check(call("/api/payloads/library")[0] == 200 and prefs()["notify_jobs"], "payloads and settings stay")
+
 print(f"\n{len(failures)} failures")
 sys.exit(1 if failures else 0)

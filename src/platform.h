@@ -37,6 +37,12 @@ int bfpilot_platform_cpu_temp(int *celsius);
 /* Returns -ENOENT for a sensor the console does not have. */
 int bfpilot_platform_soc_temp(int sensor, int *celsius);
 
+/* ---- console identity ---- */
+/* Firmware as shown in the PS5 settings, for example "11.60". */
+int bfpilot_platform_firmware(char *out, size_t size);
+/* Model name, for example "CFI-1216A". */
+int bfpilot_platform_model(char *out, size_t size);
+
 /* ---- processes ---- */
 typedef struct bfpilot_proc {
   int pid;

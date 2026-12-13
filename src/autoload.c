@@ -4,6 +4,7 @@
 #include "autoload.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "app_settings.h"
 #include "diag.h"
 #include "extras_util.h"
 #include "paths.h"
@@ -29,6 +31,7 @@ typedef struct {
 
 typedef struct {
   int enabled;
+  int wait_ms;
   entry_t entries[BFPILOT_AUTOLOAD_MAX];
   int count;
 } config_t;
@@ -71,8 +74,15 @@ static int config_parse(const char *text, size_t size, config_t *c, char *error,
   const jl_node *root = jl_root(&d);
   int rc = 0;
   c->enabled = jl_get_bool(&d, root, "enabled", 0);
+  long long wait = jl_get_int64(&d, root, "wait_ms", BFPILOT_AUTOLOAD_WAIT_MS);
+  if(wait < BFPILOT_AUTOLOAD_WAIT_MIN_MS || wait > BFPILOT_AUTOLOAD_WAIT_MAX_MS) {
+    snprintf(error, error_size, "The wait before autoload must be %d to %d seconds",
+             BFPILOT_AUTOLOAD_WAIT_MIN_MS / 1000, BFPILOT_AUTOLOAD_WAIT_MAX_MS / 1000);
+    rc = -ERANGE;
+  }
+  c->wait_ms = (int)wait;
   const jl_node *list = jl_get(&d, root, "entries");
-  if(list && list->type != JL_ARRAY) rc = -EINVAL;
+  if(!rc && list && list->type != JL_ARRAY) rc = -EINVAL;
   if(!rc && list && list->count > BFPILOT_AUTOLOAD_MAX) {
     snprintf(error, error_size, "At most %d payloads can be autoloaded", BFPILOT_AUTOLOAD_MAX);
     rc = -E2BIG;
@@ -104,7 +114,7 @@ static int config_load(config_t *c, char *error, size_t error_size) {
   size_t size = 0;
   error[0] = 0;
   int rc = ex_read_file(CONFIG_PATH, 64 * 1024, &text, &size);
-  if(rc == -ENOENT) { memset(c, 0, sizeof(*c)); return 0; }
+  if(rc == -ENOENT) { memset(c, 0, sizeof(*c)); c->wait_ms = BFPILOT_AUTOLOAD_WAIT_MS; return 0; }
   if(rc) { snprintf(error, error_size, "Cannot read the autoload list"); return rc; }
   rc = config_parse(text, size, c, error, error_size);
   free(text);
@@ -112,7 +122,7 @@ static int config_load(config_t *c, char *error, size_t error_size) {
 }
 
 static void config_json(jw_buf *b, const config_t *c, int with_exists) {
-  jw_fmt(b, "{\"enabled\":%s,\"entries\":[", c->enabled ? "true" : "false");
+  jw_fmt(b, "{\"enabled\":%s,\"wait_ms\":%d,\"entries\":[", c->enabled ? "true" : "false", c->wait_ms);
   for(int i = 0; i < c->count; i++) {
     jw_raw(b, i ? ",{\"name\":" : "{\"name\":");
     jw_str(b, c->entries[i].name);
@@ -202,9 +212,9 @@ static void *run_thread(void *arg) {
     pthread_mutex_lock(&run.lock);
     snprintf(run.state, sizeof(run.state), "countdown");
     run.message[0] = 0;
-    run.countdown_until_ms = now_ms() + BFPILOT_AUTOLOAD_COUNTDOWN_MS;
+    run.countdown_until_ms = now_ms() + c->wait_ms;
     pthread_mutex_unlock(&run.lock);
-    if(wait_ms(BFPILOT_AUTOLOAD_COUNTDOWN_MS)) {
+    if(wait_ms(c->wait_ms)) {
       /* Cancelling counts as this boot's run: it does not come back on reload. */
       set_state("cancelled", boot_marker_write(sec, usec)
                 ? "This could not be saved: the countdown returns if BFpilot restarts"
@@ -240,6 +250,9 @@ static void *run_thread(void *arg) {
     }
   }
   set_state("done", failed ? "Some payloads did not start" : "");
+  /* Nobody has the page open after a console start: always worth a notice. */
+  if(!a->manual) bfpilot_notify_job(failed ? "Autoload finished with problems" : "Autoload finished",
+                                    failed ? "Open BFpilot to see which payloads did not start" : "", LONG_MAX);
 out:
   pthread_mutex_lock(&run.lock);
   run.busy = 0;
@@ -337,7 +350,8 @@ static int status_request(const http_request_t *req) {
     jw_str(&b, run.items[i].message);
     jw_raw(&b, "}");
   }
-  jw_fmt(&b, "]},\"limits\":{\"entries\":%d,\"delay_ms\":%d}}", BFPILOT_AUTOLOAD_MAX, BFPILOT_AUTOLOAD_DELAY_MAX_MS);
+  jw_fmt(&b, "]},\"limits\":{\"entries\":%d,\"delay_ms\":%d,\"wait_min_ms\":%d,\"wait_max_ms\":%d}}", BFPILOT_AUTOLOAD_MAX,
+         BFPILOT_AUTOLOAD_DELAY_MAX_MS, BFPILOT_AUTOLOAD_WAIT_MIN_MS, BFPILOT_AUTOLOAD_WAIT_MAX_MS);
   pthread_mutex_unlock(&run.lock);
   free(c);
   return ex_send_json(req, 200, &b);

@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "app_settings.h"
 #include "diag.h"
 #include "extras_util.h"
 #include "payload_catalog.h"
@@ -441,7 +442,7 @@ static struct {
   char name[160];
   char message[256];
   uint64_t done, total;
-  int64_t finished_at;
+  int64_t started_at, finished_at;
 } job = {.lock = PTHREAD_MUTEX_INITIALIZER, .state = "idle"};
 
 int bfpilot_payload_download_busy(void) {
@@ -466,7 +467,12 @@ static void job_finish(const char *state, const char *message, const char *name)
   if(name) snprintf(job.name, sizeof(job.name), "%s", name);
   job.running = 0;
   job.finished_at = ex_now();
+  long elapsed_ms = (long)(job.finished_at - job.started_at) * 1000;
+  char detail[sizeof(job.message)];
+  snprintf(detail, sizeof(detail), "%s", job.message);
+  int cancelled = !strcmp(state, "cancelled"), done = !strcmp(state, "done");
   pthread_mutex_unlock(&job.lock);
+  if(!cancelled) bfpilot_notify_job(done ? "Payload download finished" : "Payload download failed", detail, elapsed_ms);
 }
 
 static void *job_thread(void *arg) {
@@ -542,6 +548,7 @@ static int job_start(const http_request_t *req, job_spec_t *s) {
     return ex_send_error(req, 409, "Another download is running");
   }
   job.running = 1;
+  job.started_at = ex_now();
   job.cancel = 0;
   job.done = job.total = 0;
   snprintf(job.state, sizeof(job.state), "running");

@@ -41,7 +41,7 @@ assert(worker.includes('atomic_store_explicit(&g_init_done') &&
   'AppInst initialization state is synchronized across worker threads')
 assert(transfer.includes('apply_fchmod_0777') && transfer.includes('bfpilot_path_chmod'),
   'created/copied files and explicit chmod are supported')
-assert(html.includes('@media') && html.includes('virtual-scroller'),
+assert(html.includes('.w-small .shell') && html.includes('virtual-scroller'),
   'responsive and large-directory layouts are present')
 assert(main.includes('bfpilot_notify("BFpilot started"'),
   'startup announces the live BFpilot URL')

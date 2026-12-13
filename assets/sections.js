@@ -112,80 +112,82 @@
 
   /* ---------------------------------------------------------------- style */
   const css = `
-  .sx-page { --sx-fs: 15px; --sx-name: 16px; --sx-sub: 13.5px; --sx-ctl: 36px; --sx-pic: 64px;
-    display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 14px; font-size: var(--sx-fs); min-height: 0; }
+  .sx-page { --sx-fs: calc(15px * var(--ts)); --sx-name: calc(16px * var(--ts)); --sx-sub: calc(13.5px * var(--ts)); --sx-ctl: calc(36px * var(--ts)); --sx-pic: calc(64px * var(--ts));
+    display: grid; grid-template-columns: calc(220px * var(--ts)) minmax(0, 1fr); gap: calc(14px * var(--ts)); font-size: var(--sx-fs); min-height: 0; }
   .sx-page.nonav { grid-template-columns: minmax(0, 1fr); }
-  .ps5 .sx-page { --sx-fs: 17px; --sx-name: 18px; --sx-sub: 15px; --sx-ctl: 42px; --sx-pic: 76px; }
+  .ps5 .sx-page { --sx-fs: calc(17px * var(--ts)); --sx-name: calc(18px * var(--ts)); --sx-sub: calc(15px * var(--ts)); --sx-ctl: calc(42px * var(--ts)); --sx-pic: calc(76px * var(--ts)); }
   .sx-page button, .sx-page select, .sx-page input:not([type="checkbox"]) { min-height: var(--sx-ctl); font-size: var(--sx-fs); }
-  .sx-page button { padding: 0 14px; }
-  .sx-nav { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: auto; }
+  .sx-page button { padding: 0 calc(14px * var(--ts)); }
+  .sx-nav { display: flex; flex-direction: column; gap: calc(6px * var(--ts)); min-height: 0; overflow: auto; }
   .sx-tabs { display: contents; }
   .sx-page [hidden] { display: none !important; }
-  .sx-scroll > * + * { margin-top: 12px; }
-  .sx-nav h2 { margin: 2px 0 8px; font-size: calc(var(--sx-name) + 4px); }
-  .sx-nav button { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; width: 100%; }
+  .sx-scroll > * + * { margin-top: calc(12px * var(--ts)); }
+  .sx-nav h2 { margin: calc(2px * var(--ts)) 0 calc(8px * var(--ts)); font-size: calc(var(--sx-name) + 4px * var(--ts)); }
+  .sx-nav button { display: flex; justify-content: space-between; align-items: center; gap: calc(8px * var(--ts)); text-align: left; width: 100%; }
   .sx-nav button[aria-selected="true"], .sx-chips button[aria-pressed="true"] {
     border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600; }
   .sx-count { color: var(--muted); font-weight: 400; font-size: var(--sx-sub); }
-  .sx-pane { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
-  .sx-bar-top { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .sx-bar-top h3 { margin: 0 6px 0 0; font-size: var(--sx-name); }
-  .sx-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 2px 4px 12px 2px; }
-  .sx-panel { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 14px;
+  .sx-pane { display: flex; flex-direction: column; gap: calc(10px * var(--ts)); min-height: 0; min-width: 0; }
+  .sx-bar-top { display: flex; flex-wrap: wrap; gap: calc(8px * var(--ts)); align-items: center; }
+  .sx-bar-top h3 { margin: 0 calc(6px * var(--ts)) 0 0; font-size: var(--sx-name); }
+  .sx-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: calc(2px * var(--ts)) calc(4px * var(--ts)) calc(12px * var(--ts)) calc(2px * var(--ts)); }
+  .sx-panel { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: calc(14px * var(--ts));
     box-shadow: 0 8px 22px var(--shadow); min-width: 0; }
-  .sx-panel h3 { margin: 0 0 10px; font-size: var(--sx-name); }
-  .sx-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .sx-chips .sx-count { margin-left: 8px; }
-  .sx-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 10px; }
-  .sx-card { display: grid; grid-template-columns: var(--sx-pic) minmax(0, 1fr); gap: 10px 12px; align-content: start;
-    padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); min-width: 0; }
+  .sx-panel h3 { margin: 0 0 calc(10px * var(--ts)); font-size: var(--sx-name); }
+  .sx-chips { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ts)); }
+  .sx-chips .sx-count { margin-left: calc(8px * var(--ts)); }
+  .sx-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(360px * var(--ts)), 1fr)); gap: calc(10px * var(--ts)); }
+  .sx-card { display: grid; grid-template-columns: var(--sx-pic) minmax(0, 1fr); gap: calc(10px * var(--ts)) calc(12px * var(--ts)); align-content: start;
+    padding: calc(12px * var(--ts)); border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); min-width: 0; }
   .sx-card > .sx-acts { grid-column: 1 / -1; }
   .sx-card img, .sx-icon { width: var(--sx-pic); height: var(--sx-pic); border-radius: 8px; object-fit: cover; background: var(--soft); }
   .sx-icon { display: grid; place-items: center; color: var(--muted); font-weight: 700; font-size: var(--sx-sub); letter-spacing: .04em; }
-  .sx-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center;
-    padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
-  .sx-rows { display: grid; gap: 8px; }
+  .sx-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: calc(12px * var(--ts)); align-items: center;
+    padding: calc(10px * var(--ts)) calc(12px * var(--ts)); border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+  .sx-rows { display: grid; gap: calc(8px * var(--ts)); }
   .sx-main { min-width: 0; }
   .sx-name { font-weight: 600; font-size: var(--sx-name); overflow-wrap: anywhere; line-height: 1.3; }
-  .sx-sub { color: var(--muted); font-size: var(--sx-sub); overflow-wrap: anywhere; margin-top: 3px; line-height: 1.35; }
+  .sx-sub { color: var(--muted); font-size: var(--sx-sub); overflow-wrap: anywhere; margin-top: calc(3px * var(--ts)); line-height: 1.35; }
   .sx-sub.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .sx-acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .sx-acts { display: flex; gap: calc(8px * var(--ts)); flex-wrap: wrap; align-items: center; }
   .sx-row > .sx-acts { justify-content: flex-end; }
-  .sx-badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 1px 10px;
-    font-size: var(--sx-sub); font-weight: 400; color: var(--muted); margin-left: 8px; vertical-align: 1px; }
+  .sx-badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 1px calc(10px * var(--ts));
+    font-size: var(--sx-sub); font-weight: 400; color: var(--muted); margin-left: calc(8px * var(--ts)); vertical-align: 1px; }
   .sx-badge.ok { color: #a9e2c4; border-color: #426f59; }
   .sx-badge.warn { color: #e6d79c; border-color: #6b6136; }
   .sx-badge.bad { color: var(--red); border-color: #71333a; }
-  .sx-empty { color: var(--muted); margin: 8px 0; }
+  .sx-empty { color: var(--muted); margin: calc(8px * var(--ts)) 0; }
   .sx-note { color: var(--muted); font-size: var(--sx-sub); margin: 0; line-height: 1.4; }
   .sx-warn { color: #e6d79c; font-size: var(--sx-sub); margin: 0; }
-  .sx-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .sx-form { display: flex; gap: calc(8px * var(--ts)); flex-wrap: wrap; align-items: center; }
   .sx-page input[type="text"], .sx-page input[type="url"], .sx-page input[type="number"], .sx-page select {
-    padding: 6px 10px; color: var(--ink); background: var(--paper); border: 1px solid #3b4d60;
+    padding: calc(6px * var(--ts)) calc(10px * var(--ts)); color: var(--ink); background: var(--paper); border: 1px solid #3b4d60;
     border-radius: 4px; font: inherit; min-width: 0; }
-  .sx-page input[type="text"], .sx-page input[type="url"] { flex: 1 1 260px; }
+  .sx-page input[type="text"], .sx-page input[type="url"] { flex: 1 1 calc(260px * var(--ts)); }
   .sx-page input[type="number"] { width: 6em; }
-  .sx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 12px; align-items: start; }
-  .sx-meter { height: 10px; border-radius: 5px; background: var(--soft); overflow: hidden; margin-top: 8px; }
+  .sx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(380px * var(--ts)), 1fr)); gap: calc(12px * var(--ts)); align-items: start; }
+  .sx-meter { height: calc(10px * var(--ts)); border-radius: 5px; background: var(--soft); overflow: hidden; margin-top: calc(8px * var(--ts)); }
   .sx-meter > span { display: block; height: 100%; background: var(--deep-2); }
-  .sx-kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
+  .sx-kv { display: grid; grid-template-columns: auto 1fr; gap: calc(6px * var(--ts)) calc(16px * var(--ts)); margin: 0; }
+  .sx-kv + .sx-note { margin-top: calc(8px * var(--ts)); }
   .sx-kv dt { color: var(--muted); }
   .sx-kv dd { margin: 0; font-weight: 600; }
-  .sx-big { font-size: calc(var(--sx-name) + 6px); font-weight: 700; }
+  .sx-big { font-size: calc(var(--sx-name) + 6px * var(--ts)); font-weight: 700; }
   .sx-size { font-weight: 700; white-space: nowrap; }
-  .sx-page label { display: inline-flex; align-items: center; gap: 8px; }
-  .sx-page input[type="checkbox"] { width: 22px; height: 22px; min-height: 0; margin: 0; }
+  .sx-page label { display: inline-flex; align-items: center; gap: calc(8px * var(--ts)); }
+  .sx-page input[type="checkbox"] { width: calc(22px * var(--ts)); height: calc(22px * var(--ts)); min-height: 0; margin: 0; }
   .sx-page :focus-visible { outline: none; border-color: var(--deep-2); box-shadow: 0 0 0 3px var(--focus); }
   .sx-page .sx-card:focus-within, .sx-page .sx-row:focus-within { border-color: #35594a; }
-  @media (max-width: 760px) {
-    .sx-page { grid-template-columns: minmax(0, 1fr); }
-    .sx-nav { flex-direction: row; flex-wrap: wrap; overflow: visible; }
-    .sx-nav h2 { width: 100%; }
-    .sx-nav button { width: auto; }
-    .sx-cards, .sx-grid { grid-template-columns: minmax(0, 1fr); }
-    .sx-row { grid-template-columns: minmax(0, 1fr); }
-    .sx-row > .sx-acts { justify-content: flex-start; }
-  }`;
+  /* w-nav: a page up to 760px wide at normal text size (BFText in files.html). */
+  .w-nav .sx-page { grid-template-columns: minmax(0, 1fr); }
+  .w-nav .sx-nav { flex-direction: row; flex-wrap: wrap; overflow: visible; }
+  .w-nav .sx-nav h2 { width: 100%; }
+  .w-nav .sx-nav button { width: auto; }
+  .w-nav .sx-page button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .w-nav .sx-cards, .w-nav .sx-grid { grid-template-columns: minmax(0, 1fr); }
+  .w-nav .sx-row { grid-template-columns: minmax(0, 1fr); }
+  .w-nav .sx-row > .sx-acts { justify-content: flex-start; }
+  `;
   document.head.appendChild(h('style', { id: 'sections-style' }, css));
 
   /* ---------------------------------------------------------------- frame */
@@ -370,7 +372,7 @@
     const repos = chips(t('Repository'), r.repos.map(x => [x, x]), pay.repo, (k) => { pay.repo = k; reopen(); });
     const scroll = paneParts(pane, [h('h3', { text: t('GitHub releases') }), button(t('Refresh'), () => loadReleases(1)), remove]);
     put(scroll, jobBoxNode, h('div', { class: 'sx-panel' }, repos,
-      h('div', { class: 'sx-form', style: 'margin-top:10px' }, input, add),
+      h('div', { class: 'sx-form', style: 'margin-top:calc(10px * var(--ts))' }, input, add),
       note(t('Release lists are kept for an hour to stay within GitHub\'s limits.'))), list);
     let shown = 8, last = null;
     function draw() {
@@ -510,10 +512,11 @@
     const status = h('div');
     const rows = h('div', { class: 'sx-rows' });
     const enabled = h('input', { type: 'checkbox', id: 'sx-al-on', checked: cfg.enabled, onchange: (e) => { cfg.enabled = e.target.checked; } });
+    const wait = h('input', { type: 'number', id: 'sx-al-wait', min: a.limits.wait_min_ms / 1000, max: a.limits.wait_max_ms / 1000, step: 1, value: cfg.wait_ms / 1000 });
     const pick = h('select', { 'aria-label': t('Payload to add') }, lib.payloads.filter(p => !/^bfpilot/i.test(p.name)).map(p => h('option', { value: p.name }, p.name)));
     function draw() {
       put(rows, ...(cfg.entries.length ? cfg.entries.map((e, i) => row([`${i + 1}. ${e.name}`, e.exists === false ? badge(t('missing'), 'bad') : null],
-        [h('div', { class: 'sx-form', style: 'margin-top:6px' },
+        [h('div', { class: 'sx-form', style: 'margin-top:calc(6px * var(--ts))' },
           h('label', {}, t('Wait before (s)'), h('input', { type: 'number', min: 0, max: a.limits.delay_ms / 1000, step: 0.5,
             value: e.delay_ms / 1000, 'aria-label': t('Delay for {name}', { name: e.name }),
             onchange: (ev) => { e.delay_ms = Math.round(Number(ev.target.value || 0) * 1000); } })),
@@ -526,7 +529,7 @@
     const scroll = paneParts(pane, [h('h3', { text: t('Autoload') }),
       button(t('Save'), async () => {
         try {
-          await post('/api/payloads/autoload/save', null, { enabled: cfg.enabled, entries: cfg.entries.map(e => ({ name: e.name, delay_ms: e.delay_ms, enabled: e.enabled !== false })) });
+          await post('/api/payloads/autoload/save', null, { enabled: cfg.enabled, wait_ms: Math.round(Number(wait.value) * 1000), entries: cfg.entries.map(e => ({ name: e.name, delay_ms: e.delay_ms, enabled: e.enabled !== false })) });
           BF.toast(t('Saved'));
           refreshPayCounts();
         } catch (e) { fail(e); }
@@ -534,7 +537,8 @@
       button(t('Run now'), async () => { try { BF.toast((await post('/api/payloads/autoload/run')).message); } catch (e) { fail(e); } })]);
     put(scroll, h('div', { class: 'sx-panel' },
       h('label', { for: 'sx-al-on' }, enabled, t('Run this list when BFpilot starts')),
-      note(t('Payloads start {s} seconds after BFpilot opens; you can cancel here. The list runs once until the PS5 restarts, so reopening BFpilot does not start them again. If you use another autoloader, do not add the same payloads there too.', { s: 5 })),
+      h('div', { class: 'sx-form', style: 'margin:calc(10px * var(--ts)) 0' }, h('label', { for: 'sx-al-wait' }, t('Wait before starting'), wait, t('seconds'))),
+      note(t('During the wait you can cancel here. The list runs once until the PS5 restarts, so reopening BFpilot does not start the payloads again. If you use another autoloader, do not add the same payloads there too.')),
       a.config_error ? warn(a.config_error) : null),
     status, rows,
     h('div', { class: 'sx-form' }, pick, button(t('Add to the list'), () => {
@@ -697,10 +701,10 @@
       const summary = h('div', { class: 'sx-panel' }, h('h3', { text: t('Installed') }), empty(t('Loading…')));
       const top = h('div', { class: 'sx-panel' }, h('h3', { text: t('Biggest files') }), empty(t('Loading…')));
       const scroll = paneParts(f.pane, [h('h3', { text: t('Overview') })]);
-      const ntfs = h('div', { class: 'sx-panel', style: 'margin-top:12px' }), found = h('div', { class: 'sx-rows' });
+      const ntfs = h('div', { class: 'sx-panel', style: 'margin-top:calc(12px * var(--ts))' }), found = h('div', { class: 'sx-rows' });
       put(ntfs, h('div', { class: 'sx-bar-top' }, h('h3', { text: t('Windows (NTFS) USB drives') }), button(t('Look for NTFS drives'), findNtfs)),
         found, note(t('These drives can be read and copied from. BFpilot does not write to them.')));
-      put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:12px' }, summary, top), ntfs);
+      put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:calc(12px * var(--ts))' }, summary, top), ntfs);
       placesReady.then(list => put(driveGrid, ...drives(list).map(driveCard))).catch(e => put(driveGrid, warn(e.message)));
       titlesReady.then(list => {
         const by = { app: 0, patch: 0, addcont: 0 };
@@ -709,13 +713,13 @@
           h('dt', { text: t('Games and apps') }), h('dd', { text: String(by.app) }),
           h('dt', { text: t('Updates') }), h('dd', { text: String(by.patch) }),
           h('dt', { text: t('Add-ons') }), h('dd', { text: String(by.addcont) })),
-          h('div', { class: 'sx-form', style: 'margin-top:12px' }, button(t('Show games and apps'), () => f.nav.querySelector('[data-view="titles"]').click())));
+          h('div', { class: 'sx-form', style: 'margin-top:calc(12px * var(--ts))' }, button(t('Show games and apps'), () => f.nav.querySelector('[data-view="titles"]').click())));
       }).catch(e => put(summary, warn(e.message)));
       try {
         const d = await get('/api/storage/largest?' + new URLSearchParams({ root: '/', kind: 'files', type: 'all', limit: 6 }));
         await titlesReady.catch(() => {});
         put(top, h('h3', { text: t('Biggest files') }), bigRows(d.results, 'files'),
-          h('div', { class: 'sx-form', style: 'margin-top:10px' }, button(t('See more'), () => f.nav.querySelector('[data-view="files"]').click())));
+          h('div', { class: 'sx-form', style: 'margin-top:calc(10px * var(--ts))' }, button(t('See more'), () => f.nav.querySelector('[data-view="files"]').click())));
       } catch (e) { put(top, h('h3', { text: t('Biggest files') }), indexProblem(e)); }
     }
     function indexProblem(e) {
@@ -832,9 +836,43 @@
     const fanBox = h('div', { class: 'sx-panel' });
     const temps = h('dl', { class: 'sx-kv' });
     const dnsBox = h('div', { class: 'sx-panel' });
+    const textBox = h('div', { class: 'sx-panel' }), noticeBox = h('div', { class: 'sx-panel' });
+    const info = h('dl', { class: 'sx-kv' }), cacheSize = h('strong');
     const scroll = paneParts(f.pane, [h('h2', { text: t('Settings'), style: 'margin:0' })]);
-    put(scroll, h('div', { class: 'sx-grid' }, fanBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures and fan') }), temps,
-      note(t('The PS5 does not name its GPU sensor. BFpilot shows the one that follows the GPU closest.'))), dnsBox,
+    function drawText() {
+      put(textBox, h('h3', { text: t('Text size') }),
+        chips(t('Text size'), [['normal', t('Normal')], ['large', t('Large')], ['xlarge', t('Extra large')]], window.BFText.get(), async (size) => {
+          window.BFText.set(size);
+          drawText();
+          const picked = textBox.querySelector('[aria-pressed="true"]');
+          picked.focus({ preventScroll: true });
+          picked.scrollIntoView({ block: 'nearest' });
+          if (!document.documentElement.classList.contains('ps5')) return;
+          try { await post('/api/settings/prefs', { text_size: size }); } catch (e) { fail(e); }
+        }), h('div', { style: 'height:calc(8px * var(--ts))' }),
+        note(t('Only for this device. Your TV, PC and phone each keep their own size.')));
+    }
+    async function drawInfo() {
+      let c;
+      try { c = await get('/api/settings/console'); } catch (e) { return; }
+      const up = c.uptime_s, min = Math.floor(up / 60) % 60, hours = Math.floor(up / 3600) % 24, days = Math.floor(up / 86400);
+      const facts = [[t('Firmware'), c.firmware], [t('Model'), c.model],
+        [t('Address'), c.ip && `${c.ip}:${location.port || 80}`],
+        [t('PS5 on for'), up >= 0 && (days ? t('{d} d {h} h', { d: days, h: hours }) : hours ? t('{h} h {m} min', { h: hours, m: min }) : t('{m} min', { m: min }))],
+        [t('BFpilot memory'), c.memory && `${(c.memory / 1048576).toFixed(1)} MB`]];
+      put(info, ...facts.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v || '—' })]));
+      cacheSize.textContent = c.cache ? BF.shortSize(c.cache) : t('empty');
+    }
+    drawText();
+    put(scroll, h('div', { class: 'sx-grid' }, textBox, noticeBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures and fan') }), temps,
+      note(t('The PS5 does not name its GPU sensor. BFpilot shows the one that follows the GPU closest.'))),
+      h('div', { class: 'sx-panel' }, h('h3', { text: t('Console') }), info), fanBox, dnsBox,
+      h('div', { class: 'sx-panel' }, h('h3', { text: t('Cache') }),
+        h('div', { class: 'sx-form' }, button(t('Clear cache'), async () => {
+          try { BF.toast((await post('/api/settings/cache/clear')).message); } catch (e) { fail(e); }
+          drawInfo();
+        }), cacheSize), h('div', { style: 'height:calc(8px * var(--ts))' }),
+        note(t('Saved payload catalogs and GitHub lists. They download again when you open them. Your files, payloads and settings stay.'))),
       h('div', { class: 'sx-panel' }, h('h3', { text: t('About') }),
         note(t('BFpilot is MIT-licensed homebrew. Payload catalog from PLK\'s payload mirror; GitHub download from Payload Manager+ (ItsBlurf); fan device facts from drakmor\'s fan_target; HTTPS by curl and Mbed TLS with Mozilla\'s CA list. Full credits are in NOTICE.md.')))));
     let drawn = false, input, atStart, dnsCheck, dnsLast;
@@ -870,14 +908,14 @@
         input = h('input', { type: 'number', min: fan.min, max: fan.stock || 91, value: fan.saved_target || Math.max(fan.min, (fan.stock || 91) - 10), 'aria-label': t('Target in °C') });
         atStart = h('input', { type: 'checkbox', id: 'sx-fan-start', checked: fan.apply_at_start });
         put(fanBox, h('h3', { text: t('Fan target') }), status,
-          h('div', { class: 'sx-form', style: 'margin-top:12px' }, h('label', {}, t('Target °C'), input),
+          h('div', { class: 'sx-form', style: 'margin-top:calc(12px * var(--ts))' }, h('label', {}, t('Target °C'), input),
             button(t('Apply'), async () => {
               if (!confirm(t('Set the fan target to {n} °C?', { n: input.value }))) return;
               try { BF.toast((await post('/api/settings/fan', { target: input.value, enabled: 1, apply_at_start: atStart.checked ? 1 : 0 })).message); tick(); } catch (e) { fail(e); }
             }, 'primary'),
             button(t('Turn off'), async () => { try { BF.toast((await post('/api/settings/fan', { enabled: 0 })).message); tick(); } catch (e) { fail(e); } }),
             button(t('Restore default'), async () => { try { BF.toast((await post('/api/settings/fan/restore')).message); tick(); } catch (e) { fail(e); } })),
-          h('div', { class: 'sx-form', style: 'margin-top:10px' }, h('label', { for: 'sx-fan-start' }, atStart, t('Apply when BFpilot starts'))),
+          h('div', { class: 'sx-form', style: 'margin-top:calc(10px * var(--ts))' }, h('label', { for: 'sx-fan-start' }, atStart, t('Apply when BFpilot starts'))),
           note(t('The fan speeds up sooner when the target is lower. Allowed: {min}–{max} °C (never above the console default). The console resets the value when games start; while this is on, BFpilot sets it again.', { min: fan.min, max: fan.stock || '?' })));
         if (!fan.supported) fanBox.append(warn(t('The fan device is not available on this console or firmware.')));
       } else {
@@ -885,8 +923,20 @@
       }
     }
     const alive = viewAlive();
-    await tick();
-    if (alive()) every(2000, tick);
+    const [prefs] = await Promise.all([get('/api/settings/prefs').catch(() => null), drawInfo(), tick()]);
+    if (!alive()) return;
+    if (prefs) {
+      const on = h('input', { type: 'checkbox', id: 'sx-notify', checked: prefs.notify_jobs });
+      on.addEventListener('change', async () => {
+        try { await post('/api/settings/prefs', { notify_jobs: on.checked ? 1 : 0 }); BF.toast(t('Saved')); }
+        catch (e) { on.checked = !on.checked; fail(e); }
+      });
+      put(noticeBox, h('h3', { text: t('PS5 notifications') }), h('label', { for: 'sx-notify' }, on, t('Tell me when a long job finishes')),
+        h('div', { style: 'height:calc(8px * var(--ts))' }),
+        note(t('Copying, moving, deleting, extracting and payload downloads that take 15 seconds or more, and autoload.')));
+    } else noticeBox.remove();
+    every(2000, tick);
+    every(30000, drawInfo);
   }
 
   /* ================================================================ shell */
@@ -913,7 +963,7 @@
     if (!host) return;
     const page = host.querySelector('.sx-page');
     if (!page) return;
-    if (window.innerWidth <= 760) { page.style.height = ''; return; }
+    if (document.documentElement.classList.contains('w-nav')) { page.style.height = ''; return; }
     const top = page.getBoundingClientRect().top + window.scrollY;
     const pad = parseFloat(getComputedStyle(host).paddingBottom) || 0;
     const height = Math.max(320, window.innerHeight - top - pad);

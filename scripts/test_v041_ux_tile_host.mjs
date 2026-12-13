@@ -24,7 +24,8 @@ const pathOps = read('src/path_ops.c')
 const versionH = read('src/version.h')
 
 // --- Action bar: compact at desktop, wraps at the responsive breakpoint ---
-assert(/\.actions\s*\{[^}]*flex-wrap:\s*nowrap/s.test(html), 'desktop actions stay on one row')
+// They wrap when they do not fit: a nowrap bar slid under the Transfer panel.
+assert(/\.actions\s*\{[^}]*flex-wrap:\s*wrap/s.test(html), 'actions never slide under the next panel')
 assert(!/\.actions\s*\{[^}]*overflow-x:\s*auto/s.test(html), 'no overflow-x auto on .actions')
 const mediaActions = html.match(/@media[^{]+\{[\s\S]*?\.actions\s*\{([^}]*)\}/)
 if (mediaActions) {

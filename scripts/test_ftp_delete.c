@@ -1,6 +1,7 @@
 /* Exercise the file-manager delete admission and worker against a fixture FTP server. */
 #include <assert.h>
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 
 static int response_status;
 void bfpilot_log(const char *format, ...) { (void)format; }

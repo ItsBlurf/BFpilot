@@ -14,6 +14,7 @@ static int test_linkat(int from_dir, const char *from, int to_dir, const char *t
 #define fsync test_fsync
 #define bfpilot_fs_linkat test_linkat
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 #undef bfpilot_fs_linkat
 #undef fsync
 

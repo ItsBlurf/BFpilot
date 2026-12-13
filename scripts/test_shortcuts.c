@@ -15,6 +15,7 @@ static char records_path[128], staging_path[128];
 #define BFPILOT_SHORTCUTS_PATH records_path
 #define BFPILOT_SHORTCUTS_TMP staging_path
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 
 static const char share[] = "/smb/1234567890abcdef/Share/";
 static _Thread_local int status;

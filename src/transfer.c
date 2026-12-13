@@ -26,6 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "app_settings.h"
 #include "diag.h"
 #include "notify.h"
 #include "archive_worker.h"
@@ -550,6 +551,19 @@ job_reset(const char *verb) {
 }
 
 
+/* PS5 notification for work that runs on the console by itself. Uploads and
+ * downloads have the sending or receiving device in front of the user. */
+static void
+job_notice(const char *verb, int rc, const char *detail, long elapsed_ms) {
+  const char *what = !strcmp(verb, "copy") ? "Copy" : !strcmp(verb, "move") ? "Move" :
+      !strcmp(verb, "delete") ? "Delete" : NULL;
+  if(!what) return;
+  char title[48];
+  snprintf(title, sizeof(title), "%s %s", what, rc ? "failed" : "finished");
+  bfpilot_notify_job(title, detail, elapsed_ms);
+}
+
+
 static void
 job_end(int rc, const char *err) {
   int saved_errno = errno;
@@ -576,7 +590,13 @@ job_end(int rc, const char *err) {
               g_job.source_dev, g_job.destination_dev, g_job.current,
               err ? err : "");
   atomic_store(&g_job.last_rc, rc);
-  if(!atomic_load(&g_job.batch_running)) atomic_store(&g_job.busy, 0);
+  if(atomic_load(&g_job.batch_running)) return; /* the batch reports once */
+  char verb[sizeof(g_job.verb)], name[256];
+  int cancelled = atomic_load(&g_job.cancel);
+  snprintf(verb, sizeof(verb), "%s", g_job.verb);
+  snprintf(name, sizeof(name), "%s", rc ? g_job.error : path_basename(g_job.source));
+  atomic_store(&g_job.busy, 0);
+  if(!cancelled) job_notice(verb, rc, name, elapsed_ms);
 }
 
 

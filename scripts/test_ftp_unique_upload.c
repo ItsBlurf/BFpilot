@@ -1,6 +1,7 @@
 /* Run against an owned FTP fixture serving /media with one existing.bin. */
 #include <assert.h>
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 
 static int response_status, drop_response;
 static char response[4096];

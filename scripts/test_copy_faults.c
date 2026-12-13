@@ -3,6 +3,7 @@
 static int test_statvfs(const char *path, struct statvfs *vfs);
 #define statvfs(path, vfs) test_statvfs(path, vfs)
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 #undef statvfs
 #ifdef BFPILOT_NATIVE_TEST
 #include <ps5/payload.h>

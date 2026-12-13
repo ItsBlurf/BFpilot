@@ -1,6 +1,7 @@
 /* Exercise ordinary editor requests against an owned FTP fixture. */
 #include <assert.h>
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 
 static int response_status;
 static char response[4096];

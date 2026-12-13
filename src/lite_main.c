@@ -28,6 +28,7 @@
 #include "diag.h"
 #include "listener_start.h"
 #include "notify.h"
+#include "app_settings.h"
 #include "paths.h"
 #include "search.h"
 #include "tile_bootstrap.h"
@@ -65,25 +66,8 @@
 
 static void
 detect_lan_ip(char *out, size_t out_size) {
-  struct ifaddrs *ifaddr = NULL;
-
-  snprintf(out, out_size, "<PS5_IP>");
-  if(getifaddrs(&ifaddr) != 0) return;
-
-  for(struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next) {
-    if(!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
-    if(ifa->ifa_flags & IFF_LOOPBACK) continue;
-
-    struct sockaddr_in *sa = (struct sockaddr_in *)ifa->ifa_addr;
-    const char *ip = inet_ntop(AF_INET, &sa->sin_addr, out, out_size);
-    if(ip && strncmp(out, "169.254.", 8) != 0) {
-      freeifaddrs(ifaddr);
-      return;
-    }
-  }
-
-  freeifaddrs(ifaddr);
-  snprintf(out, out_size, "<PS5_IP>");
+  bfpilot_lan_ip(out, out_size);
+  if(!out[0]) snprintf(out, out_size, "<PS5_IP>");
 }
 
 

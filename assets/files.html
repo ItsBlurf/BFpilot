@@ -7,6 +7,33 @@
   <title>BFpilot</title>
   <script type="text/javascript">
     if (/PlayStation/i.test(navigator.userAgent)) document.documentElement.classList.add('ps5');
+    /* Text size of this device. Applied before the first paint. --ts scales
+     * text, controls, rows and columns together, like a closer screen. */
+    window.BFText = (function () {
+      var KEY = 'bfpilot:text-size:v1', SIZES = { normal: 1, large: 1.2, xlarge: 1.4 };
+      var root = document.documentElement, size = 'normal';
+      try { size = localStorage.getItem(KEY) || size; } catch (err) {}
+      if (!SIZES[size]) size = 'normal';
+      function layout() {
+        var width = window.innerWidth / SIZES[size];
+        [['w-mid', 1240], ['w-head', 1000], ['w-nav', 760], ['w-small', 700], ['w-tiny', 330]].forEach(function (rule) {
+          if (width <= rule[1]) root.classList.add(rule[0]); else root.classList.remove(rule[0]);
+        });
+      }
+      root.setAttribute('data-text', size);
+      layout();
+      window.addEventListener('resize', layout);
+      return {
+        get: function () { return size; },
+        set: function (next) {
+          if (!SIZES[next] || next === size) return;
+          size = next;
+          try { localStorage.setItem(KEY, size); } catch (err) {}
+          root.setAttribute('data-text', size);
+          window.dispatchEvent(new Event('resize')); // row heights, legend and section height follow
+        }
+      };
+    })();
   </script>
   <style>
     :root {
@@ -27,7 +54,11 @@
       --shadow: rgba(0, 0, 0, 0.45);
       --focus: rgba(94, 224, 170, 0.24);
       --file-row-height: 43px;
+      --ts: 1;
     }
+    /* Row heights stay plain numbers: the virtual list reads them. */
+    html[data-text="large"] { --ts: 1.2; --file-row-height: 52px; }
+    html[data-text="xlarge"] { --ts: 1.4; --file-row-height: 60px; }
 
     * {
       box-sizing: border-box;
@@ -35,20 +66,20 @@
     #smb-form label { display:block; }
     #smb-form input:not([type="checkbox"]), #smb-form select,
     #archive-form input:not([type="checkbox"]), #archive-form select {
-      display:block; margin-top:5px; width:100%; min-width:0; min-height:36px; padding:7px 9px;
+      display:block; margin-top:calc(5px * var(--ts)); width:100%; min-width:0; min-height:calc(36px * var(--ts)); padding:calc(7px * var(--ts)) calc(9px * var(--ts));
       color:var(--ink); background:var(--paper); border:1px solid #3b4d60;
       border-radius:4px; font:inherit;
     }
     #smb-form [hidden] { display:none !important; }
-    #smb-options { display:grid;gap:12px; }
+    #smb-options { display:grid;gap:calc(12px * var(--ts)); }
     #smb-message { margin:0;overflow-wrap:anywhere; }
     #archive-overlay [hidden], #job-results[hidden] { display:none !important; }
     #results-overlay[hidden] { display:none !important; }
-    #results-cards article { border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere; }
-    #results-cards h3 { margin:0 0 8px; }
-    #results-cards p { margin:5px 0;color:#b5c3d0; }
-    #archive-results article { padding:10px 0;border-bottom:1px solid #344655;overflow-wrap:anywhere; }
-    #archive-results p { margin:4px 0;color:#b5c3d0; }
+    #results-cards article { border-top:1px solid var(--line);padding:calc(12px * var(--ts)) 0;overflow-wrap:anywhere; }
+    #results-cards h3 { margin:0 0 calc(8px * var(--ts)); }
+    #results-cards p { margin:calc(5px * var(--ts)) 0;color:#b5c3d0; }
+    #archive-results article { padding:calc(10px * var(--ts)) 0;border-bottom:1px solid #344655;overflow-wrap:anywhere; }
+    #archive-results p { margin:calc(4px * var(--ts)) 0;color:#b5c3d0; }
 
     html,
     body {
@@ -57,7 +88,7 @@
       margin: 0;
       background: var(--paper);
       color: var(--ink);
-      font: 14px/1.35 Arial, Helvetica, sans-serif;
+      font: calc(14px * var(--ts))/1.35 Arial, Helvetica, sans-serif;
       letter-spacing: 0;
       -webkit-text-size-adjust: 100%;
       text-size-adjust: 100%;
@@ -74,12 +105,12 @@
     }
 
     button {
-      min-height: 34px;
+      min-height: calc(34px * var(--ts));
       border: 1px solid var(--line);
       border-radius: 6px;
       background: var(--panel-2);
       color: var(--ink);
-      padding: 0 11px;
+      padding: 0 calc(11px * var(--ts));
       cursor: pointer;
       white-space: nowrap;
     }
@@ -129,18 +160,18 @@
     }
 
     .top-inner {
-      width: min(1600px, 100%);
+      width: min(calc(1600px * var(--ts)), 100%);
       margin: 0 auto;
-      padding: 10px 14px;
+      padding: calc(10px * var(--ts)) calc(14px * var(--ts));
       display: grid;
       grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto;
-      gap: 12px;
+      gap: calc(12px * var(--ts));
       align-items: center;
     }
 
     .brand {
-      width: 46px;
-      height: 46px;
+      width: calc(46px * var(--ts));
+      height: calc(46px * var(--ts));
       display: block;
       border-radius: 8px;
       object-fit: cover;
@@ -153,22 +184,22 @@
 
     .title > h1 {
       display: block;
-      font-size: 18px;
+      font-size: calc(18px * var(--ts));
       margin: 0;
     }
 
     .title > span {
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
     }
 
     .storage-summary {
-      margin-top: 3px;
+      margin-top: calc(3px * var(--ts));
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: calc(8px * var(--ts));
       color: var(--muted);
-      font-size: 11px;
+      font-size: calc(11px * var(--ts));
       line-height: 1.3;
     }
 
@@ -196,21 +227,21 @@
     }
 
     .status {
-      min-height: 30px;
+      min-height: calc(30px * var(--ts));
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: calc(8px * var(--ts));
       border: 1px solid var(--line);
       border-radius: 6px;
       background: var(--soft);
-      padding: 0 10px;
+      padding: 0 calc(10px * var(--ts));
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
     }
 
     .dot {
-      width: 8px;
-      height: 8px;
+      width: calc(8px * var(--ts));
+      height: calc(8px * var(--ts));
       border-radius: 999px;
       background: #566575;
     }
@@ -220,12 +251,12 @@
     }
 
     .shell {
-      width: min(1600px, 100%);
+      width: min(calc(1600px * var(--ts)), 100%);
       margin: 0 auto;
-      padding: 14px;
+      padding: calc(14px * var(--ts));
       display: grid;
-      grid-template-columns: 174px minmax(0, 1fr) 316px;
-      gap: 12px;
+      grid-template-columns: calc(174px * var(--ts)) minmax(0, 1fr) calc(316px * var(--ts));
+      gap: calc(12px * var(--ts));
       min-height: 0;
     }
 
@@ -241,22 +272,22 @@
     }
 
     .rail {
-      padding: 10px;
+      padding: calc(10px * var(--ts));
       align-self: start;
       display: grid;
-      gap: 8px;
+      gap: calc(8px * var(--ts));
       overflow: hidden;
     }
 
     .rail-list,
     .rail-tools {
       display: grid;
-      gap: 6px;
+      gap: calc(6px * var(--ts));
     }
 
     .rail-title {
       color: var(--muted);
-      font-size: 11px;
+      font-size: calc(11px * var(--ts));
       font-weight: 700;
       letter-spacing: 0.04em;
       text-transform: uppercase;
@@ -269,8 +300,8 @@
       text-align: left;
       background: var(--soft);
       white-space: normal;
-      padding: 6px 10px;
-      min-height: 34px;
+      padding: calc(6px * var(--ts)) calc(10px * var(--ts));
+      min-height: calc(34px * var(--ts));
     }
 
     .rail button.active {
@@ -291,7 +322,7 @@
       display: block;
       margin-top: 1px;
       color: var(--muted);
-      font-size: 10.5px;
+      font-size: calc(10.5px * var(--ts));
       font-weight: 400;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -299,11 +330,12 @@
     }
 
     .browser {
-      min-height: 650px;
+      min-height: calc(650px * var(--ts));
       /* A finite viewport is required: an auto-sized virtual scroller grows
        * to its full spacer height and defeats virtualization on large trees. */
-      height: calc(100vh - 150px);
+      height: calc(100vh - 150px * var(--ts));
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto auto auto auto minmax(0, 1fr);
       overflow: hidden;
     }
@@ -311,39 +343,39 @@
     .pathbar {
       display: grid;
       grid-template-columns: auto minmax(0, 1fr) auto auto;
-      gap: 8px;
-      padding: 10px;
+      gap: calc(8px * var(--ts));
+      padding: calc(10px * var(--ts));
       border-bottom: 1px solid var(--line);
       background: var(--soft);
     }
 
     .path {
       width: 100%;
-      height: 34px;
+      height: calc(34px * var(--ts));
       border: 1px solid var(--line);
       border-radius: 6px;
       background: #0c1219;
       color: var(--ink);
-      padding: 0 10px;
+      padding: 0 calc(10px * var(--ts));
       font-family: Consolas, Menlo, monospace;
     }
 
     .searchbar {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto auto auto auto auto minmax(170px, auto);
-      gap: 8px;
-      padding: 9px 10px;
+      grid-template-columns: minmax(0, 1fr) auto auto auto auto auto minmax(calc(170px * var(--ts)), auto);
+      gap: calc(8px * var(--ts));
+      padding: calc(9px * var(--ts)) calc(10px * var(--ts));
       border-bottom: 1px solid var(--line);
       background: #0d141c;
     }
 
     .search-status {
       min-width: 0;
-      min-height: 34px;
+      min-height: calc(34px * var(--ts));
       display: inline-flex;
       align-items: center;
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -352,50 +384,51 @@
     .folder-filter {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: calc(6px * var(--ts));
       min-width: 0;
-      flex: 1 1 200px;
-      max-width: 280px;
+      flex: 1 1 calc(200px * var(--ts));
+      max-width: calc(280px * var(--ts));
     }
 
     .folder-filter[hidden] { display: none; }
 
     .folder-filter .path {
-      min-width: 0;
-      height: 32px;
+      flex: 1 1 auto;
+      min-width: calc(110px * var(--ts));
+      height: calc(32px * var(--ts));
     }
 
     .folder-filter-empty {
-      padding: 0 12px;
+      padding: 0 calc(12px * var(--ts));
       color: var(--muted);
     }
 
     .actions {
       display: flex;
       position: relative;
-      flex-wrap: nowrap;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
+      gap: calc(6px * var(--ts));
       overflow: visible;
-      padding: 8px 10px;
+      padding: calc(8px * var(--ts)) calc(10px * var(--ts));
       border-bottom: 1px solid var(--line);
       background: #0a0f15;
     }
 
     .actions button {
-      min-height: 32px;
-      padding: 0 9px;
-      font-size: 13px;
+      min-height: calc(32px * var(--ts));
+      padding: 0 calc(9px * var(--ts));
+      font-size: calc(13px * var(--ts));
       flex: 0 0 auto;
     }
 
     .action-group {
       display: inline-flex;
-      flex-wrap: nowrap;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 6px;
-      padding-right: 8px;
-      margin-right: 2px;
+      gap: calc(6px * var(--ts));
+      padding-right: calc(8px * var(--ts));
+      margin-right: calc(2px * var(--ts));
       border-right: 1px solid var(--line);
     }
 
@@ -405,8 +438,8 @@
     }
 
     .download-options {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 0 8px; margin: 0 2px; border-left: 1px solid #536171; border-right: 1px solid #536171;
+      display: inline-flex; align-items: center; gap: calc(6px * var(--ts));
+      padding: 0 calc(8px * var(--ts)); margin: 0 calc(2px * var(--ts)); border-left: 1px solid #536171; border-right: 1px solid #536171;
     }
     .download-options[hidden] { display: none; }
     .context-actions[hidden] {
@@ -416,20 +449,21 @@
     .action-menu {
       position: relative;
       flex: 0 0 auto;
+      margin-left: auto; /* its panel opens to the left */
     }
 
     .action-menu summary {
-      min-height: 32px;
+      min-height: calc(32px * var(--ts));
       display: inline-flex;
       align-items: center;
       border: 1px solid var(--line);
       border-radius: 6px;
       background: var(--panel-2);
       color: var(--ink);
-      padding: 0 10px;
+      padding: 0 calc(10px * var(--ts));
       cursor: pointer;
       list-style: none;
-      font-size: 13px;
+      font-size: calc(13px * var(--ts));
     }
 
     .action-menu summary::-webkit-details-marker {
@@ -442,17 +476,17 @@
 
     .action-menu-panel {
       position: absolute;
-      top: 38px;
+      top: calc(38px * var(--ts));
       right: 0;
       z-index: 8;
-      width: 188px;
+      width: calc(188px * var(--ts));
       display: grid;
-      gap: 5px;
+      gap: calc(5px * var(--ts));
       border: 1px solid var(--line);
       border-radius: 7px;
       background: #0b1118;
       box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
-      padding: 7px;
+      padding: calc(7px * var(--ts));
     }
 
     .action-menu-panel button {
@@ -463,9 +497,9 @@
 
     .upload-drop {
       display: none;
-      margin: 0 12px 12px;
-      padding: 12px;
-      min-height: 44px;
+      margin: 0 calc(12px * var(--ts)) calc(12px * var(--ts));
+      padding: calc(12px * var(--ts));
+      min-height: calc(44px * var(--ts));
       border: 1px dashed #465b70;
       border-radius: 8px;
       color: var(--muted);
@@ -489,17 +523,17 @@
     }
 
     .count {
-      min-width: 78px;
-      min-height: 32px;
+      min-width: calc(78px * var(--ts));
+      min-height: calc(32px * var(--ts));
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      padding: 0 8px;
+      padding: 0 calc(8px * var(--ts));
       border: 1px solid var(--line);
       border-radius: 6px;
       background: #0d141c;
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       white-space: nowrap;
       flex: 0 0 auto;
     }
@@ -507,8 +541,8 @@
     .file-head,
     .file-row {
       display: grid;
-      grid-template-columns: 28px 42px minmax(0, 1fr) 74px 82px 112px 74px;
-      gap: 8px;
+      grid-template-columns: calc(28px * var(--ts)) calc(42px * var(--ts)) minmax(0, 1fr) calc(74px * var(--ts)) calc(82px * var(--ts)) calc(112px * var(--ts)) calc(74px * var(--ts));
+      gap: calc(8px * var(--ts));
       align-items: center;
     }
 
@@ -533,7 +567,7 @@
 
     .sort-head.active::after {
       content: attr(data-arrow);
-      margin-left: 4px;
+      margin-left: calc(4px * var(--ts));
       color: var(--mint-2);
     }
 
@@ -541,12 +575,12 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 28px;
+      width: calc(28px * var(--ts));
     }
 
     .chk-col input[type="checkbox"] {
-      width: 18px;
-      height: 18px;
+      width: calc(18px * var(--ts));
+      height: calc(18px * var(--ts));
       margin: 0;
       cursor: pointer;
       accent-color: var(--mint);
@@ -556,12 +590,12 @@
       position: sticky;
       top: 0;
       z-index: 1;
-      min-height: 34px;
-      padding: 0 12px;
+      min-height: calc(34px * var(--ts));
+      padding: 0 calc(12px * var(--ts));
       background: var(--panel-2);
       border-bottom: 1px solid var(--line);
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       font-weight: 700;
     }
 
@@ -573,7 +607,7 @@
     .file-row {
       height: var(--file-row-height);
       min-height: var(--file-row-height);
-      padding: 0 12px;
+      padding: 0 calc(12px * var(--ts));
       border-bottom: 1px solid #202a36;
       cursor: default;
       user-select: none;
@@ -582,31 +616,39 @@
     /* Sony's desktop-size WebCard benefits from compact controls without page
        zoom. Keep the row metric shared with virtual scrolling and navigation. */
     html.ps5 { --file-row-height: 36px; }
-    .ps5 body { font-size: 12px; }
-    .ps5 button, .ps5 input { min-height: 30px; }
-    .ps5 .shell { grid-template-columns: 150px minmax(0, 1fr) 272px; padding: 10px; gap: 10px; }
-    .ps5 .brand { width: 38px; height: 38px; }
-    .ps5 .title > h1 { font-size: 16px; }
-    .ps5 .chk-col input { width: 16px; height: 16px; min-height: 0; }
+    html.ps5[data-text="large"] { --file-row-height: 43px; }
+    html.ps5[data-text="xlarge"] { --file-row-height: 50px; }
+    /* The TV page is short (1540x700): the list ends where the legend begins,
+     * and a longer Transfer panel scrolls by itself. */
+    .ps5 { --files-height: calc(100vh - var(--top-height, 90px) - max(38px, var(--legend-clear, 0px)) - 8px - 20px * var(--ts)); }
+    .ps5 .browser { height: var(--files-height); min-height: calc(330px * var(--ts)); }
+    .ps5 .target, .ps5 .rail { max-height: var(--files-height); overflow: auto; }
+    .ps5.w-mid .target, .ps5.w-mid .rail { max-height: none; }
+    html[data-text="xlarge"].w-mid .top-inner { padding-top: calc(5px * var(--ts)); padding-bottom: calc(5px * var(--ts)); }
+    html[data-text="xlarge"].w-mid .pathbar, html[data-text="xlarge"].w-mid .searchbar, html[data-text="xlarge"].w-mid .actions { padding-top: calc(4px * var(--ts)); padding-bottom: calc(4px * var(--ts)); }
+    .ps5 body { font-size: calc(12px * var(--ts)); }
+    .ps5 button, .ps5 input { min-height: calc(30px * var(--ts)); }
+    .ps5 .shell { grid-template-columns: calc(150px * var(--ts)) minmax(0, 1fr) calc(272px * var(--ts)); padding: calc(10px * var(--ts)); gap: calc(10px * var(--ts)); }
+    .ps5 .brand { width: calc(38px * var(--ts)); height: calc(38px * var(--ts)); }
+    .ps5 .title > h1 { font-size: calc(16px * var(--ts)); }
+    .ps5 .chk-col input { width: calc(16px * var(--ts)); height: calc(16px * var(--ts)); min-height: 0; }
 
     /* Sections (0.5.0): Files stays the default view; others load on first open. */
-    .sections { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; }
-    .sections button { min-height: 32px; padding: 0 12px; }
+    .sections { display: flex; gap: calc(4px * var(--ts)); flex-wrap: wrap; min-width: 0; }
+    .sections button { min-height: calc(32px * var(--ts)); padding: 0 calc(12px * var(--ts)); }
     .sections button[aria-selected="true"] {
       border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600;
     }
-    .sections .pad-hint { align-self: center; color: var(--muted); font-size: 11px; padding: 0 4px; }
-    .ps5 .sections button { min-height: 36px; padding: 0 14px; font-size: 15px; }
-    .ps5 .sections .pad-hint { font-size: 13px; }
-    .section-host { width: min(1600px, 100%); margin: 0 auto; padding: 14px; min-height: 0; }
-    .ps5 .section-host { padding: 10px; }
+    .sections .pad-hint { align-self: center; color: var(--muted); font-size: calc(11px * var(--ts)); padding: 0 calc(4px * var(--ts)); }
+    .ps5 .sections button { min-height: calc(36px * var(--ts)); padding: 0 calc(14px * var(--ts)); font-size: calc(15px * var(--ts)); }
+    .ps5 .sections .pad-hint { font-size: calc(13px * var(--ts)); }
+    .section-host { width: min(calc(1600px * var(--ts)), 100%); margin: 0 auto; padding: calc(14px * var(--ts)); min-height: 0; }
+    .ps5 .section-host { padding: calc(10px * var(--ts)); }
     .section-host[hidden], .shell[hidden], .controller-legend[hidden] { display: none !important; }
-    @media (max-width: 1240px) {
-      .ps5 .shell { grid-template-columns: 132px minmax(0, 1fr); }
-    }
-    @media (max-width: 700px) {
-      .ps5 .shell { grid-template-columns: minmax(0, 1fr); }
-    }
+    .w-mid.ps5 .shell { grid-template-columns: calc(132px * var(--ts)) minmax(0, 1fr); }
+    
+    .w-small.ps5 .shell { grid-template-columns: minmax(0, 1fr); }
+    
 
     .file-row:hover {
       background: #172231;
@@ -647,8 +689,8 @@
       border: 1px solid var(--line);
       background: var(--soft);
       color: var(--muted);
-      padding: 3px 0;
-      font-size: 11px;
+      padding: calc(3px * var(--ts)) 0;
+      font-size: calc(11px * var(--ts));
       font-weight: 700;
     }
 
@@ -668,7 +710,7 @@
 
     .muted-cell {
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
     }
 
     .file-row:hover .muted-cell,
@@ -689,28 +731,28 @@
 
     .target {
       align-self: start;
-      padding: 12px;
+      padding: calc(12px * var(--ts));
       display: grid;
-      gap: 9px;
+      gap: calc(9px * var(--ts));
     }
 
     .target h2 {
       margin: 0;
-      font-size: 15px;
+      font-size: calc(15px * var(--ts));
     }
 
     .target-hint {
-      margin: -2px 0 0;
+      margin: calc(-2px * var(--ts)) 0 0;
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       line-height: 1.4;
     }
 
     .transfer-section {
       display: grid;
-      gap: 8px;
+      gap: calc(8px * var(--ts));
       border-top: 1px solid var(--line);
-      padding-top: 10px;
+      padding-top: calc(10px * var(--ts));
     }
 
     .transfer-section:first-of-type {
@@ -722,26 +764,26 @@
       border: 1px solid var(--line);
       border-radius: 8px;
       background: #0c1219;
-      padding: 10px;
+      padding: calc(10px * var(--ts));
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       overflow-wrap: anywhere;
     }
 
     .clipboard-status strong {
       display: block;
-      margin-bottom: 3px;
+      margin-bottom: calc(3px * var(--ts));
       color: var(--ink);
-      font-size: 13px;
+      font-size: calc(13px * var(--ts));
     }
 
     .target-path {
-      height: 36px;
+      height: calc(36px * var(--ts));
       border: 1px solid var(--line);
       border-radius: 6px;
       background: #0c1219;
       color: var(--ink);
-      padding: 0 10px;
+      padding: 0 calc(10px * var(--ts));
       font-family: Consolas, Menlo, monospace;
     }
 
@@ -749,23 +791,23 @@
     .target-actions {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 8px;
+      gap: calc(8px * var(--ts));
     }
 
     .target-grid {
       display: grid;
       grid-template-columns: 1fr;
-      gap: 8px;
+      gap: calc(8px * var(--ts));
     }
 
     .target-grid button {
       background: var(--soft);
       min-width: 0;
-      padding: 7px 9px;
+      padding: calc(7px * var(--ts)) calc(9px * var(--ts));
       overflow-wrap: anywhere;
       white-space: normal;
       font-family: Consolas, Menlo, monospace;
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       line-height: 1.25;
     }
 
@@ -773,7 +815,7 @@
       display: block;
       color: var(--ink);
       font-family: Arial, Helvetica, sans-serif;
-      font-size: 13px;
+      font-size: calc(13px * var(--ts));
       font-weight: 700;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -782,30 +824,30 @@
 
     .target-meta {
       display: block;
-      margin-top: 2px;
+      margin-top: calc(2px * var(--ts));
       color: var(--muted);
       font-family: Consolas, Menlo, monospace;
-      font-size: 10.5px;
+      font-size: calc(10.5px * var(--ts));
       font-weight: 400;
       overflow-wrap: anywhere;
     }
 
     .detail {
-      min-height: 146px;
+      min-height: calc(146px * var(--ts));
       border: 1px solid var(--line);
       border-radius: 8px;
       background: #0c1219;
-      padding: 10px;
+      padding: calc(10px * var(--ts));
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       overflow: hidden;
     }
 
     .detail strong {
       display: block;
       color: var(--ink);
-      font-size: 13px;
-      margin-bottom: 6px;
+      font-size: calc(13px * var(--ts));
+      margin-bottom: calc(6px * var(--ts));
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -813,14 +855,14 @@
 
     .detail-grid {
       display: grid;
-      gap: 6px;
+      gap: calc(6px * var(--ts));
     }
 
     .detail-row {
       min-width: 0;
       display: grid;
-      grid-template-columns: 78px minmax(0, 1fr);
-      gap: 8px;
+      grid-template-columns: calc(78px * var(--ts)) minmax(0, 1fr);
+      gap: calc(8px * var(--ts));
       align-items: baseline;
     }
 
@@ -837,8 +879,8 @@
     }
 
     .detail-note {
-      margin-top: 7px;
-      padding-top: 7px;
+      margin-top: calc(7px * var(--ts));
+      padding-top: calc(7px * var(--ts));
       border-top: 1px solid #25313e;
       color: var(--muted);
     }
@@ -848,13 +890,13 @@
       left: 50%;
       bottom: calc(var(--legend-clear, 44px) + 10px);
       z-index: 10;
-      width: min(840px, calc(100% - 28px));
+      width: min(calc(840px * var(--ts)), calc(100% - 28px * var(--ts)));
       transform: translateX(-50%);
       display: none;
-      grid-template-columns: 110px minmax(0, 1fr) auto;
-      gap: 10px;
+      grid-template-columns: calc(110px * var(--ts)) minmax(0, 1fr) auto;
+      gap: calc(10px * var(--ts));
       align-items: center;
-      padding: 10px;
+      padding: calc(10px * var(--ts));
     }
 
     .job.show {
@@ -862,7 +904,7 @@
     }
 
     .meter {
-      height: 10px;
+      height: calc(10px * var(--ts));
       border: 1px solid var(--line);
       border-radius: 999px;
       overflow: hidden;
@@ -878,24 +920,24 @@
     .job-text {
       grid-column: 1 / -1;
       color: var(--muted);
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       overflow-wrap: anywhere;
       white-space: normal;
     }
 
     .toast {
       position: fixed;
-      right: 14px;
+      right: calc(14px * var(--ts));
       bottom: calc(var(--legend-clear, 44px) + 10px);
       z-index: 12;
-      max-width: min(460px, calc(100% - 28px));
+      max-width: min(calc(460px * var(--ts)), calc(100% - 28px * var(--ts)));
       opacity: 0;
       pointer-events: none;
       border: 1px solid var(--line);
       border-radius: 8px;
       background: var(--panel);
       box-shadow: 0 12px 28px var(--shadow);
-      padding: 10px 12px;
+      padding: calc(10px * var(--ts)) calc(12px * var(--ts));
     }
 
     .toast.show {
@@ -917,134 +959,130 @@
       display: none;
     }
 
-    @media (max-width: 1240px) {
-      .shell {
-        grid-template-columns: 132px minmax(0, 1fr);
-      }
-
-      .target {
-        grid-column: 1 / -1;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        align-items: start;
-      }
-
-      .target h2,
-      .detail {
-        grid-column: 1 / -1;
-      }
+    /* Narrow layouts. BFText sets w-mid (1240px), w-head (1000px), w-small (700px) and w-tiny (330px) from the
+     * page width divided by the text size, so larger text also gets them. */
+    .w-mid .shell {
+      grid-template-columns: calc(132px * var(--ts)) minmax(0, 1fr);
     }
 
-    @media (max-width: 700px) {
-      .top-inner {
-        grid-template-columns: auto minmax(0, 1fr) auto auto;
-      }
-      .brand { grid-row: 1; grid-column: 1; }
-      .title { grid-row: 1; grid-column: 2; }
-
-      #job-results { grid-row: 2; grid-column: 3 / -1; }
-      .sections { grid-row: 3; grid-column: 1 / -1; }
-
-      #view-logs {
-        grid-row: 1;
-        grid-column: 3;
-      }
-
-      #terminate-top {
-        grid-row: 1;
-        grid-column: 4;
-      }
-
-      .status {
-        grid-row: 2;
-        grid-column: 1 / 3;
-      }
-
-      .storage-summary span {
-        max-width: calc(100vw - 96px);
-      }
-
-      .shell {
-        grid-template-columns: 1fr;
-        padding: 10px;
-      }
-
-      .rail {
-        display: grid;
-      }
-
-      .rail button {
-        width: 100%;
-      }
-
-      .pathbar {
-        grid-template-columns: auto minmax(0, 1fr) auto;
-      }
-
-      .pathbar #refresh {
-        grid-column: 1 / -1;
-      }
-
-      .searchbar {
-        grid-template-columns: minmax(0, 1fr) auto auto;
-      }
-
-      .searchbar #search-rebuild,
-      .searchbar #search-cancel,
-      .searchbar #search-status {
-        grid-column: 1 / -1;
-      }
-
-      .actions {
-        flex-wrap: wrap;
-        gap: 5px;
-      }
-
-      .actions button {
-        min-height: 30px;
-        padding: 0 8px;
-        font-size: 12px;
-      }
-
-      .action-group {
-        width: 100%;
-        flex-wrap: wrap;
-        padding: 0 0 6px;
-        margin: 0;
-        border-right: 0;
-        border-bottom: 1px solid var(--line);
-      }
-
-      .file-head,
-      .file-row {
-        grid-template-columns: 28px 40px minmax(0, 1fr) 78px;
-      }
-
-      .file-head .type-kind,
-      .file-row .type-kind,
-      .file-head .mtime,
-      .file-row .mtime,
-      .file-head .mode,
-      .file-row .mode {
-        display: none;
-      }
-
-      .browser {
-        min-height: 540px;
-      }
-
-      .target {
-        grid-template-columns: 1fr;
-      }
-
-      .job {
-        grid-template-columns: 1fr auto;
-      }
-
-      .job .meter,
-      .job-text {
-        grid-column: 1 / -1;
-      }
+    .w-mid .target {
+      grid-column: 1 / -1;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      align-items: start;
     }
+
+    .w-mid .target h2, .w-mid .detail {
+      grid-column: 1 / -1;
+    }
+    
+
+    /* Header in two rows; drives keep one line each. */
+    .w-mid .storage-summary .storage-item-btn { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .w-head .top-inner { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; }
+    .w-head .sections { grid-row: 2; grid-column: 1 / -1; }
+    .w-small .top-inner {
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+    }
+    .w-small .brand { grid-row: 1; grid-column: 1; }
+    .w-small .title { grid-row: 1; grid-column: 2; }
+
+    .w-small #job-results { grid-row: 2; grid-column: 3 / -1; }
+    .w-small .sections { grid-row: 3; grid-column: 1 / -1; }
+
+    .w-small #view-logs {
+      grid-row: 1;
+      grid-column: 3;
+    }
+
+    .w-small #terminate-top {
+      grid-row: 1;
+      grid-column: 4;
+    }
+
+    .w-small .status {
+      grid-row: 2;
+      grid-column: 1 / 3;
+    }
+
+    .w-small .storage-summary span {
+      max-width: calc(100vw - 96px * var(--ts));
+    }
+
+    .w-small .shell {
+      grid-template-columns: 1fr;
+      padding: calc(10px * var(--ts));
+    }
+
+    .w-small .rail {
+      display: grid;
+    }
+
+    .w-small .rail button {
+      width: 100%;
+    }
+
+    .w-small .pathbar {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+
+    .w-small .pathbar #refresh {
+      grid-column: 1 / -1;
+    }
+
+    .w-small .searchbar {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+    }
+
+    .w-small .searchbar #search-rebuild, .w-small .searchbar #search-cancel, .w-small .searchbar #search-status {
+      grid-column: 1 / -1;
+    }
+
+    .w-small .actions {
+      flex-wrap: wrap;
+      gap: calc(5px * var(--ts));
+    }
+
+    .w-small .actions button {
+      min-height: calc(30px * var(--ts));
+      padding: 0 calc(8px * var(--ts));
+      font-size: calc(12px * var(--ts));
+    }
+
+    .w-small .action-group {
+      width: 100%;
+      flex-wrap: wrap;
+      padding: 0 0 calc(6px * var(--ts));
+      margin: 0;
+      border-right: 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .w-small .file-head, .w-small .file-row {
+      grid-template-columns: calc(28px * var(--ts)) calc(40px * var(--ts)) minmax(0, 1fr) calc(78px * var(--ts));
+    }
+
+    .w-small .file-head .type-kind, .w-small .file-row .type-kind, .w-small .file-head .mtime, .w-small .file-row .mtime, .w-small .file-head .mode, .w-small .file-row .mode {
+      display: none;
+    }
+
+    .w-tiny .file-head, .w-tiny .file-row { grid-template-columns: calc(28px * var(--ts)) calc(40px * var(--ts)) minmax(0, 1fr); }
+    .w-tiny .file-head .size, .w-tiny .file-row .size { display: none; }
+    .w-small .browser {
+      min-height: calc(540px * var(--ts));
+    }
+
+    .w-small .target {
+      grid-template-columns: 1fr;
+    }
+
+    .w-small .job {
+      grid-template-columns: 1fr auto;
+    }
+
+    .w-small .job .meter, .w-small .job-text {
+      grid-column: 1 / -1;
+    }
+    
     #image-overlay {
       display: none;
       position: fixed;
@@ -1054,7 +1092,7 @@
       height: 100%;
       background: rgba(0,0,0,0.9);
       z-index: 9999;
-      padding: 20px;
+      padding: calc(20px * var(--ts));
       box-sizing: border-box;
       flex-direction: column;
     }
@@ -1076,14 +1114,14 @@
       overflow-wrap: anywhere;
       text-align: left;
       align-items: center;
-      min-height: 22px;
-      padding: 1px 7px;
+      min-height: calc(22px * var(--ts));
+      padding: 1px calc(7px * var(--ts));
       margin: 0;
       border: 1px solid #232e39;
       border-radius: 4px;
       background: #0d141d;
       color: var(--muted);
-      font-size: 11px;
+      font-size: calc(11px * var(--ts));
       line-height: 1.3;
       cursor: pointer;
       transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
@@ -1100,7 +1138,7 @@
     }
     .storage-summary .storage-item-btn strong {
       color: var(--ink);
-      margin-right: 3px;
+      margin-right: calc(3px * var(--ts));
     }
     .storage-summary .storage-item-btn.active strong {
       color: #9ee6c4;
@@ -1114,8 +1152,8 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 18px;
-      padding: 6px 16px;
+      gap: calc(18px * var(--ts));
+      padding: calc(6px * var(--ts)) calc(16px * var(--ts));
       background: rgba(9, 13, 18, 0.94);
       backdrop-filter: blur(8px);
       border-top: 1px solid rgba(255, 255, 255, 0.08);
@@ -1124,7 +1162,7 @@
       left: 0;
       right: 0;
       z-index: 900;
-      font-size: 12px;
+      font-size: calc(12px * var(--ts));
       font-weight: 500;
       color: #a1a1aa;
       letter-spacing: -0.01em;
@@ -1135,7 +1173,7 @@
     .legend-item {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: calc(6px * var(--ts));
       cursor: default;
     }
 
@@ -1147,8 +1185,8 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 20px;
-      height: 20px;
+      width: calc(20px * var(--ts));
+      height: calc(20px * var(--ts));
       padding: 0;
       border-radius: 4px;
       background: #151c27;
@@ -1158,6 +1196,8 @@
     }
 
     .btn-ps5 svg {
+      width: calc(11px * var(--ts));
+      height: calc(11px * var(--ts));
       display: block;
       pointer-events: none;
     }
@@ -1330,8 +1370,8 @@
   <input id="ftp-unique-picker" type="file" hidden aria-label="File for server-generated FTP upload">
   <input id="folder-picker" class="hidden" type="file" multiple webkitdirectory directory>
   <iframe id="download-frame" class="hidden" title="File download"></iframe>
-  <div id="smb-overlay" role="dialog" aria-modal="true" aria-labelledby="smb-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:20px;overflow:auto;">
-    <form id="smb-form" style="max-width:520px;margin:20px auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:20px;display:grid;gap:12px;">
+  <div id="smb-overlay" role="dialog" aria-modal="true" aria-labelledby="smb-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
+    <form id="smb-form" style="max-width:calc(520px * var(--ts));margin:calc(20px * var(--ts)) auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:calc(20px * var(--ts));display:grid;gap:calc(12px * var(--ts));">
       <h2 id="smb-title">SMB Connections</h2>
       <label>Saved connection <select id="smb-record"><option value="">New connection</option></select></label>
       <label id="network-protocol-wrap" hidden>Connection type <select id="network-protocol"></select></label>
@@ -1349,7 +1389,7 @@
       </div>
       <p id="network-connection-note" class="muted"></p>
       <p id="smb-message" role="status" aria-live="polite"></p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;gap:calc(8px * var(--ts));flex-wrap:wrap;">
         <button type="submit" id="smb-save" class="primary">Save and Browse</button>
         <button type="button" id="network-test">Test Saved Connection</button>
         <button type="button" id="smb-remove" class="danger">Remove</button>
@@ -1357,8 +1397,8 @@
       </div>
     </form>
   </div>
-  <div id="results-overlay" role="dialog" aria-modal="true" aria-labelledby="results-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:20px;overflow:auto;">
-    <section style="max-width:760px;margin:4vh auto;background:#111821;color:#e3e8ed;border:1px solid #3b4d60;border-radius:8px;padding:20px;">
+  <div id="results-overlay" role="dialog" aria-modal="true" aria-labelledby="results-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
+    <section style="max-width:calc(760px * var(--ts));margin:4vh auto;background:#111821;color:#e3e8ed;border:1px solid #3b4d60;border-radius:8px;padding:calc(20px * var(--ts));">
       <h2 id="results-title" style="margin-top:0;">Results</h2>
       <p>Latest retained operation status. Package submissions are separate from completed Sony installations.</p>
       <div id="results-cards" aria-live="polite">
@@ -1369,23 +1409,23 @@
           <h3>Packages</h3>
           <div id="results-packages">Loading...</div>
           <ol id="results-package-items" hidden></ol>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;gap:calc(8px * var(--ts));flex-wrap:wrap;">
             <button id="results-package-prev" type="button" hidden>Previous packages</button>
             <button id="results-package-next" type="button" hidden>Next packages</button>
           </div>
         </article>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+      <div style="display:flex;gap:calc(8px * var(--ts));flex-wrap:wrap;margin-top:calc(12px * var(--ts));">
         <button id="results-archive-details" type="button" disabled>Archive details</button>
         <button id="results-close" type="button">Close</button>
       </div>
     </section>
   </div>
-  <div id="archive-overlay" role="dialog" aria-modal="true" aria-labelledby="archive-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:20px;overflow:auto;">
-    <section style="max-width:640px;margin:20px auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:20px;">
-      <h2 id="archive-title" style="margin:0 0 16px;">Extract archives</h2>
+  <div id="archive-overlay" role="dialog" aria-modal="true" aria-labelledby="archive-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
+    <section style="max-width:calc(640px * var(--ts));margin:calc(20px * var(--ts)) auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:calc(20px * var(--ts));">
+      <h2 id="archive-title" style="margin:0 0 calc(16px * var(--ts));">Extract archives</h2>
       <p id="archive-selection" style="overflow-wrap:anywhere;"></p>
-      <form id="archive-form" style="display:grid;gap:12px;">
+      <form id="archive-form" style="display:grid;gap:calc(12px * var(--ts));">
         <label for="archive-mode">Destination mode</label>
         <select id="archive-mode">
           <option value="separate">Separate folder for each archive</option>
@@ -1394,17 +1434,17 @@
         </select>
         <label for="archive-destination">Destination folder</label>
         <input id="archive-destination" type="text" required autocomplete="off" spellcheck="false">
-        <label style="display:flex;align-items:start;gap:8px;"><input id="archive-merge" type="checkbox">Replace matching files</label>
+        <label style="display:flex;align-items:start;gap:calc(8px * var(--ts));"><input id="archive-merge" type="checkbox">Replace matching files</label>
         <p style="margin:0;color:#b5c3d0;">Extract into the current or a custom folder to keep existing files. A matching file stops that archive unless replacement is enabled.</p>
         <label for="archive-password">Archive password (leave blank if none)</label>
         <input id="archive-password" type="password" autocomplete="new-password" maxlength="511">
-        <label style="display:flex;align-items:start;gap:8px;"><input id="archive-cleanup" type="checkbox" checked>Clean partial decoded output after failure</label>
+        <label style="display:flex;align-items:start;gap:calc(8px * var(--ts));"><input id="archive-cleanup" type="checkbox" checked>Clean partial decoded output after failure</label>
         <p style="margin:0;color:#b5c3d0;">Partial merge receipts are retained for inspection. A failed archive does not stop later archives; cancellation does.</p>
         <button id="archive-start" class="primary" type="submit">Start extraction</button>
       </form>
       <p id="archive-message" role="status" aria-live="polite" style="overflow-wrap:anywhere;"></p>
       <div id="archive-results" hidden style="max-height:45vh;overflow:auto;"></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;">
+      <div style="display:flex;gap:calc(8px * var(--ts));flex-wrap:wrap;margin-top:calc(16px * var(--ts));">
         <button id="archive-stop" type="button" class="danger" hidden>Cancel extraction</button>
         <button id="archive-close" type="button">Close</button>
       </div>
@@ -1414,12 +1454,12 @@
 
   <div id="toast" class="toast" role="status"></div>
 
-  <div id="log-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9999; padding: 20px; box-sizing: border-box; flex-direction: column;">
-    <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: 12px; border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0; flex-wrap: wrap; gap: 8px;">
+  <div id="log-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9999; padding: calc(20px * var(--ts)); box-sizing: border-box; flex-direction: column;">
+    <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: calc(12px * var(--ts)); border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0; flex-wrap: wrap; gap: calc(8px * var(--ts));">
       <h3 style="margin: 0; color: #fff; font-family: monospace;">Diagnostics &amp; Logs</h3>
-      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-        <input id="log-filter" type="text" placeholder="Filter logs..." style="background: #090d12; color: #fff; border: 1px solid #293645; padding: 6px 10px; border-radius: 4px; font-family: monospace; font-size: 12px; width: 130px; outline: none;">
-        <select id="log-select" style="background: #090d12; color: #fff; border: 1px solid #293645; padding: 6px 10px; border-radius: 4px; outline: none; cursor: pointer; font-family: monospace;">
+      <div style="min-width: 0; max-width: 100%; display: flex; align-items: center; gap: calc(8px * var(--ts)); flex-wrap: wrap;">
+        <input id="log-filter" type="text" placeholder="Filter logs..." style="background: #090d12; color: #fff; border: 1px solid #293645; padding: calc(6px * var(--ts)) calc(10px * var(--ts)); border-radius: 4px; font-family: monospace; font-size: calc(12px * var(--ts)); width: calc(130px * var(--ts)); outline: none;">
+        <select id="log-select" style="max-width: 100%; background: #090d12; color: #fff; border: 1px solid #293645; padding: calc(6px * var(--ts)) calc(10px * var(--ts)); border-radius: 4px; outline: none; cursor: pointer; font-family: monospace;">
           <option value="live" selected>Live Real-Time Logs (In-Memory Buffer)</option>
           <option value="bfpilot">BFpilot Disk Log (/data/BFpilot/log.txt)</option>
           <option value="error-history">PS5 Error History (/system_data/priv/error/history/)</option>
@@ -1429,28 +1469,28 @@
           <option value="search">Search Crawler Log (search_crawl.log)</option>
           <option value="boot">BFpilot Boot Log (boot.log)</option>
         </select>
-        <button id="log-clear" class="button warn" style="padding: 6px 10px;">Clear</button>
-        <button id="log-close" class="button danger" style="padding: 6px 12px;">Close</button>
+        <button id="log-clear" class="button warn" style="padding: calc(6px * var(--ts)) calc(10px * var(--ts));">Clear</button>
+        <button id="log-close" class="button danger" style="padding: calc(6px * var(--ts)) calc(12px * var(--ts));">Close</button>
       </div>
     </div>
-    <div id="log-content" style="flex: 1; background: #090d12; color: #edf4f2; font-family: Consolas, Monaco, monospace; font-size: 13px; padding: 16px; overflow-y: auto; white-space: pre-wrap; border: 1px solid #293645; border-radius: 0 0 8px 8px; line-height: 1.5; outline: none;" readonly></div>
+    <div id="log-content" style="flex: 1; background: #090d12; color: #edf4f2; font-family: Consolas, Monaco, monospace; font-size: calc(13px * var(--ts)); padding: calc(16px * var(--ts)); overflow-y: auto; white-space: pre-wrap; border: 1px solid #293645; border-radius: 0 0 8px 8px; line-height: 1.5; outline: none;" readonly></div>
   </div>
 
-  <div id="editor-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; padding: 20px; box-sizing: border-box; flex-direction: column;">
-    <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: 12px; border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0;">
+  <div id="editor-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; padding: calc(20px * var(--ts)); box-sizing: border-box; flex-direction: column;">
+    <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: calc(12px * var(--ts)); border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0;">
       <h3 id="editor-title" style="margin: 0; color: #fff; font-family: monospace;">Edit File</h3>
       <div>
-        <button id="editor-save" class="button primary" style="margin-right: 8px;">Save</button>
+        <button id="editor-save" class="button primary" style="margin-right: calc(8px * var(--ts));">Save</button>
         <button id="editor-close" class="button danger">Close</button>
       </div>
     </div>
-    <textarea id="editor-textarea" style="flex: 1; background: #090d12; color: #edf4f2; font-family: Consolas, Monaco, monospace; font-size: 14px; padding: 12px; border: 1px solid #293645; border-radius: 0 0 8px 8px; resize: none; outline: none; line-height: 1.5;" spellcheck="false"></textarea>
+    <textarea id="editor-textarea" style="flex: 1; background: #090d12; color: #edf4f2; font-family: Consolas, Monaco, monospace; font-size: calc(14px * var(--ts)); padding: calc(12px * var(--ts)); border: 1px solid #293645; border-radius: 0 0 8px 8px; resize: none; outline: none; line-height: 1.5;" spellcheck="false"></textarea>
   </div>
 
-  <div id="image-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 9999; padding: 20px; box-sizing: border-box; flex-direction: column;">
-    <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: 12px; border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0;">
+  <div id="image-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 9999; padding: calc(20px * var(--ts)); box-sizing: border-box; flex-direction: column;">
+    <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: calc(12px * var(--ts)); border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0;">
       <h3 id="image-title" style="margin: 0; color: #fff; font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%;">View Image</h3>
-      <div style="display: flex; gap: 8px;">
+      <div style="display: flex; gap: calc(8px * var(--ts));">
         <button id="image-zoom-in" class="button primary">Zoom In</button>
         <button id="image-zoom-out" class="button primary">Zoom Out</button>
         <button id="image-rotate" class="button primary">Rotate ↻</button>
@@ -1465,96 +1505,96 @@
 
 
   <!-- PKG Inspection Dialog -->
-  <div id="pkg-overlay" class="modal-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box;">
-    <div class="modal-card" style="background: #0d131a; border: 1px solid #293645; border-radius: 10px; width: 100%; max-width: 680px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 16px 40px rgba(0,0,0,0.7);">
-      <div style="display: flex; justify-content: space-between; align-items: center; background: #111822; padding: 14px 18px; border-bottom: 1px solid #232e39;">
-        <h3 style="margin: 0; font-size: 16px; font-weight: 600; color: #fff; display: flex; align-items: center; gap: 8px;">
+  <div id="pkg-overlay" class="modal-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; align-items: center; justify-content: center; padding: calc(20px * var(--ts)); box-sizing: border-box;">
+    <div class="modal-card" style="background: #0d131a; border: 1px solid #293645; border-radius: 10px; width: 100%; max-width: calc(680px * var(--ts)); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 16px 40px rgba(0,0,0,0.7);">
+      <div style="display: flex; justify-content: space-between; align-items: center; background: #111822; padding: calc(14px * var(--ts)) calc(18px * var(--ts)); border-bottom: 1px solid #232e39;">
+        <h3 style="margin: 0; font-size: calc(16px * var(--ts)); font-weight: 600; color: #fff; display: flex; align-items: center; gap: calc(8px * var(--ts));">
           <span>Package Information</span>
-          <span id="pkg-badge-platform" class="badge-pill" style="font-size: 11px; padding: 2px 8px; border-radius: 4px; background: #183126; color: #5ee0aa; border: 1px solid #32674e;">PS4</span>
-          <span id="pkg-badge-cat" class="badge-pill" style="font-size: 11px; padding: 2px 8px; border-radius: 4px; background: #16202c; color: #8593a1; border: 1px solid #293645;">Game</span>
+          <span id="pkg-badge-platform" class="badge-pill" style="font-size: calc(11px * var(--ts)); padding: calc(2px * var(--ts)) calc(8px * var(--ts)); border-radius: 4px; background: #183126; color: #5ee0aa; border: 1px solid #32674e;">PS4</span>
+          <span id="pkg-badge-cat" class="badge-pill" style="font-size: calc(11px * var(--ts)); padding: calc(2px * var(--ts)) calc(8px * var(--ts)); border-radius: 4px; background: #16202c; color: #8593a1; border: 1px solid #293645;">Game</span>
         </h3>
-        <button id="pkg-modal-close" class="button danger" style="padding: 4px 10px; min-height: 28px;">Close</button>
+        <button id="pkg-modal-close" class="button danger" style="padding: calc(4px * var(--ts)) calc(10px * var(--ts)); min-height: calc(28px * var(--ts));">Close</button>
       </div>
-      <div style="padding: 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px;">
-        <div style="display: flex; gap: 16px; align-items: center;">
-          <img id="pkg-modal-icon" src="" alt="Icon" style="width: 110px; height: 110px; border-radius: 8px; border: 1px solid #293645; background: #06090d; object-fit: contain; flex-shrink: 0; box-shadow: 0 4px 12px rgba(0,0,0,0.4);">
+      <div style="padding: calc(18px * var(--ts)); overflow-y: auto; display: flex; flex-direction: column; gap: calc(16px * var(--ts));">
+        <div style="display: flex; gap: calc(16px * var(--ts)); align-items: center;">
+          <img id="pkg-modal-icon" src="" alt="Icon" style="width: calc(110px * var(--ts)); height: calc(110px * var(--ts)); border-radius: 8px; border: 1px solid #293645; background: #06090d; object-fit: contain; flex-shrink: 0; box-shadow: 0 4px 12px rgba(0,0,0,0.4);">
           <div style="flex: 1; min-width: 0;">
-            <div id="pkg-modal-title" style="font-size: 18px; font-weight: 600; color: #f0f4f8; margin-bottom: 6px; word-break: break-word;">Loading...</div>
-            <div id="pkg-modal-subtitle" style="font-size: 13px; color: #8593a1; font-family: Consolas, monospace;">--</div>
+            <div id="pkg-modal-title" style="font-size: calc(18px * var(--ts)); font-weight: 600; color: #f0f4f8; margin-bottom: calc(6px * var(--ts)); word-break: break-word;">Loading...</div>
+            <div id="pkg-modal-subtitle" style="font-size: calc(13px * var(--ts)); color: #8593a1; font-family: Consolas, monospace;">--</div>
           </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; background: #101720; padding: 12px; border-radius: 8px; border: 1px solid #1f2a36;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(130px * var(--ts)), 1fr)); gap: calc(10px * var(--ts)); background: #101720; padding: calc(12px * var(--ts)); border-radius: 8px; border: 1px solid #1f2a36;">
           <div>
-            <span style="display: block; font-size: 11px; color: #9babbc; text-transform: uppercase; letter-spacing: 0.5px;">Title ID</span>
-            <strong id="pkg-modal-tid" style="font-family: Consolas, monospace; font-size: 14px; color: #e3e8ed;">--</strong>
+            <span style="display: block; font-size: calc(11px * var(--ts)); color: #9babbc; text-transform: uppercase; letter-spacing: 0.5px;">Title ID</span>
+            <strong id="pkg-modal-tid" style="font-family: Consolas, monospace; font-size: calc(14px * var(--ts)); color: #e3e8ed;">--</strong>
           </div>
           <div>
-            <span style="display: block; font-size: 11px; color: #9babbc; text-transform: uppercase; letter-spacing: 0.5px;">App Version</span>
-            <strong id="pkg-modal-ver" style="font-family: Consolas, monospace; font-size: 14px; color: #e3e8ed;">--</strong>
+            <span style="display: block; font-size: calc(11px * var(--ts)); color: #9babbc; text-transform: uppercase; letter-spacing: 0.5px;">App Version</span>
+            <strong id="pkg-modal-ver" style="font-family: Consolas, monospace; font-size: calc(14px * var(--ts)); color: #e3e8ed;">--</strong>
           </div>
           <div>
-            <span style="display: block; font-size: 11px; color: #9babbc; text-transform: uppercase; letter-spacing: 0.5px;">Min Firmware</span>
-            <strong id="pkg-modal-minfw" style="font-family: Consolas, monospace; font-size: 14px; color: #e3e8ed;">--</strong>
+            <span style="display: block; font-size: calc(11px * var(--ts)); color: #9babbc; text-transform: uppercase; letter-spacing: 0.5px;">Min Firmware</span>
+            <strong id="pkg-modal-minfw" style="font-family: Consolas, monospace; font-size: calc(14px * var(--ts)); color: #e3e8ed;">--</strong>
           </div>
           <div>
-            <span style="display: block; font-size: 11px; color: #9babbc; text-transform: uppercase; letter-spacing: 0.5px;">Size</span>
-            <strong id="pkg-modal-size" style="font-size: 14px; color: #e3e8ed;">--</strong>
+            <span style="display: block; font-size: calc(11px * var(--ts)); color: #9babbc; text-transform: uppercase; letter-spacing: 0.5px;">Size</span>
+            <strong id="pkg-modal-size" style="font-size: calc(14px * var(--ts)); color: #e3e8ed;">--</strong>
           </div>
         </div>
 
-        <div style="background: #101720; padding: 10px 12px; border-radius: 8px; border: 1px solid #1f2a36;">
-          <span style="display: block; font-size: 11px; color: #9babbc; text-transform: uppercase; margin-bottom: 2px;">Content ID</span>
-          <code id="pkg-modal-cid" style="font-family: Consolas, monospace; font-size: 12px; color: #8593a1; word-break: break-all;">--</code>
+        <div style="background: #101720; padding: calc(10px * var(--ts)) calc(12px * var(--ts)); border-radius: 8px; border: 1px solid #1f2a36;">
+          <span style="display: block; font-size: calc(11px * var(--ts)); color: #9babbc; text-transform: uppercase; margin-bottom: calc(2px * var(--ts));">Content ID</span>
+          <code id="pkg-modal-cid" style="font-family: Consolas, monospace; font-size: calc(12px * var(--ts)); color: #8593a1; word-break: break-all;">--</code>
         </div>
 
-        <details style="background: #090d12; border: 1px solid #1f2a36; border-radius: 6px; padding: 8px 12px;">
-          <summary style="cursor: pointer; color: #8593a1; font-size: 12px; font-weight: 600;">Show All Package Headers / SFO Fields</summary>
-          <div id="pkg-modal-fields" style="margin-top: 10px; max-height: 180px; overflow-y: auto; font-family: Consolas, monospace; font-size: 12px;"></div>
+        <details style="background: #090d12; border: 1px solid #1f2a36; border-radius: 6px; padding: calc(8px * var(--ts)) calc(12px * var(--ts));">
+          <summary style="cursor: pointer; color: #8593a1; font-size: calc(12px * var(--ts)); font-weight: 600;">Show All Package Headers / SFO Fields</summary>
+          <div id="pkg-modal-fields" style="margin-top: calc(10px * var(--ts)); max-height: calc(180px * var(--ts)); overflow-y: auto; font-family: Consolas, monospace; font-size: calc(12px * var(--ts));"></div>
         </details>
       </div>
 
-      <div style="display: flex; justify-content: flex-end; gap: 10px; padding: 14px 18px; background: #111822; border-top: 1px solid #232e39;">
-        <button id="pkg-modal-download" class="button" style="min-height: 36px;">Download PKG</button>
-        <button id="pkg-modal-install" class="button primary" style="min-height: 36px;">Install to PS5</button>
+      <div style="display: flex; justify-content: flex-end; gap: calc(10px * var(--ts)); padding: calc(14px * var(--ts)) calc(18px * var(--ts)); background: #111822; border-top: 1px solid #232e39;">
+        <button id="pkg-modal-download" class="button" style="min-height: calc(36px * var(--ts));">Download PKG</button>
+        <button id="pkg-modal-install" class="button primary" style="min-height: calc(36px * var(--ts));">Install to PS5</button>
       </div>
     </div>
   </div>
 
   <!-- CHMOD Permissions Dialog -->
-  <div id="chmod-overlay" class="modal-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box;">
-    <div class="modal-card" style="background: #0d131a; border: 1px solid #293645; border-radius: 10px; width: 100%; max-width: 480px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 16px 40px rgba(0,0,0,0.7);">
-      <div style="display: flex; justify-content: space-between; align-items: center; background: #111822; padding: 14px 18px; border-bottom: 1px solid #232e39;">
-        <h3 style="margin: 0; font-size: 16px; font-weight: 600; color: #fff;">File Permissions (chmod)</h3>
-        <button id="chmod-modal-close" class="button danger" style="padding: 4px 10px; min-height: 28px;">Close</button>
+  <div id="chmod-overlay" class="modal-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; align-items: center; justify-content: center; padding: calc(20px * var(--ts)); box-sizing: border-box;">
+    <div class="modal-card" style="background: #0d131a; border: 1px solid #293645; border-radius: 10px; width: 100%; max-width: calc(480px * var(--ts)); display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 16px 40px rgba(0,0,0,0.7);">
+      <div style="display: flex; justify-content: space-between; align-items: center; background: #111822; padding: calc(14px * var(--ts)) calc(18px * var(--ts)); border-bottom: 1px solid #232e39;">
+        <h3 style="margin: 0; font-size: calc(16px * var(--ts)); font-weight: 600; color: #fff;">File Permissions (chmod)</h3>
+        <button id="chmod-modal-close" class="button danger" style="padding: calc(4px * var(--ts)) calc(10px * var(--ts)); min-height: calc(28px * var(--ts));">Close</button>
       </div>
-      <div style="padding: 18px; display: flex; flex-direction: column; gap: 16px;">
-        <div id="chmod-modal-target" style="font-size: 13px; color: #8593a1; font-family: Consolas, monospace; word-break: break-all; background: #101720; padding: 8px 12px; border-radius: 6px; border: 1px solid #1f2a36;">--</div>
+      <div style="padding: calc(18px * var(--ts)); display: flex; flex-direction: column; gap: calc(16px * var(--ts));">
+        <div id="chmod-modal-target" style="font-size: calc(13px * var(--ts)); color: #8593a1; font-family: Consolas, monospace; word-break: break-all; background: #101720; padding: calc(8px * var(--ts)) calc(12px * var(--ts)); border-radius: 6px; border: 1px solid #1f2a36;">--</div>
 
-        <table style="width: 100%; border-collapse: collapse; text-align: center; font-size: 13px;">
+        <table style="width: 100%; border-collapse: collapse; text-align: center; font-size: calc(13px * var(--ts));">
           <thead>
-            <tr style="color: #9babbc; font-size: 11px; text-transform: uppercase;">
-              <th style="text-align: left; padding-bottom: 8px;">Scope</th>
-              <th style="padding-bottom: 8px;">Read (4)</th>
-              <th style="padding-bottom: 8px;">Write (2)</th>
-              <th style="padding-bottom: 8px;">Exec (1)</th>
+            <tr style="color: #9babbc; font-size: calc(11px * var(--ts)); text-transform: uppercase;">
+              <th style="text-align: left; padding-bottom: calc(8px * var(--ts));">Scope</th>
+              <th style="padding-bottom: calc(8px * var(--ts));">Read (4)</th>
+              <th style="padding-bottom: calc(8px * var(--ts));">Write (2)</th>
+              <th style="padding-bottom: calc(8px * var(--ts));">Exec (1)</th>
             </tr>
           </thead>
           <tbody>
             <tr style="border-top: 1px solid #1f2a36;">
-              <td style="text-align: left; padding: 8px 0; font-weight: 600; color: #e3e8ed;">Owner</td>
+              <td style="text-align: left; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Owner</td>
               <td><input type="checkbox" id="chmod-ur" aria-label="Owner read" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-uw" aria-label="Owner write" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-ux" aria-label="Owner execute" style="transform: scale(1.2); cursor: pointer;"></td>
             </tr>
             <tr style="border-top: 1px solid #1f2a36;">
-              <td style="text-align: left; padding: 8px 0; font-weight: 600; color: #e3e8ed;">Group</td>
+              <td style="text-align: left; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Group</td>
               <td><input type="checkbox" id="chmod-gr" aria-label="Group read" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-gw" aria-label="Group write" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-gx" aria-label="Group execute" style="transform: scale(1.2); cursor: pointer;"></td>
             </tr>
             <tr style="border-top: 1px solid #1f2a36;">
-              <td style="text-align: left; padding: 8px 0; font-weight: 600; color: #e3e8ed;">Others</td>
+              <td style="text-align: left; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Others</td>
               <td><input type="checkbox" id="chmod-or" aria-label="Others read" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-ow" aria-label="Others write" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-ox" aria-label="Others execute" style="transform: scale(1.2); cursor: pointer;"></td>
@@ -1562,29 +1602,29 @@
           </tbody>
         </table>
 
-        <div style="display: flex; align-items: center; justify-content: space-between; background: #101720; padding: 10px 14px; border-radius: 6px; border: 1px solid #1f2a36;">
-          <span style="font-weight: 600; color: #e3e8ed; font-size: 13px;">Octal Mode:</span>
-          <div style="display: flex; gap: 8px; align-items: center;">
-            <input type="text" id="chmod-octal" aria-label="Octal Mode:" value="0755" maxlength="4" style="width: 70px; font-family: Consolas, monospace; font-size: 16px; font-weight: bold; text-align: center; background: #090d12; border: 1px solid #3b4d60; border-radius: 4px; color: #5ee0aa; padding: 4px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; background: #101720; padding: calc(10px * var(--ts)) calc(14px * var(--ts)); border-radius: 6px; border: 1px solid #1f2a36;">
+          <span style="font-weight: 600; color: #e3e8ed; font-size: calc(13px * var(--ts));">Octal Mode:</span>
+          <div style="display: flex; gap: calc(8px * var(--ts)); align-items: center;">
+            <input type="text" id="chmod-octal" aria-label="Octal Mode:" value="0755" maxlength="4" style="width: calc(70px * var(--ts)); font-family: Consolas, monospace; font-size: calc(16px * var(--ts)); font-weight: bold; text-align: center; background: #090d12; border: 1px solid #3b4d60; border-radius: 4px; color: #5ee0aa; padding: calc(4px * var(--ts));">
           </div>
         </div>
 
-        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-          <button type="button" class="button chmod-preset" data-mode="0777" style="flex: 1; font-size: 12px; min-height: 28px;">0777 Full</button>
-          <button type="button" class="button chmod-preset" data-mode="0755" style="flex: 1; font-size: 12px; min-height: 28px;">0755 Exec</button>
-          <button type="button" class="button chmod-preset" data-mode="0644" style="flex: 1; font-size: 12px; min-height: 28px;">0644 File</button>
-          <button type="button" class="button chmod-preset" data-mode="0444" style="flex: 1; font-size: 12px; min-height: 28px;">0444 R/O</button>
+        <div style="display: flex; gap: calc(6px * var(--ts)); flex-wrap: wrap;">
+          <button type="button" class="button chmod-preset" data-mode="0777" style="flex: 1; font-size: calc(12px * var(--ts)); min-height: calc(28px * var(--ts));">0777 Full</button>
+          <button type="button" class="button chmod-preset" data-mode="0755" style="flex: 1; font-size: calc(12px * var(--ts)); min-height: calc(28px * var(--ts));">0755 Exec</button>
+          <button type="button" class="button chmod-preset" data-mode="0644" style="flex: 1; font-size: calc(12px * var(--ts)); min-height: calc(28px * var(--ts));">0644 File</button>
+          <button type="button" class="button chmod-preset" data-mode="0444" style="flex: 1; font-size: calc(12px * var(--ts)); min-height: calc(28px * var(--ts));">0444 R/O</button>
         </div>
 
-        <label id="chmod-recursive-wrap" style="display: flex; align-items: center; gap: 8px; font-size: 13px; color: #8593a1; cursor: pointer;">
+        <label id="chmod-recursive-wrap" style="display: flex; align-items: center; gap: calc(8px * var(--ts)); font-size: calc(13px * var(--ts)); color: #8593a1; cursor: pointer;">
           <input type="checkbox" id="chmod-recursive" style="cursor: pointer;">
           <span>Apply recursively to all subdirectories & files</span>
         </label>
       </div>
 
-      <div style="display: flex; justify-content: flex-end; gap: 10px; padding: 14px 18px; background: #111822; border-top: 1px solid #232e39;">
-        <button id="chmod-modal-cancel" class="button" style="min-height: 36px;">Cancel</button>
-        <button id="chmod-modal-apply" class="button primary" style="min-height: 36px;">Apply Permissions</button>
+      <div style="display: flex; justify-content: flex-end; gap: calc(10px * var(--ts)); padding: calc(14px * var(--ts)) calc(18px * var(--ts)); background: #111822; border-top: 1px solid #232e39;">
+        <button id="chmod-modal-cancel" class="button" style="min-height: calc(36px * var(--ts));">Cancel</button>
+        <button id="chmod-modal-apply" class="button primary" style="min-height: calc(36px * var(--ts));">Apply Permissions</button>
       </div>
     </div>
   </div>
@@ -1599,11 +1639,20 @@
     (function () {
       const legend = document.getElementById('controller-legend');
       if (!legend) return;
-      const update = () => document.documentElement.style.setProperty('--legend-clear',
-        Math.ceil(legend.getBoundingClientRect().height) + 'px');
+      const top = document.querySelector('header.top');
+      const update = () => {
+        for (const [name, node] of [['--legend-clear', legend], ['--top-height', top]]) {
+          const height = Math.ceil(node.getBoundingClientRect().height);
+          if (height) document.documentElement.style.setProperty(name, height + 'px'); // 0 while hidden
+        }
+      };
       update();
       window.addEventListener('resize', update);
-      if (window.ResizeObserver) new ResizeObserver(update).observe(legend);
+      if (window.ResizeObserver) {
+        const watch = new ResizeObserver(update);
+        watch.observe(legend);
+        watch.observe(top);
+      }
     })();
     // English labels; interpolate parameters without touching file names/content.
     function formatText(value, parameters) {
@@ -3272,6 +3321,20 @@
       updatePlaces();
       updateSelection();
     }
+
+    /* A new text size changes the row height: redraw, keeping the same rows in view. */
+    let drawnRowHeight = fileRowHeight();
+    window.addEventListener('resize', () => {
+      const next = fileRowHeight();
+      if (next === drawnRowHeight) return;
+      const list = el('list');
+      const top = (state.listScroll || list.scrollTop) / drawnRowHeight * next;
+      drawnRowHeight = next;
+      state.listScroll = 0;
+      if (!state.folderLoaded) return;
+      drawList();
+      if (currentSection === 'files') list.scrollTop = top; else state.listScroll = top;
+    });
 
     function revealPathInList(path) {
       const clean = cleanPath(path);
@@ -5150,11 +5213,11 @@
               const tr = document.createElement('tr');
               tr.style.borderBottom = '1px solid #1a222c';
               const tdK = document.createElement('td');
-              tdK.style.padding = '3px 8px 3px 0';
+              tdK.style.padding = '.25em .6em .25em 0';
               tdK.style.color = '#73ad8f';
               tdK.textContent = f.name;
               const tdV = document.createElement('td');
-              tdV.style.padding = '3px 0';
+              tdV.style.padding = '.25em 0';
               tdV.style.color = '#c6d1db';
               tdV.textContent = f.value;
               tr.appendChild(tdK);
@@ -5513,7 +5576,8 @@
     function uiEvent(text) {
       if (!IS_PS5_BROWSER) return;
       fetch('/api/settings/ui-event?text=' + encodeURIComponent(text),
-        { method: 'POST', cache: 'no-store', headers: { 'X-BFpilot-Action': 'extras' } }).catch(() => {});
+        { method: 'POST', cache: 'no-store', headers: { 'X-BFpilot-Action': 'extras' } })
+        .then((r) => r.text()).catch(() => {}); // an unread reply keeps its connection open
     }
     function noteKey(code, key) {
       const id = code + '/' + key;
@@ -5548,6 +5612,7 @@
 
     async function showSection(name, options = {}) {
       if (!SECTIONS.includes(name) || name === currentSection) return;
+      if (currentSection === 'files') state.listScroll = el('list').scrollTop; // hidden lists forget it
       if (window.BFSections && currentSection !== 'files') window.BFSections.hide(currentSection);
       currentSection = name;
       for (const button of document.querySelectorAll('#sections [data-section]')) {
@@ -5558,6 +5623,7 @@
       el('controller-legend').hidden = !files;
       el('section-host').hidden = files;
       if (files) {
+        if (state.listScroll) { el('list').scrollTop = state.listScroll; state.listScroll = 0; }
         if (options.focus !== false) focusFileView();
         return;
       }
@@ -6329,6 +6395,9 @@
         state.placesTimer = setInterval(() => refreshPlaces(true), 8000);
       }
 
+      // The console's browser may drop its own storage, so BFpilot keeps that choice.
+      if (IS_PS5_BROWSER) api('/api/settings/prefs').then((prefs) => window.BFText.set(prefs.text_size)).catch(() => {});
+
       api('/api/status').then((info) => {
         const status = el('status');
         status.classList.add('ready');
@@ -6393,7 +6462,7 @@
         window.location.href = 'psbase:shell?c=play_go_resume';
       } catch (e) {}
 
-      document.body.innerHTML = ('<div style="padding: 40px; text-align: center; font-size: 18px; color: #8593a1;">BFpilot terminated. Returning to home screen...</div>');
+      document.body.innerHTML = ('<div style="padding: calc(40px * var(--ts)); text-align: center; font-size: calc(18px * var(--ts)); color: #8593a1;">BFpilot terminated. Returning to home screen...</div>');
       setTimeout(() => {
         try { window.location.href = 'psbase:shell?c=play_go_resume'; } catch(e) {}
       }, 300);

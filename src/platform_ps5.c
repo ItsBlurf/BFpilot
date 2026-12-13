@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -30,6 +31,10 @@
 
 int sceKernelGetCpuTemperature(int *celsius);
 int sceKernelGetSocSensorTemperature(int sensor, int *celsius);
+
+typedef struct { uint64_t size; char text[28]; uint32_t version; } sw_version_t;
+int sceKernelGetProsperoSystemSwVersion(sw_version_t *version) __attribute__((weak));
+int sceKernelGetHwModelName(char *name) __attribute__((weak));
 
 static int fan_open(void) {
   int fd = open(ICC_FAN_DEVICE, ICC_FAN_OPEN_FLAGS);
@@ -86,6 +91,24 @@ int bfpilot_platform_soc_temp(int sensor, int *celsius) {
   int rc = sceKernelGetSocSensorTemperature(sensor, &value);
   if(rc) return -ENOENT;
   *celsius = value;
+  return 0;
+}
+
+int bfpilot_platform_firmware(char *out, size_t size) {
+  sw_version_t v = {.size = sizeof(v)};
+  if(!sceKernelGetProsperoSystemSwVersion) return -ENOSYS;
+  if(sceKernelGetProsperoSystemSwVersion(&v) || !v.version) return -EIO;
+  /* 0x11600001 is 11.60 */
+  snprintf(out, size, "%x.%02x", v.version >> 24, (v.version >> 16) & 0xff);
+  return 0;
+}
+
+int bfpilot_platform_model(char *out, size_t size) {
+  char name[1024] = ""; /* the call takes no size */
+  if(!sceKernelGetHwModelName) return -ENOSYS;
+  if(sceKernelGetHwModelName(name)) return -EIO;
+  name[sizeof(name) - 1] = 0;
+  snprintf(out, size, "%.60s", name);
   return 0;
 }
 

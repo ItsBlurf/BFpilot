@@ -8,6 +8,7 @@
 static char test_receipt_directory[256];
 #define BFPILOT_UPLOAD_RECEIPT_DIR test_receipt_directory
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 
 static char directory[] = "/tmp/bfpilot-upload-recovery-XXXXXX";
 static char final_path[256], staging_path[256], response[4096];

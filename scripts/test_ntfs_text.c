@@ -3,6 +3,7 @@
 /* Exercise the ordinary editor requests against a writable NTFS image. */
 #include <assert.h>
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 #include "../src/ntfs_routes.h"
 
 static int response_status;

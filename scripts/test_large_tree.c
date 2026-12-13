@@ -1,6 +1,7 @@
 /* Actual transfer/traversal code on an actual filesystem, including >84k files.
  * Fault wrappers are confined to this test ELF, never production. */
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 #ifdef BFPILOT_NATIVE_TEST
 #include <ps5/payload.h>
 #endif

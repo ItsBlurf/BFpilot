@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "extras_util.h"
+#include "app_settings.h"
 #include "autoload.h"
 #include "packages.h"
 #include "payloads.h"
@@ -40,6 +41,7 @@ int bfpilot_extras_route(const http_request_t *req, const char *initial_body,
   if(!handled) *result = bfpilot_packages_route(req, &handled);
   if(!handled) *result = bfpilot_storage_route(req, &handled);
   if(!handled) *result = bfpilot_settings_route(req, &handled);
+  if(!handled) *result = bfpilot_app_settings_route(req, &handled);
   if(!handled) *result = ex_send_error(req, 404, "not found");
   free(body);
   return 1;

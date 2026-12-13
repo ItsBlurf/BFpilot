@@ -22,7 +22,7 @@ for a in "$repo"/assets/*; do
 done
 cflags=(-std=gnu11 -O1 -g -Wall -Werror -Wno-unused-function -Wno-unused-result -Wno-format-truncation -Wno-stringop-truncation -Wno-misleading-indentation -D_GNU_SOURCE -DBFPILOT_HOST_BUILD=1
   -DBFPILOT_ENABLE_NET_READ=1 -DBFPILOT_ENABLE_REMOTE_PKG=1 -DVERSION_TAG='"bfpilot-v0.5.0"' -DBUILD_VERSION='"v0.5.0-host"'
-  -DBFPILOT_SEARCH_IDLE_S=4 -DBFPILOT_SDK_PATH='"host"' -DBFPILOT_ENABLE_HTTPS=1 -I"$tls/include" -I"$repo/scripts/host/shim" -I"$repo/src"
+  '-DBFPILOT_NOTIFY_JOB_MS=bfpilot_fake_notify_ms()' -DBFPILOT_SEARCH_IDLE_S=4 -DBFPILOT_SDK_PATH='"host"' -DBFPILOT_ENABLE_HTTPS=1 -I"$tls/include" -I"$repo/scripts/host/shim" -I"$repo/src"
   -I"$repo/third_party/libsmb2/include" -I"$repo/third_party/yxml")
 srcs=(lite_main kernel_guard large_alloc packed_blob boot_marker diag websrv_lite asset fs mime notify search transfer
   archive_batch_codec archive_batch_store archive_merge text_format payload_launch tile_bootstrap
@@ -30,7 +30,7 @@ srcs=(lite_main kernel_guard large_alloc packed_blob boot_marker diag websrv_lit
   pkg_install pkg_queue_store pkg_file pkg_remote pkg_worker_client pkg_source_client
   pkg_source_codec pkg_source_wire_io net_io net_records
   json_lite https_fetch github_dns extras_util extras_routes payload_catalog payloads processes autoload
-  version_compare titles storage packages settings_system)
+  version_compare titles storage packages settings_system app_settings)
 # NTFS: BFPILOT_HOST_NTFS=path of libbfpilot_slate_ro.a built for Linux
 if [ -n "${BFPILOT_HOST_NTFS:-}" ]; then
   cflags+=(-DBFPILOT_ENABLE_NTFS_IMAGE=1); srcs+=(ntfs_image ntfs_mount ntfs_partitions ntfs_routes pkg_source_journal)

@@ -3,6 +3,7 @@
  * src/url_codec.c and -Wl,--gc-sections,--wrap=readdir,--wrap=bfpilot_fs_fstatat.
  */
 #include "../src/transfer.c"
+__attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 
 static enum { NO_FAULT, READ_ERROR, VANISHED_ENTRY, STAT_ERROR, CANCEL } fault;
 static unsigned entries_read;

@@ -1,0 +1,196 @@
+/*
+ * BFpilot - user settings, finish notices, console facts and cache.
+ * See app_settings.h. Written for BFpilot (MIT).
+ */
+#include "app_settings.h"
+
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "diag.h"
+#include "extras_util.h"
+#include "notify.h"
+#include "paths.h"
+#include "platform.h"
+
+#define SETTINGS_PATH BFPILOT_DATA_DIR "/settings.json"
+#define CACHE_DIR BFPILOT_DATA_DIR "/cache"
+
+static const char *const text_sizes[] = {"normal", "large", "xlarge", NULL};
+
+typedef struct { int notify_jobs; char text_size[12]; } prefs_t;
+
+static pthread_mutex_t prefs_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int text_size_ok(const char *value) {
+  for(int i = 0; text_sizes[i]; i++) if(!strcmp(value, text_sizes[i])) return 1;
+  return 0;
+}
+
+/* A missing or damaged file means the defaults. */
+static void prefs_load(prefs_t *p) {
+  p->notify_jobs = 1;
+  snprintf(p->text_size, sizeof(p->text_size), "normal");
+  char *text = NULL;
+  size_t size = 0;
+  if(ex_read_file(SETTINGS_PATH, 4096, &text, &size)) return;
+  jl_doc d;
+  if(!jl_parse(&d, text, size, 32)) {
+    char value[12];
+    p->notify_jobs = jl_get_bool(&d, jl_root(&d), "notify_jobs", 1);
+    if(!jl_get_string(&d, jl_root(&d), "text_size", value, sizeof(value)) && text_size_ok(value))
+      snprintf(p->text_size, sizeof(p->text_size), "%s", value);
+  }
+  jl_free(&d);
+  free(text);
+}
+
+static int prefs_request(const http_request_t *req) {
+  prefs_t p;
+  pthread_mutex_lock(&prefs_lock);
+  prefs_load(&p);
+  pthread_mutex_unlock(&prefs_lock);
+  jw_buf b = {0};
+  jw_fmt(&b, "{\"ok\":true,\"notify_jobs\":%s,\"text_size\":\"%s\"}", p.notify_jobs ? "true" : "false", p.text_size);
+  return ex_send_json(req, 200, &b);
+}
+
+/* Changes only the settings named in the request. */
+static int prefs_save_request(const http_request_t *req) {
+  if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
+  char size[12] = "";
+  int has_size = ex_arg(req, "text_size", size, sizeof(size));
+  long long notify = ex_arg_int(req, "notify_jobs", -1);
+  if((has_size && !text_size_ok(size)) || (!has_size && notify < 0))
+    return ex_send_error(req, 400, "Unknown setting");
+  prefs_t p;
+  pthread_mutex_lock(&prefs_lock);
+  prefs_load(&p);
+  if(has_size) snprintf(p.text_size, sizeof(p.text_size), "%s", size);
+  if(notify >= 0) p.notify_jobs = notify != 0;
+  jw_buf b = {0};
+  jw_fmt(&b, "{\"notify_jobs\":%s,\"text_size\":\"%s\"}", p.notify_jobs ? "true" : "false", p.text_size);
+  int rc = ex_write_json_atomic(SETTINGS_PATH, &b);
+  pthread_mutex_unlock(&prefs_lock);
+  jw_free(&b);
+  return rc ? ex_send_error(req, 500, "Could not save the setting") : ex_send_ok(req, "Saved");
+}
+
+void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) {
+  if(elapsed_ms < BFPILOT_NOTIFY_JOB_MS) return;
+  prefs_t p;
+  pthread_mutex_lock(&prefs_lock);
+  prefs_load(&p);
+  pthread_mutex_unlock(&prefs_lock);
+  if(p.notify_jobs) bfpilot_notify(title, detail ? detail : "");
+}
+
+void bfpilot_lan_ip(char *out, size_t size) {
+  struct ifaddrs *list = NULL;
+  out[0] = 0;
+  if(getifaddrs(&list)) return;
+  for(struct ifaddrs *i = list; i; i = i->ifa_next) {
+    if(!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || (i->ifa_flags & IFF_LOOPBACK)) continue;
+    struct sockaddr_in *sa = (struct sockaddr_in *)i->ifa_addr;
+    if(inet_ntop(AF_INET, &sa->sin_addr, out, (socklen_t)size) && strncmp(out, "169.254.", 8)) break;
+    out[0] = 0;
+  }
+  freeifaddrs(list);
+}
+
+/* ---- cache: saved catalogs, GitHub lists and their icons ---- */
+
+/* Counts, or removes, the plain files of one cache folder. Links and other
+ * folders are left alone. */
+static int cache_folder(const char *path, int remove, uint64_t *bytes, int *failed) {
+  int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if(fd < 0) return errno == ENOENT ? 0 : -errno;
+  DIR *dir = fdopendir(fd);
+  if(!dir) { int rc = -errno; close(fd); return rc; }
+  struct dirent *e;
+  int rc = 0;
+  errno = 0;
+  for(int seen = 0; seen < 10000 && (e = readdir(dir)); seen++) {
+    struct stat st;
+    if(fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) { errno = 0; continue; }
+    if(remove && unlinkat(fd, e->d_name, 0) && errno != ENOENT) ++*failed;
+    else *bytes += (uint64_t)st.st_size;
+    errno = 0;
+  }
+  if(errno) rc = -errno;
+  closedir(dir);
+  return rc;
+}
+
+static int cache_walk(int remove, uint64_t *bytes, int *failed) {
+  *bytes = 0;
+  *failed = 0;
+  int rc = cache_folder(CACHE_DIR, remove, bytes, failed);
+  int rc2 = cache_folder(CACHE_DIR "/github", remove, bytes, failed);
+  return rc ? rc : rc2;
+}
+
+static int cache_clear_request(const http_request_t *req) {
+  if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
+  uint64_t bytes;
+  int failed, rc = cache_walk(1, &bytes, &failed);
+  bfpilot_log("settings: cache cleared bytes=%llu failed=%d rc=%d", (unsigned long long)bytes, failed, rc);
+  return rc || failed ? ex_send_error(req, 500, "Some cache files could not be removed") : ex_send_ok(req, "Cache cleared");
+}
+
+/* ---- console facts ---- */
+
+static uint64_t own_memory(void) {
+  enum { MAX = 1024 };
+  bfpilot_proc_t *list = malloc(MAX * sizeof(*list));
+  uint64_t bytes = 0;
+  int n = list ? bfpilot_platform_processes(list, MAX) : 0;
+  for(int i = 0; i < n; i++) if(list[i].pid == (int)getpid()) bytes = list[i].rss_bytes;
+  free(list);
+  return bytes;
+}
+
+static int console_request(const http_request_t *req) {
+  char firmware[16] = "", model[64] = "", ip[64];
+  int64_t boot = 0, usec = 0;
+  uint64_t cache;
+  int failed;
+  if(bfpilot_platform_firmware(firmware, sizeof(firmware))) firmware[0] = 0;
+  if(bfpilot_platform_model(model, sizeof(model))) model[0] = 0;
+  if(bfpilot_platform_boot_time(&boot, &usec)) boot = 0;
+  bfpilot_lan_ip(ip, sizeof(ip));
+  (void)cache_walk(0, &cache, &failed);
+  int64_t up = boot ? ex_now() - boot : -1;
+  jw_buf b = {0};
+  jw_raw(&b, "{\"ok\":true,\"firmware\":");
+  jw_str(&b, firmware);
+  jw_raw(&b, ",\"model\":");
+  jw_str(&b, model);
+  jw_raw(&b, ",\"ip\":");
+  jw_str(&b, ip);
+  jw_fmt(&b, ",\"uptime_s\":%lld,\"memory\":%llu,\"cache\":%llu}", (long long)(up >= 0 ? up : -1),
+         (unsigned long long)own_memory(), (unsigned long long)cache);
+  return ex_send_json(req, 200, &b);
+}
+
+int bfpilot_app_settings_route(const http_request_t *req, int *handled) {
+  *handled = 1;
+  const char *p = req->path;
+  if(!strcmp(p, "/api/settings/prefs")) return ex_is_post(req) ? prefs_save_request(req) : prefs_request(req);
+  if(!strcmp(p, "/api/settings/console")) return console_request(req);
+  if(ex_is_post(req) && !strcmp(p, "/api/settings/cache/clear")) return cache_clear_request(req);
+  *handled = 0;
+  return 0;
+}

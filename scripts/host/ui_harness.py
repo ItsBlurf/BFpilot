@@ -17,6 +17,7 @@ AXE = Path(os.environ.get("BFPILOT_AXE",
 PS5_UA = ("Mozilla/5.0 (PlayStation; PlayStation 5/11.60) AppleWebKit/605.1.15 "
           "(KHTML, like Gecko) Version/15.4 Safari/605.1.15")
 VIEWPORTS = [
+    ("ps5-tv", 1540, 700, PS5_UA),  # what the console browser reports on a 1080p TV
     ("ps5-1080", 1920, 1080, PS5_UA),
     ("ps5-720", 1280, 720, PS5_UA),
     ("desktop", 1440, 900, None),
