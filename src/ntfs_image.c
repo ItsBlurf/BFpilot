@@ -283,6 +283,9 @@ static int finish(struct bfpilot_ntfs_image *image, int status) {
         close_descriptor(image);
         return image->io_error;
     }
+    /* The disk itself read fine, so the volume points outside itself. */
+    if (status == BFNTFS_IO)
+        return -EBADMSG;
     return slate_status(status);
 }
 

@@ -376,5 +376,30 @@ for label, headers, want in (
     s, _ = upload("save.dat", b"third", headers=headers, overwrite=1)
     check(s == want, f"{label} gets {want}")
 
+# ---- commands by plain GET: a browser must show that BFpilot's page sent them
+MOZ = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
+for label, headers, want in (
+        ("hidden image request", MOZ, 403),
+        ("BFpilot's own page", dict(MOZ, **{"X-BFpilot-Action": "page"}), 200),
+        ("own page by referer", dict(MOZ, Referer=BASE + "/"), 200),
+        ("a script", {"User-Agent": "curl/8.5.0"}, 200)):
+    folder = "/data/keep/get-" + label.replace(" ", "-").replace("'", "")
+    request = urllib.request.Request(BASE + "/api/fs/mkdir?path=" + urllib.parse.quote(folder), headers=headers)
+    try:
+        got = urllib.request.urlopen(request, timeout=10).status
+    except urllib.error.HTTPError as e:
+        got = e.code
+    check(got == want, f"folder creation by GET from {label} gets {want} (got {got})")
+for spelling in ("/data", "/data/", "//data", "/./data", "/data/.", "/user//", "/"):
+    for route, body in (("/api/fs/delete", {"path": spelling, "recursive": "1"}),
+                        ("/api/fs/batch", {"verb": "delete", "path": spelling})):
+        try:
+            got = urllib.request.urlopen(BASE + route, urllib.parse.urlencode(body).encode(), timeout=10).status
+        except urllib.error.HTTPError as e:
+            got = e.code
+        check(got >= 400, f"{route} refuses {spelling} ({got})")
+        if got < 400:
+            sys.exit(1)
+
 print(f"\n{len(failures)} failures")
 sys.exit(1 if failures else 0)

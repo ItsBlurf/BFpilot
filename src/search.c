@@ -932,11 +932,23 @@ finish_build(search_index_t *idx, int rc, const char *error, int saved_errno,
   unsigned long log_files = 0;
   long log_elapsed_ms = 0;
   int log_stale = 0;
+  time_t ended_at = time(NULL);
+
+  /* Save before taking the lock: every file operation needs it, and writing a
+   * large index takes a while. Nobody else sees the new index yet. */
+  if(rc == 0 && idx && idx->count > 0) {
+    pthread_mutex_lock(&g_search.lock);
+    long started_ms = g_search.elapsed_ms; /* the start time until the end */
+    pthread_mutex_unlock(&g_search.lock);
+    idx->built_at = ended_at;
+    idx->build_ms = now_ms > 0 && started_ms > 0 ? now_ms - started_ms : 0;
+    search_save_index(idx);
+  }
 
   pthread_mutex_lock(&g_search.lock);
   g_search.running = 0;
   g_search.cancel = 0;
-  g_search.ended_at = time(NULL);
+  g_search.ended_at = ended_at;
   g_search.elapsed_ms = now_ms > 0 && g_search.elapsed_ms > 0
                             ? now_ms - g_search.elapsed_ms
                             : 0;
@@ -953,8 +965,6 @@ finish_build(search_index_t *idx, int rc, const char *error, int saved_errno,
 
   /* Publish any non-empty index even when some roots failed (rc==0 path). */
   if(rc == 0 && idx && idx->count > 0) {
-    idx->built_at = g_search.ended_at;
-    idx->build_ms = g_search.elapsed_ms;
     old = g_search.index;
     idx->refs = 1;
     g_search.index = idx;
@@ -965,7 +975,6 @@ finish_build(search_index_t *idx, int rc, const char *error, int saved_errno,
     } else {
       g_search.error[0] = 0;
     }
-    search_save_index(idx);
     search_start_reaper();
   } else {
     if(error && error[0]) snprintf(g_search.error, sizeof(g_search.error), "%s", error);

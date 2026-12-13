@@ -115,6 +115,25 @@ for t in threads:
 check(new is not None, "reload takes over while a page polls and a request finishes late")
 check(wait(lambda: first.poll() is not None, 5), "old copy ended after the reload")
 check(second.poll() is None, "new copy keeps running")
+
+# The saved search index is still good after a restart.
+time.sleep(6)
+
+
+def index():
+    return get("/api/fs/search/status")[1]
+
+
+get("/api/fs/search/rebuild?root=/data")
+built = wait(lambda: (lambda i: i if not i["running"] else None)(index()), 60)
+check(built and built["entries"] and not built["stale"], "search index built")
+get(TOKEN, post=True)
+check(wait(lambda: second.poll() is not None, 20), "clean Exit")
+spawn()
+check(wait(status, 10), "server started with the saved index")
+again = index()
+check(again["entries"] == built["entries"] and not again["stale"],
+      f"saved index is not marked stale after a restart ({again['entries']} {again['stale']})")
 subprocess.run(["pkill", "-x", "bfpilot-host"])
 for s in servers:
     s.wait(timeout=10)

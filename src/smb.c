@@ -179,7 +179,11 @@ static int connect_record(const char *id,const char *share,bfpilot_smb_session_t
  int attempts=record.encrypt==2&&!record.password[0]?2:1;
  for(int attempt=0;attempt<attempts;attempt++) {
  pthread_mutex_lock(&context_lock);
- if(context_count>=4){pthread_mutex_unlock(&context_lock);scrub(&record,sizeof(record));free(session);return -EBUSY;}
+ /* A copy between shares uses three connections; wait a little for a free one. */
+ for(int waited=0;context_count>=8&&waited<5000;waited+=50){
+  pthread_mutex_unlock(&context_lock);usleep(50*1000);pthread_mutex_lock(&context_lock);
+ }
+ if(context_count>=8){pthread_mutex_unlock(&context_lock);scrub(&record,sizeof(record));free(session);return -EBUSY;}
  session->smb=smb2_init_context();if(session->smb)context_count++;
  pthread_mutex_unlock(&context_lock);
  if(!session->smb){scrub(&record,sizeof(record));free(session);return -ENOMEM;}

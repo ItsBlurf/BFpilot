@@ -2,6 +2,9 @@
    IPV6_PKTINFO and pipe close. Link with -Wl,--wrap=setsockopt. */
 #include "../src/kernel_guard.h"
 #include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <unistd.h>
 #include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -52,6 +55,43 @@ sdk_left_state(uint64_t kaddr) {
   k_pktinfo = 0; k_option_freed = k_calls = k_fail_call = 0;
 }
 
+/* Crash handler: waits for the thread using the pipe, then blocks new use. */
+static atomic_int order;
+
+static void *
+kernel_user(void *arg) {
+  (void)arg;
+  bfpilot_kernel_begin();
+  atomic_store(&order, 1);
+  usleep(300 * 1000);
+  atomic_store(&order, 2);
+  bfpilot_kernel_end();
+  return NULL;
+}
+
+static void *
+late_user(void *arg) {
+  (void)arg;
+  bfpilot_kernel_begin();
+  atomic_store(&order, 9);  /* must never run */
+  bfpilot_kernel_end();
+  return NULL;
+}
+
+static void
+crash_cases(void) {
+  pthread_t user, late;
+  pthread_create(&user, NULL, kernel_user, NULL);
+  while(!atomic_load(&order)) usleep(1000);
+  CHECK(bfpilot_kernel_crash_release() == 0);
+  CHECK(atomic_load(&order) == 2);
+  pthread_join(user, NULL);
+  pthread_create(&late, NULL, late_user, NULL);
+  usleep(200 * 1000);
+  CHECK(atomic_load(&order) == 2);
+  CHECK(bfpilot_kernel_crash_release() == 0);
+}
+
 int
 main(void) {
   const uint64_t last[] = {0xffffffff8a3c00ffUL, 0xffff900000000000UL, 0xffffffffffffffffUL};
@@ -78,6 +118,7 @@ main(void) {
   CHECK(bfpilot_kernel_pipe_release(MASTER, VICTIM, 0x00007fff12340000UL) == -EINVAL);
   CHECK(bfpilot_kernel_pipe_release(MASTER, VICTIM, PIPE_KADDR + 3) == -EINVAL);
   CHECK(k_calls == 0);
+  crash_cases();
   printf("kernel guard failures=%d\n", failures);
   return failures != 0;
 }

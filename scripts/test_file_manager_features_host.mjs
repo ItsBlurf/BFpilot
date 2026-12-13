@@ -32,7 +32,7 @@ assert(html.includes("api('/api/fs/job/status')") &&
   html.includes("api('/api/fs/pkg/status')") &&
   html.includes('refreshSearchStatus(true)'),
   'browser reopen recovers every active task surface')
-assert(html.includes("fetch('/api/fs/job/cancel')") &&
+assert(html.includes("fetch('/api/fs/job/cancel', PAGE)") &&
   html.includes("formatText('Cancelling archive...')") &&
   !html.includes('Archive extraction cannot be cancelled yet'),
   'active archive extraction can be cancelled from the browser')

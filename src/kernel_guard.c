@@ -3,12 +3,14 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef __PROSPERO__
@@ -22,6 +24,11 @@
 #define PIPE_SIZE_PLACEHOLDER 0x4000u
 
 static pthread_mutex_t g_kernel_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int g_in_use;    /* a thread is between begin and end */
+static atomic_int g_crashing;
+static pthread_t g_user;       /* that thread; valid while g_in_use is set */
+
+static int release_pipe(void);
 
 int
 bfpilot_kernel_pipe_release(int master_sock, int victim_sock,
@@ -53,7 +60,7 @@ bfpilot_kernel_pipe_release(int master_sock, int victim_sock,
 static int g_hosted;  /* loaded inside another program instead of its own */
 
 static int
-release_locked(void) {
+release_pipe(void) {
   const payload_args_t *args = payload_get_args();
   if(!args || !args->rwpair) return -EINVAL;
   return bfpilot_kernel_pipe_release(args->rwpair[0], args->rwpair[1],
@@ -65,14 +72,7 @@ bfpilot_kernel_guard_init(void) {
   pthread_mutex_lock(&g_kernel_lock);
   /* The SDK's own test for "return to the host program instead of exiting". */
   g_hosted = kernel_dynlib_dlsym(-1, 0x2001, "sceKernelDlsym") != 0;
-  int rc = release_locked();
-  pthread_mutex_unlock(&g_kernel_lock);
-  return rc;
-}
-
-int
-bfpilot_kernel_end(void) {
-  int rc = release_locked();
+  int rc = release_pipe();
   pthread_mutex_unlock(&g_kernel_lock);
   return rc;
 }
@@ -94,9 +94,8 @@ bfpilot_kernel_guard_init(void) {
   return 0;
 }
 
-int
-bfpilot_kernel_end(void) {
-  pthread_mutex_unlock(&g_kernel_lock);
+static int
+release_pipe(void) {
   return 0;
 }
 
@@ -109,4 +108,34 @@ bfpilot_process_exit(int code) {
 void
 bfpilot_kernel_begin(void) {
   pthread_mutex_lock(&g_kernel_lock);
+  g_user = pthread_self();
+  atomic_store(&g_in_use, 1);
+  /* Another thread crashed and the process is about to end: start nothing. */
+  if(atomic_load(&g_crashing)) {
+    atomic_store(&g_in_use, 0);
+    for(;;) pause();
+  }
+}
+
+int
+bfpilot_kernel_end(void) {
+  int rc = release_pipe();
+  if(rc) rc = release_pipe();
+  atomic_store(&g_in_use, 0);
+  pthread_mutex_unlock(&g_kernel_lock);
+  return rc;
+}
+
+int
+bfpilot_kernel_crash_release(void) {
+  atomic_store(&g_crashing, 1);
+  for(int waited = 0; atomic_load(&g_in_use); waited += 10) {
+    /* Only the thread using the pipe may release it: a release from outside
+     * could land on the address that thread is aiming at. */
+    if(pthread_equal(g_user, pthread_self())) return release_pipe();
+    if(waited >= 2000) return -ETIMEDOUT;
+    struct timespec pause_time = {0, 10 * 1000 * 1000};
+    nanosleep(&pause_time, NULL);
+  }
+  return 0;
 }

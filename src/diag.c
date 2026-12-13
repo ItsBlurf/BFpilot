@@ -2,6 +2,7 @@
  * BFpilot - runtime diagnostics and append logging.
  */
 
+#include "kernel_guard.h"
 #include "diag.h"
 
 #include <dirent.h>
@@ -102,6 +103,7 @@ fatal_signal_handler(int sig) {
   const char *message = signal_message(sig, &size);
   (void)write(STDOUT_FILENO, message, size);
   if(g_crash_fd >= 0) (void)write(g_crash_fd, message, size);
+  (void)bfpilot_kernel_crash_release();
   _exit(128 + sig);
 }
 

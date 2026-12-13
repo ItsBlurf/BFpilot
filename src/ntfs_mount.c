@@ -115,6 +115,7 @@ static int volume_setting(struct volume_setting *out) {
 }
 
 static char opened_path[1024];
+static unsigned opened_sector, opened_partition;
 
 static int open_image(struct bfpilot_ntfs_image **out, char identity[GENERATION_BYTES + 1]) {
     struct volume_setting setting;
@@ -131,13 +132,16 @@ static int open_image(struct bfpilot_ntfs_image **out, char identity[GENERATION_
     }
     *out = opened;
     snprintf(opened_path, sizeof(opened_path), "%s", setting.path);
+    opened_sector = setting.sector;
+    opened_partition = setting.partition;
     return 0;
 }
 
 /* Caller holds image_lock. True when the configured volume is still the open one. */
 static int same_selection(void) {
     struct volume_setting setting;
-    return !volume_setting(&setting) && !strcmp(setting.path, opened_path);
+    return !volume_setting(&setting) && !strcmp(setting.path, opened_path) &&
+           setting.sector == opened_sector && setting.partition == opened_partition;
 }
 
 static const char *after_root(const char *path) {

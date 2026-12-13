@@ -953,6 +953,39 @@ foreign_page_request(const char *headers) {
 }
 
 
+/* Commands that also work as a plain GET, as scripts use them. */
+static int
+get_changes_something(const http_request_t *req) {
+  static const char *const paths[] = {
+    "/api/control/shutdown", "/api/diag/log_udp", "/api/launch-elf",
+    "/api/fs/copy", "/api/fs/move", "/api/fs/delete", "/api/fs/mkdir",
+    "/api/fs/rename", "/api/fs/chmod", "/api/fs/launch", "/api/fs/launch-elf",
+    "/api/fs/shortcut/add", "/api/fs/shortcut/delete", "/api/fs/shortcut/rename",
+    "/api/fs/job/cancel", "/api/fs/search/rebuild", "/api/fs/search/cancel",
+    "/api/fs/ntfs/drives",
+  };
+  for(size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+    if(!strcmp(req->path, paths[i])) return 1;
+  return !strcmp(req->path, "/api/diag/logs") && strstr(req->query, "clear");
+}
+
+
+/* A website can hide where an image or link request comes from. A browser has
+ * to prove such a command is from BFpilot's page: only that page can add the
+ * action header, because other sites need a permission BFpilot never gives. */
+static int
+unproven_browser_command(const http_request_t *req, const char *headers) {
+  char agent[512];
+  if(req->action[0] || !get_changes_something(req)) return 0;
+  if(header_value(headers, "Sec-Fetch-Site", NULL, 0) ||
+     header_value(headers, "Origin", NULL, 0) ||
+     header_value(headers, "Referer", NULL, 0)) return 0; /* already checked */
+  if(!header_value(headers, "User-Agent", NULL, 0)) return 0;
+  return !header_value(headers, "User-Agent", agent, sizeof(agent)) ||
+         !strncmp(agent, "Mozilla/", 8);
+}
+
+
 static void *
 client_thread(void *arg) {
   client_arg_t *client = arg;
@@ -1041,7 +1074,8 @@ client_thread(void *arg) {
       goto done;
     }
     memcpy(req.path, decoded_path, strlen(decoded_path) + 1);
-    if(!strncmp(req.path, "/api/", 5) && foreign_page_request(buf)) {
+    if(!strncmp(req.path, "/api/", 5) &&
+       (foreign_page_request(buf) || unproven_browser_command(&req, buf))) {
       websrv_conn_set_keep_alive(0);
       websrv_send_error_json(fd, 403, "Open BFpilot directly to use this");
       goto done;

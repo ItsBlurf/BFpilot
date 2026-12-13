@@ -11,7 +11,8 @@
  * Programs call bfpilot_kernel_guard_init() first in main(), put every later
  * kernel_* call that touches kernel memory between begin and end, and leave
  * through bfpilot_process_exit(). Outside begin/end the pipe holds no buffer,
- * so ending in any way, including a crash or a kill, is safe.
+ * so ending in any way, including a crash or a kill, is safe. A crash inside
+ * begin/end is handled by bfpilot_kernel_crash_release(); a kill there is not.
  */
 #ifdef __cplusplus
 extern "C" {
@@ -23,6 +24,10 @@ int bfpilot_kernel_guard_init(void);
 /* The SDK functions share one pipe and have no lock of their own. */
 void bfpilot_kernel_begin(void);
 int bfpilot_kernel_end(void);
+
+/* For a crash handler, just before _exit: releases the pipe when this thread
+   crashed while using it, or waits briefly for the thread that is. */
+int bfpilot_kernel_crash_release(void);
 
 void bfpilot_process_exit(int code) __attribute__((noreturn));
 

@@ -1859,8 +1859,11 @@
       );
     }
 
+    /* Proves to the console that a command comes from this page. */
+    const PAGE = { headers: { 'X-BFpilot-Action': 'page' } };
+
     function api(url, signal) {
-      return fetch(url, { cache: 'no-store', signal }).then(async (response) => {
+      return fetch(url, { cache: 'no-store', signal, headers: PAGE.headers }).then(async (response) => {
         const body = await response.json().catch(() => ({}));
         if (!response.ok || body.ok === false) {
           const error = new Error(body.error || ('HTTP ' + response.status));
@@ -5837,7 +5840,7 @@
         const value = el('log-select') ? el('log-select').value : '';
         if (value === 'live') {
           try {
-            await fetch('/api/diag/logs?clear=1');
+            await fetch('/api/diag/logs?clear=1', PAGE);
           } catch(e) {}
         }
         const lc = el('log-content');
@@ -6112,14 +6115,14 @@
       el('job-cancel').addEventListener('click', async () => {
         if (state.downloadQueue) {
           state.downloadQueue.cancelled = true;
-          fetch('/api/fs/job/cancel').catch(() => {});
+          fetch('/api/fs/job/cancel', PAGE).catch(() => {});
           return;
         }
         if (state.archiveTimer) {
           const cancel = el('job-cancel');
           cancel.disabled = true;
           try {
-            const response = await fetch('/api/fs/job/cancel');
+            const response = await fetch('/api/fs/job/cancel', PAGE);
             if (!response.ok) throw new Error('HTTP ' + response.status);
             toast(formatText('Cancelling archive...'));
           } catch (err) {
@@ -6134,7 +6137,7 @@
           setJobBox('upload', formatText('Cancelling upload...'), 0);
           return;
         }
-        fetch('/api/fs/job/cancel').catch(() => {});
+        fetch('/api/fs/job/cancel', PAGE).catch(() => {});
       });
 
       el('upload-files').addEventListener('click', () => {
@@ -6369,7 +6372,7 @@
       }
 
       const stop = (force) => fetch('/api/control/shutdown?token=bs5fm-local-reload' +
-        (force ? '&force=1' : ''), { method: 'POST' });
+        (force ? '&force=1' : ''), { method: 'POST', headers: PAGE.headers });
       try {
         let response = await stop(false);
         if (response.status === 409) {

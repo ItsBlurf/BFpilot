@@ -187,10 +187,12 @@ static void opendir_cb(struct smb2_context *smb2, int status,
 {
         struct sync_cb_data *cb_data = private_data;
 
-        if (status == SMB2_STATUS_SHUTDOWN) {
+        /* The waiting call gave up and left this to us. */
+        if (cb_data->status == SMB2_STATUS_CANCELLED) {
+                free(cb_data);
                 return;
         }
-        if (cb_data->status == SMB2_STATUS_CANCELLED) {
+        if (status == SMB2_STATUS_SHUTDOWN) {
                 return;
         }
         if (status) {
@@ -220,7 +222,6 @@ struct smb2dir *smb2_opendir(struct smb2_context *smb2, const char *path)
 
 	if (wait_for_reply(smb2, cb_data) < 0) {
                 cb_data->status = SMB2_STATUS_CANCELLED;
-                free(cb_data);
                 return NULL;
         }
 
@@ -287,11 +288,11 @@ static void close_cb(struct smb2_context *smb2, int status,
 {
         struct sync_cb_data *cb_data = private_data;
 
-        if (status == SMB2_STATUS_SHUTDOWN) {
-                return;
-        }
         if (cb_data->status == SMB2_STATUS_CANCELLED) {
                 free(cb_data);
+                return;
+        }
+        if (status == SMB2_STATUS_SHUTDOWN) {
                 return;
         }
 
@@ -318,7 +319,7 @@ int smb2_close(struct smb2_context *smb2, struct smb2fh *fh)
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
                 cb_data->status = SMB2_STATUS_CANCELLED;
-                goto out;
+                return rc;
 	}
 
         rc = cb_data->status;

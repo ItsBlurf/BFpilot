@@ -45,6 +45,11 @@ their own licenses and notices.
   `sceFsBfsExtendFile` speeds up large writes. BFpilot's implementation is
   independently written; no WFM code is included. WFM also showed that NTFS
   USB drives can be read through the console's raw `/dev/da` devices.
+- [P2JB](https://github.com/matem6/P2JB-Y2JB-Porting) and
+  [Relapse](https://github.com/ntfargo/Relapse-Exploit) clear the kernel
+  read/write pipe before they end. That pointed to the same need here;
+  `src/kernel_guard.c` is independently written from the public FreeBSD 11
+  pipe source.
 - [Elf Arsenal](https://git.etawen.dev/soniciso/elf-arsenal): recursive upload reference.
 - [ps5upload](https://github.com/phantomptr/ps5upload): transfer reference.
 - [ps5-payload-dev](https://github.com/ps5-payload-dev) (John Törnblom): the

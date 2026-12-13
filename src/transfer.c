@@ -3065,8 +3065,21 @@ spawn_copy_or_move(const http_request_t *req, int is_move) {
 
 static int
 delete_path_protected(const char *path) {
-  return !strcmp(path, "/") || !strcmp(path, "/data") ||
-         !strcmp(path, "/system_data") || !strcmp(path, "/user");
+  /* Other spellings of the same folder: "/data/", "//data", "/./data". */
+  char plain[1024] = "";
+  size_t used = 0;
+  while(*path) {
+    size_t n = strcspn(path, "/");
+    if(n && !(n == 1 && path[0] == '.')) {
+      if(used + n + 2 > sizeof(plain)) return 0; /* longer than any of them */
+      plain[used++] = '/';
+      memcpy(plain + used, path, n);
+      plain[used += n] = 0;
+    }
+    path += n + (path[n] == '/');
+  }
+  return !plain[0] || !strcmp(plain, "/data") ||
+         !strcmp(plain, "/system_data") || !strcmp(plain, "/user");
 }
 
 

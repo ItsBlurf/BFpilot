@@ -235,7 +235,7 @@ static int net_walk(scan_t *s, bfpilot_io_t *io, const char *dir, const char *la
   int rc = bfpilot_io_opendir(io, dir, &d);
   if(rc) return rc;
   net_names_t folders_here = {0};
-  char name[256], path[1024];
+  char name[1024], path[1024]; /* 255 characters can take 765 bytes */
   struct stat st;
   while(!cache.cancel && !s->truncated && (rc = bfpilot_io_readdir(d, name, sizeof(name), &st)) > 0) {
     rc = 0;
@@ -305,12 +305,14 @@ static int scan_network(scan_t *s, char *failed, size_t failed_size) {
   return count;
 }
 
-static void fill_details(pkg_item_t *it) {
+/* Returns -1 when the package could not be read. */
+static int fill_details(pkg_item_t *it) {
   bfpilot_pkg_details_t *d = calloc(1, sizeof(*d));
   snprintf(it->state, sizeof(it->state), "unknown");
   snprintf(it->kind, sizeof(it->kind), "app");
-  if(!d) return;
-  if(bfpilot_pkg_parse_details(it->path, d) == 0) {
+  if(!d) return 0;
+  int rc = bfpilot_pkg_parse_details(it->path, d) ? -1 : 0;
+  if(!rc) {
     snprintf(it->title, sizeof(it->title), "%s", d->title_name);
     snprintf(it->title_id, sizeof(it->title_id), "%s", d->title_id);
     snprintf(it->content_id, sizeof(it->content_id), "%s", d->content_id);
@@ -323,11 +325,11 @@ static void fill_details(pkg_item_t *it) {
     else if(!strcasecmp(d->category, "ac") || d->content_type == 0x1B) snprintf(it->kind, sizeof(it->kind), "addon");
   }
   free(d);
-  if(!bfpilot_title_id_valid(it->title_id)) return;
+  if(!bfpilot_title_id_valid(it->title_id)) return rc;
   bfpilot_title_info_t info;
   bfpilot_title_lookup(it->title_id, &info);
   snprintf(it->installed_version, sizeof(it->installed_version), "%s", info.version);
-  if(!info.installed) { snprintf(it->state, sizeof(it->state), "not_installed"); return; }
+  if(!info.installed) { snprintf(it->state, sizeof(it->state), "not_installed"); return rc; }
   if(!strcmp(it->kind, "addon")) {
     /* Add-on folders are named by the content label (after the second '-'). */
     const char *label = strrchr(it->content_id, '-');
@@ -339,11 +341,34 @@ static void fill_details(pkg_item_t *it) {
       found = !lstat(path, &st) && S_ISDIR(st.st_mode);
     }
     snprintf(it->state, sizeof(it->state), "%s", found ? "same" : "not_installed");
-    return;
+    return rc;
   }
-  if(!it->version[0] || !info.version[0]) return; /* unknown */
+  if(!it->version[0] || !info.version[0]) return rc; /* unknown */
   int c = bfpilot_version_compare(it->version, info.version);
   snprintf(it->state, sizeof(it->state), "%s", c > 0 ? "older" : c == 0 ? "same" : "newer");
+  return rc;
+}
+
+/* A server that stops answering costs one wait, not one for every package. */
+static void fill_all_details(scan_t *s) {
+  char silent[64] = "";
+  for(int i = 0; i < s->count && !cache.cancel; i++) {
+    pkg_item_t *it = &s->items[i];
+    size_t root = 0;
+    if(it->place[0])
+      for(int slashes = 0; it->path[root] && (it->path[root] != '/' || ++slashes < 3); root++) {}
+    if(root && strlen(silent) == root && !strncmp(it->path, silent, root)) {
+      snprintf(it->state, sizeof(it->state), "unknown");
+      snprintf(it->kind, sizeof(it->kind), "app");
+      continue;
+    }
+    int64_t started = ex_now();
+    if(fill_details(it) && root && root < sizeof(silent) && ex_now() - started >= 8) {
+      snprintf(silent, sizeof(silent), "%.*s", (int)root, it->path);
+      s->errors++;
+      bfpilot_log("packages: %s stopped answering, its package details are skipped", silent);
+    }
+  }
 }
 
 static void scan_drives(scan_t *scan) {
@@ -394,7 +419,7 @@ static void *scan_thread(void *arg) {
   int64_t started = ex_now();
   if(network) (void)scan_network(&s, failed, sizeof(failed));
   else scan_drives(&s);
-  for(int i = 0; i < s.count && !cache.cancel; i++) fill_details(&s.items[i]);
+  fill_all_details(&s);
   bfpilot_log("packages: %s scan found %d (dirs %d, errors %d, %llds)", network ? "network" : "drive", s.count, s.dirs, s.errors,
               (long long)(ex_now() - started));
   pthread_mutex_lock(&cache.lock);

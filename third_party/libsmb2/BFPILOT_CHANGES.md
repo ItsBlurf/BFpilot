@@ -17,7 +17,7 @@ non-replacing `rename` behavior is preserved.
 - Optional per-directory entry and per-context aggregate directory-byte limits
   apply while decoding/prefetching, before iteration. All cached bytes are
   released on close or decoding failure. Zero keeps upstream defaults. BFpilot
-  sets 100002 entries (including dot entries) and 64MiB per context, with four
+  sets 100002 entries (including dot entries) and 64MiB per context, with eight
   application contexts at most. The byte counter covers retained entry/name
   payloads, not allocator overhead, transport buffers or total process RAM.
 
@@ -29,6 +29,8 @@ non-replacing `rename` behavior is preserved.
 - Reading again after a failed reply is an error. It ran past the vector array.
 - The synchronous calls report a lost connection as -EIO. They returned -1, which
   reads as -EPERM, "Operation not permitted".
+- A synchronous close or opendir that gives up leaves its wait record to the late
+  reply. It freed the record while the request could still use it.
 
 These flags express the client's request. A server can resolve native POSIX
 symlinks without exposing a Windows reparse point. Native Samba 4.19.5 controls
