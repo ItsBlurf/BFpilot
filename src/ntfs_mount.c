@@ -60,23 +60,42 @@ static const char *selection_file(void) {
 }
 
 static int read_selection(struct volume_setting *out) {
-    FILE *in = fopen(selection_file(), "re");
-    if (!in)
+    int fd = open(selection_file(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
         return errno == ENOENT ? -ENODEV : -errno;
-    char magic[16] = "";
-    int rc = -EINVAL;
-    if (fgets(magic, sizeof(magic), in) && !strcmp(magic, "BFNTFS1\n") &&
-        fgets(out->path, sizeof(out->path), in)) {
-        size_t length = strcspn(out->path, "\n");
-        if (out->path[length] == '\n' && length && out->path[0] == '/') {
-            out->path[length] = 0;
-            if (fscanf(in, "%u %u %d", &out->sector, &out->partition, &out->writable) == 3 &&
-                (out->sector == 512 || out->sector == 4096) && out->partition < 128)
-                rc = 0;
-        }
-    }
-    fclose(in);
-    return rc;
+    struct stat st;
+    char text[1200];
+    int rc = fstat(fd, &st) ? -errno : 0;
+    if (!rc && (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size <= 0 ||
+                st.st_size >= (off_t)sizeof(text)))
+        rc = -EINVAL;
+    ssize_t n = rc ? 0 : read(fd, text, sizeof(text));
+    if (!rc && n != st.st_size)
+        rc = n < 0 ? -errno : -EIO;
+    if (close(fd) && !rc)
+        rc = -errno;
+    if (rc)
+        return rc;
+    text[n] = 0;
+    if (n < 9 || memcmp(text, "BFNTFS1\n/", 9) || memchr(text, 0, (size_t)n))
+        return -EINVAL;
+    char *path = text + 8, *end = strchr(path, '\n');
+    if (!end || (size_t)(end - path) >= sizeof(out->path))
+        return -EINVAL;
+    *end++ = 0;
+    if (!bfpilot_path_is_safe(path) || bfpilot_ntfs_path(path))
+        return -EINVAL;
+    /* Only the exact format written below can enable writes. */
+    if (sscanf(end, "%4u %3u %1d", &out->sector, &out->partition, &out->writable) != 3 ||
+        (out->sector != 512 && out->sector != 4096) || out->partition >= 128 ||
+        (out->writable != 0 && out->writable != 1))
+        return -EINVAL;
+    char canonical[32];
+    snprintf(canonical, sizeof(canonical), "%u %u %d\n", out->sector, out->partition, out->writable);
+    if (strcmp(end, canonical))
+        return -EINVAL;
+    strcpy(out->path, path);
+    return 0;
 }
 
 static int volume_setting(struct volume_setting *out) {
@@ -358,7 +377,8 @@ int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partiti
                 partition = tried;
                 break;
             }
-            if (opened == -EACCES || opened == -ESTALE) {
+            if (opened != -EINVAL && opened != -ENOTSUP && opened != -ENOENT &&
+                opened != -EBADMSG) {
                 rc = opened;
             } else if (tried == 8) {
                 rc = -EINVAL; /* no NTFS volume found */
@@ -371,16 +391,19 @@ int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partiti
             rc = -errno;
     } else if (!rc) {
         char temporary[1100];
-        snprintf(temporary, sizeof(temporary), "%s.tmp", file);
-        int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        int len = snprintf(temporary, sizeof(temporary), "%s.tmp.XXXXXX", file);
+        int fd = len > 0 && (size_t)len < sizeof(temporary) ? mkstemp(temporary) : -1;
         if (fd < 0) {
-            rc = -errno;
+            rc = len <= 0 || (size_t)len >= sizeof(temporary) ? -ENAMETOOLONG : -errno;
         } else {
             char text[1200];
             int length = snprintf(text, sizeof(text), "BFNTFS1\n%s\n%u %u %d\n",
                                   path, sector, partition, writable ? 1 : 0);
-            if (write(fd, text, (size_t)length) != length || fsync(fd))
-                rc = -errno ? -errno : -EIO;
+            ssize_t written = write(fd, text, (size_t)length);
+            if (written != length)
+                rc = written < 0 ? -errno : -EIO;
+            else if (fsync(fd))
+                rc = -errno;
             if (close(fd) && !rc)
                 rc = -errno;
             if (!rc && rename(temporary, file))

@@ -6,6 +6,12 @@
 
 /* Platform services outside the tested dispatcher fail if reached. */
 int unused_stub(void) { abort(); }
+int bfpilot_extras_route(const http_request_t *req, const char *data, size_t n,
+                         size_t length, int *result) {
+    (void)data; (void)n; (void)length; (void)result;
+    assert(!strncmp(req->path, "/fs/", 4) || !strncmp(req->path, "/api/fs/", 8));
+    return 0;
+}
 void bfpilot_log(const char *format, ...) { (void)format; }
 
 void bfpilot_diag_mark_first_http(const char *method, const char *path) {

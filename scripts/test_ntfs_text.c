@@ -178,11 +178,26 @@ static int select_mode(const char *bare, const char *partitioned, const char *sc
   volume("POST", "", 400);
   assert(access(file, F_OK) && errno == ENOENT);
 
+  char temp[640], selected[1024];
+  int writable = 0;
+  snprintf(temp, sizeof(temp), "%s.tmp", file);
+  assert(!symlink(other, temp));
+  FILE *invalid = fopen(file, "w");
+  assert(invalid && fprintf(invalid, "BFNTFS1\n%s\n512 0 2\n", bare) > 0 && !fclose(invalid));
+  assert(bfpilot_ntfs_selected_volume(selected, &writable) == -EINVAL);
+  assert(!unlink(file) && !symlink(other, file));
+  assert(bfpilot_ntfs_selected_volume(selected, &writable) == -ELOOP);
+  assert(!unlink(file));
+
   /* A bare volume, read-only. */
   snprintf(query, sizeof(query), "path=%s", bare);
   volume("POST", query, 200);
   assert(strstr(response, "\"selected\":true") && strstr(response, "\"writable\":false"));
   assert(!bfpilot_ntfs_mount_root(first, &entry) && !bfpilot_ntfs_folder_creation_enabled());
+  struct stat sentinel;
+  assert(!lstat(temp, &sentinel) && S_ISLNK(sentinel.st_mode));
+  assert(!stat(other, &sentinel) && sentinel.st_size == (4 << 20));
+  assert(!unlink(temp));
 
   /* A partitioned disk, writable: the first NTFS partition is found and the
    * earlier generation becomes stale. */
@@ -402,13 +417,17 @@ int main(int argc, char **argv) {
   snprintf(path, sizeof(path), "/@ntfs-image/%s/held-a.txt", held_next);
   snprintf(target, sizeof(target), "/@ntfs-image/%s/held-b.txt", held_next);
   char second[BFPILOT_NTFS_GENERATION_LENGTH + 1];
-  assert(!bfpilot_ntfs_rename(path, target, second, &stage));
+  rc = bfpilot_ntfs_rename(path, target, second, &stage);
+  if (rc) fprintf(stderr, "second rename rc=%d stage=%s\n", rc, stage);
+  assert(!rc);
   assert(strcmp(second, held_next) && strcmp(second, before));
   assert(!bfpilot_ntfs_mount_root(generation, &entry) && !strcmp(generation, second));
   /* Restore the name the NTFS-3G readback expects. */
   snprintf(path, sizeof(path), "/@ntfs-image/%s/held-b.txt", second);
   snprintf(target, sizeof(target), "/@ntfs-image/%s/single.txt", second);
-  assert(!bfpilot_ntfs_rename(path, target, held_next, &stage));
+  rc = bfpilot_ntfs_rename(path, target, held_next, &stage);
+  if (rc) fprintf(stderr, "restore rename rc=%d stage=%s\n", rc, stage);
+  assert(!rc);
   bfpilot_ntfs_identity_test_hold = 0;
   puts("PASS NTFS writes publish new generations without usable timestamps");
   return 0;

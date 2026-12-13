@@ -239,6 +239,13 @@ static int rewrite_after(struct bfpilot_ntfs_image *writer, const struct stat *b
         struct timespec pause = {0, 50 * 1000 * 1000};
         nanosleep(&pause, NULL);
     }
+    /* Filesystem timestamps can lag the wall clock by a tick at rollover.
+       Revalidate the handle after the wait, before touching any data. */
+    struct timespec settle = {0, 50 * 1000 * 1000};
+    nanosleep(&settle, NULL);
+    int rc = bfpilot_ntfs_image_check(writer);
+    if (rc)
+        return rc;
     unsigned char byte;
     off_t at = (off_t)writer->extent.start;
     ssize_t n;
@@ -269,6 +276,8 @@ static int advance_identity(struct bfpilot_ntfs_image *writer, const struct stat
     times[1].tv_sec += 1;
     times[1].tv_nsec = 0;
     if (refuse_times || futimens(writer->fd, times)) {
+        if (!refuse_times && (errno == EIO || errno == ESTALE || errno == EBADF || errno == EFAULT))
+            return -errno;
         int rc = rewrite_after(writer, before);
         if (rc)
             return rc;

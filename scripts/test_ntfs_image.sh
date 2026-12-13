@@ -173,12 +173,13 @@ cc "${flags[@]}" -c scripts/test_ntfs_routes.c -o "$fixture/http.o"
 aliases=()
 while read -r symbol; do
     case "$symbol" in
-        asset_request|bfpilot_appinst_firmware_major|bfpilot_diag_*|bfpilot_log|bfpilot_pkg_is_busy|bfpilot_tile_bootstrap_busy|transfer_*)
+        asset_request|bfpilot_appinst_firmware_major|bfpilot_diag_*|bfpilot_log|bfpilot_pkg_is_busy|bfpilot_tile_bootstrap_busy|bfpilot_autoload_busy|bfpilot_payload_download_busy|transfer_*)
             aliases+=("-Wl,--defsym=$symbol=unused_stub")
             ;;
     esac
 done < <(nm -u "$fixture/http.o" | awk '{print $2}')
 cc "${flags[@]}" -no-pie "$fixture/http.o" src/ntfs_routes.c src/ntfs_mount.c src/ntfs_partitions.c src/ntfs_image.c \
+    third_party/miniz/{miniz,miniz_tdef,miniz_tinfl}.c \
     src/url_codec.c src/path_ops.c src/mime.c src/fs_at.c src/pkg_file.c src/pkg_source_codec.c src/pkg_source_journal.c \
     "$sha" "$archive" -Wl,--gc-sections "${aliases[@]}" \
     -pthread -o "$fixture/http"
