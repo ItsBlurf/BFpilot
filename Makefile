@@ -24,15 +24,15 @@ PYTHON ?= python3
 # Ship / daily use must stay 5905.
 WEB_PORT ?= 5905
 
-VERSION_TAG := bfpilot-v0.5.0
-BUILD_VERSION ?= v0.5.0
+VERSION_TAG := bfpilot-v0.5.0-beta.1
+BUILD_VERSION ?= v0.5.0-beta.1
 
 LLVM_CONFIG ?= $(if $(wildcard $(PS5_PAYLOAD_SDK)/bin/prospero-llvm-config),$(PS5_PAYLOAD_SDK)/bin/prospero-llvm-config,$(CURDIR)/build-tools/llvm-config)
 LLVM_BINDIR ?= $(shell "$(LLVM_CONFIG)" --bindir 2>/dev/null || dirname "$$(command -v clang 2>/dev/null || command -v clang.exe 2>/dev/null || command -v llvm-strip 2>/dev/null || command -v llvm-strip.exe 2>/dev/null || echo clang)" 2>/dev/null || echo .)
 export LLVM_BINDIR
 export LLVM_CONFIG
 
-# Opt-in FTP/WebDAV adapter and detached package source.
+# FTP, WebDAV and HTTPS, also for the separate package helper.
 ifneq ($(strip $(BFPILOT_NET_CURL_PREFIX)),)
 NET_CURL_ROOT := $(subst \,/,$(BFPILOT_NET_CURL_PREFIX))
 NET_CURL_LIBRARY := $(NET_CURL_ROOT)/lib/libcurl.a
@@ -48,7 +48,7 @@ BFPILOT_HTTPS := 1
 endif
 endif
 
-# Experimental regular-file NTFS image reader. Default builds need no Rust.
+# NTFS disk images and USB drives. Needs Rust, so it is off by default.
 BFPILOT_NTFS_IMAGE ?= 0
 ifeq ($(BFPILOT_NTFS_IMAGE),1)
 CARGO ?= cargo

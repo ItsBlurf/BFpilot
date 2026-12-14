@@ -1,11 +1,25 @@
 # Changelog
 
-## 0.5.0
+## v0.5.0-beta.1 (pre-release)
 
-See the [release notes](docs/RELEASE_NOTES_NEXT.md) for details and known limitations.
+See the [release notes](docs/RELEASE_NOTES_v0.5.0-beta.1.md) for the full list and
+known limitations.
 
-- Updated the build to SDK 0.50 and LLVM 23.1.4; corrected firmware detection
-  and Windows helper linking, with rebuilds when the toolchain changes.
+- Added the Packages, Payloads, Storage and Settings sections, with L2/R2 to switch.
+- Added FTP and WebDAV connections, NTFS disk images and read-only NTFS USB drives.
+- Added a payload library, GitHub and catalog downloads over HTTPS, and autoload.
+- Added temperatures, a fan target, text sizes, fullscreen and notifications.
+- Added switches to turn features off, and a choice between Copy & paste and Send
+  to folder.
+- Copies, moves and deletes several items as one job on the console.
+- Fixed false "no space left" errors (#21) and PKG queue timeouts (#20).
+- Fixed lost upload replies, leftover temporary folders and unreported RAR write
+  errors; released kernel access before every exit.
+- Reduced memory use, and closed the 7-Zip helper after extraction.
+- Updated the build to SDK 0.50.
+
+## v0.4.9 — 2026-10-24 (pre-release)
+
 - Added SMB2/3 connections, share browsing, file operations, transfers, previews,
   text editing, space information and remote PKG support.
 - Added more archive formats, AES ZIP, multiple-archive extraction and recovery
@@ -17,10 +31,11 @@ See the [release notes](docs/RELEASE_NOTES_NEXT.md) for details and known limita
 - Kept the interface English-only and removed the Triangle/F1 search shortcut.
 - Assigned R1 to open the highlighted item while keeping Square selection and
   normal X behavior.
-- Reduced the console layout size and removed the extra filename outline.
 - Fixed old archive progress reappearing after reload and delayed replies after sleep.
+- Updated the build to SDK 0.45 and LLVM 23.1.4; corrected firmware detection and
+  Windows helper linking.
 
-## v0.4.4 — 2026-09-10
+## v0.4.4 — 2026-08-11
 
 - Added Media-tile registration and a single payload containing the file manager,
   archive support and package worker.

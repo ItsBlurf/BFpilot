@@ -1,0 +1,106 @@
+# BFpilot 0.5.0 Beta 1
+
+> **Pre-release.** This is a test version before the final 0.5.0. It is tested on
+> firmware 11.60 only. If you prefer a stable version, use
+> [0.4.4](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.4.4).
+
+BFpilot now has five sections: **Files, Packages, Payloads, Storage and Settings**.
+Files still opens first, and L2/R2 switches between them.
+
+## New since 0.4.9
+
+**Packages**
+- Finds PKG files on USB drives, the M.2 drive, `/data/pkg` and folders you choose,
+  and shows which are new, updates or already installed.
+- **Scan network** also looks at your saved SMB, FTP and WebDAV connections.
+
+**Payloads**
+- A payload library with favorites and update checks.
+- Downloads from GitHub releases, the PLK payload catalog or your own catalog, over
+  HTTPS and checked against the published SHA-256 when there is one.
+- Autoload once after each console start, with time to cancel.
+- A list of running payloads, with stop.
+
+**Storage**
+- Free space per drive, the biggest files and folders, and installed games, updates
+  and add-ons with uninstall.
+- NTFS USB drives can be read and copied from.
+
+**Files**
+- FTP and WebDAV connections: browse, upload, download, copy, move, edit text and
+  install PKG files.
+- NTFS disk images: browse, copy, upload, rename, move and delete inside them.
+- Choose **Copy & paste**, **Send to folder** or both for copying and moving.
+- Filter the current folder by name, and save shortcuts to network folders.
+- An upload asks before it replaces a file.
+- Several items are copied, moved or deleted as one job that continues on the PS5
+  when the page is closed.
+
+**Settings**
+- Temperatures, and a fan target that BFpilot can set again when a game resets it.
+- Turn off Packages, Payloads, Storage or the fan controls. It works at once and
+  needs no restart.
+- Three text sizes, fullscreen on the PS5, and a notification when a long job ends.
+- **GitHub-only DNS**, off by default, for consoles whose DNS is `127.0.0.1`.
+
+## Fixed
+
+- False "no space left" errors on drives with little free space
+  ([#21](https://github.com/ItsBlurf/BFpilot/issues/21)).
+- Adding several PKG files could time out
+  ([#20](https://github.com/ItsBlurf/BFpilot/issues/20)).
+- Uploads whose reply was lost are recovered instead of shown as failed.
+- Temporary folders no longer stay behind after BFpilot was stopped during a copy.
+- RAR extraction reports a failed write instead of continuing.
+- BFpilot releases its kernel access before it closes, which could make the console
+  unstable on exit.
+- Messages no longer hide under the controller legend.
+
+## Changed
+
+- Uses less memory at rest: about 7 MB instead of 9 MB on firmware 11.60. The
+  7-Zip helper (11 MB) closes 30 seconds after the last extraction.
+- Faster copies from FTP and WebDAV.
+- System functions that some firmwares lack are now optional.
+- The page also works in older PS5 browsers.
+- Built with PS5 payload SDK 0.50.
+
+## Coming from 0.4.4
+
+This version also includes everything from the 0.4.9 pre-release: SMB connections,
+the built-in archive service with more formats and AES ZIP, extracting several
+archives in a row, separate downloads, **Results**, and large-folder copies that
+start at once. See the
+[changelog](https://github.com/ItsBlurf/BFpilot/blob/v0.5.0-beta.1/CHANGELOG.md).
+
+## Known limitations
+
+- Archives on a network share must be copied to the PS5 before extracting.
+- BFpilot does not write to NTFS USB drives.
+- A folder merge does not undo files it already replaced when a later one fails.
+- A PKG accepted by the PS5 is not installed yet; check the PS5's notifications.
+
+**Please test and report:** these were tested in a simulation on a PC, not yet on a
+console: changing the fan target, uninstalling a title and real NTFS USB drives.
+Installing from the Packages section and every firmware other than 11.60 also need
+more testing.
+
+## Install or update
+
+Send `bfpilot.elf` to your ELF loader on port 9021, then open
+`http://<PS5_IP>:5905/`. If BFpilot was already open, reload the page. Your settings
+in `/data/BFpilot` are kept. `SHA256SUMS` below lets you check the download.
+
+## Credits
+
+Packages and Payloads were inspired by [PLK](https://github.com/itsPLK), Storage by
+[igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer), the fan controls by
+[drakmor](https://github.com/drakmor/fan_target). RAR cancellation was contributed by
+[oz5hk](https://github.com/ItsBlurf/BFpilot/pull/15). All authors and licenses:
+[NOTICE.md](https://github.com/ItsBlurf/BFpilot/blob/v0.5.0-beta.1/NOTICE.md).
+
+## Support
+
+- [PayPal](https://paypal.me/nblurf)
+- Bitcoin (BTC): `1CW8JWSnWc5w7yKhYk7ixAFG487nU5Jrzc`
+- USDT (Tron / TRC20): `TRcrCeonXzgyxjR4LGzo4JdfEHYGGqD3gX`

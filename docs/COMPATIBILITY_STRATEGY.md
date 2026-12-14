@@ -40,26 +40,31 @@ their restoration afterward. The separate package worker avoids changing the
 file manager's credentials. Missing loader or kernel support produces an error
 instead of continuing with guessed offsets.
 
-## SMB package sources
+## Network package sources
 
-SMB packages are served to Sony through an included local HTTP service. It reads
+Packages on SMB, FTP and WebDAV servers and inside NTFS images are served to Sony through an included local HTTP service. It reads
 requested ranges from the server without copying the whole package to the PS5.
 It checks that the source has not changed and keeps running across an ordinary
 BFpilot exit or reload. Unused sources expire after 24 hours without activity.
 
-Keep the SMB server and source available until installation finishes. A rejected
+Keep the server and source available until installation finishes. A rejected
 submission releases its source; an unconfirmed response keeps the source because
 Sony may already have accepted it. Check PS5 notifications and installed content
 before retrying. Queue acceptance is separate from installation completion.
 
 ## Testing
 
-Tested on firmware 11.60, with desktop UI checks in Chrome, Firefox and WebKit.
+Tested on firmware 11.60. The page is also checked on a PC in current Chrome and in
+a WebKit version from 2020, close to the browser of older firmwares. System functions
+that some firmwares lack are optional: BFpilot starts without them and leaves out
+what needs them, such as fast file reservation or temperatures.
 
 ## Known limitations
 
-- Direct SMB extraction is unsupported. Copy locally, extract, then copy the
-  result back if needed.
+- Archives on a network share cannot be extracted in place. Copy them to the PS5
+  first.
+- NTFS USB drives are read-only, and drives locked with BitLocker cannot be opened.
+  Reading them is tested with disk images on a PC, not yet with a real drive.
 - A folder merge replaces files individually. An error does not undo replacements
   that already finished. See [temporary files and recovery](PRIVATE_STAGING.md).
 - An extraction batch accepts up to 2,048 local archive files.

@@ -1,7 +1,7 @@
 # Archive extraction
 
-BFpilot includes and starts its archive service automatically. No separate
-payload is required. State and logs are under `/data/BFpilot/archive-integrated/`:
+BFpilot includes its archive service, starts it when needed and closes it 30 seconds
+after the last extraction. No separate payload is required. State and logs are under `/data/BFpilot/archive-integrated/`:
 `job.ini`, `status.json`, `archive-worker.log` and `daemon.lock`.
 
 ## Supported formats

@@ -1,146 +1,116 @@
 # BFpilot
 
-Web-based file manager for the PS5. Runs as a single `bfpilot.elf`, accessible
-from the console browser or another device on the same network.
+A web-based file manager for the PS5. One payload, `bfpilot.elf`, opened from the
+console's browser or from any phone or PC on the same network.
 
-[Downloads](https://github.com/ItsBlurf/BFpilot/releases) · [Release notes](docs/RELEASE_NOTES_NEXT.md) · [Changelog](CHANGELOG.md)
+[**Download**](https://github.com/ItsBlurf/BFpilot/releases) ·
+[Release notes](docs/RELEASE_NOTES_v0.5.0-beta.1.md) ·
+[Changelog](CHANGELOG.md) ·
+[Report a problem](https://github.com/ItsBlurf/BFpilot/issues)
+
+> **0.5.0 Beta 1 is a pre-release.** It is tested on firmware 11.60 only. The last
+> stable version is [0.4.4](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.4.4).
+
+![Files in BFpilot](docs/images/files.png)
+
+<sub>The pictures show sample data.</sub>
 
 ## Features
 
-- Browse, copy, move, rename, delete and change permissions.
-- Upload files and folders; download selections individually or as a TAR.
-- Connect to SMB2/3 shares for file transfers, editing and PKG access.
-- Extract ZIP/ZIPX, RAR, 7z and [other formats](docs/ARCHIVE_EXTRACTION.md),
-  including supported encrypted and split archives.
-- Queue multiple extractions, merge folders and review operation results.
-- Search indexed paths, edit text files and view images.
-- Load ELF/BIN/JS payloads and submit local or SMB-hosted PKGs for installation.
-- **Payloads:** keep a payload library, download from GitHub releases or the
-  PLK payload catalog, check for updates, autoload once after each console
-  start, and see or stop running payloads.
-- **Packages:** find PKGs on USB, M.2 and chosen folders and compare them with
-  what is installed.
-- **Storage:** drive space, biggest files and folders, installed titles and
-  uninstall.
-- **Settings:** fan target and temperatures, text size, and whether Files shows
-  **Copy & paste**, **Send to folder** or both. Features you do not use (Packages,
-  Payloads, Storage, Temperature and fan) can be turned off here. An off
-  feature runs nothing in the background, also no autoload, and its tab is
-  hidden. Files still opens packages and payloads.
+**Files**
 
-Payload downloads need working DNS on the console. If its DNS is set to
-`127.0.0.1` to block Sony servers, either run a DNS payload such as
-[nanoDNS](https://github.com/drakmor/nanoDNS), or turn on **GitHub-only DNS**
-in Settings. With that on, BFpilot asks 1.1.1.1 (then 8.8.8.8) only for
-GitHub's download addresses and the built-in catalog, and only when the
-console's own DNS cannot answer. It is off by default.
+- Browse, copy, move, rename, delete and change permissions, with progress and cancel.
+- Upload files and folders; download single files or a selection as TAR.
+- Extract ZIP, RAR, 7z and [other formats](docs/ARCHIVE_EXTRACTION.md), including
+  passwords, split archives and several archives in a row.
+- Connect to [SMB, FTP and WebDAV](docs/NETWORK.md) servers.
+- Open NTFS disk images, and read NTFS USB drives.
+- Search all drives, edit text files, view images.
+- Load ELF, BIN and JS payloads and install PKG files.
 
-## Usage
+**Sections**
 
-Load `bfpilot.elf` through your ELF loader on port **9021**:
+| Section | What it does |
+| --- | --- |
+| Packages | Finds PKG files on your drives and compares them with what is installed |
+| Payloads | Payload library, downloads from GitHub or a catalog, autoload, running payloads |
+| Storage | Free space, biggest files and folders, installed games and apps |
+| Settings | Temperatures and fan target, text size, fullscreen and how copying works |
 
-```sh
-python3 payload_sender.py <PS5_IP> 9021 bfpilot.elf
-```
+Packages, Payloads, Storage and the fan controls can each be turned off in
+Settings. A feature that is off runs nothing in the background.
 
-Open **`http://<PS5_IP>:5905/`**. BFpilot registers a Media tile automatically;
-no separate installer is needed. Reload the browser page after updating.
+![Settings in BFpilot](docs/images/settings.png)
+
+## Getting started
+
+1. Start an ELF loader on the PS5 (port 9021).
+2. Send the payload from your PC:
+
+   ```sh
+   python3 payload_sender.py <PS5_IP> bfpilot.elf
+   ```
+
+3. Open `http://<PS5_IP>:5905/` on any device, or use the BFpilot tile that
+   appears under Media on the PS5.
+
+To update, send the new `bfpilot.elf` and reload the page. Settings are kept.
+
+BFpilot has no password: anyone on your network can open it. Use it on a network
+you trust and do not forward port 5905 to the internet.
 
 ### Controller
 
 | Button | Action |
 | --- | --- |
+| D-pad | Move through items and controls |
+| R1 | Open the highlighted item, or press the focused button |
+| Square | Select or clear the highlighted file |
 | L2 / R2 | Previous / next section |
-| R1 | Open the highlighted item (in other sections: press the focused button) |
-| D-pad | Move through items or controls |
-| Square | Toggle selection |
-| X | Normal browser interaction |
-
-R1 opens the highlighted item regardless of multi-selection.
+| X | Normal browser click |
 
 ## Compatibility
 
-Tested on firmware **11.60**.
+- Tested on firmware **11.60**. Other firmwares may work; reports are welcome.
+- Archives on a network share must be copied to the PS5 before extracting.
+- A PKG that was accepted by the PS5 is not installed yet. Follow the progress in
+  the PS5's notifications, and keep a network source online until it finishes.
 
-Direct SMB extraction is unsupported; copy the archive locally first. For SMB
-installs, keep the server and source file available until installation finishes.
-PKG queue acceptance does not confirm completed installation.
+See [installation and compatibility](docs/COMPATIBILITY_STRATEGY.md) for details and
+[known limitations](docs/COMPATIBILITY_STRATEGY.md#known-limitations). Keep backups
+of important files.
 
-See [known limitations](docs/COMPATIBILITY_STRATEGY.md#known-limitations).
-Keep backups of important files.
+### Downloads and DNS
 
-## Build
-
-Built with [PS5 payload SDK 0.50](https://github.com/ps5-payload-dev/sdk/releases/tag/v0.50)
-and LLVM 23.1.4. GNU Make and Python are also required.
-
-```sh
-export PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk
-make all
-make inspect-imports
-```
-
-Windows: set `PS5_PAYLOAD_SDK` and run `build.cmd` from a configured toolchain
-environment. Output: `bfpilot.elf`.
-
-To build the optional FTP/WebDAV adapter for development, download
-the official [curl 8.23.0 source archive](https://github.com/curl/curl/releases/tag/curl-8_23_0).
-On Linux or WSL, run `bash scripts/build_net_curl.sh ps5 curl-8.23.0.tar.xz <new-build-directory>`
-with the PS5 SDK and LLVM configured. The script checks the archive SHA-256 and
-keeps the build outside the SDK. Pass the resulting `install` directory as
-`BFPILOT_NET_CURL_PREFIX` when running Make (or `build.cmd` with a Windows-readable
-prefix). Enabled builds expose FTP and WebDAV in **Network Connections**.
-Plain FTP supports MLSD and compatible LIST listings. FTP and HTTP WebDAV
-use unencrypted connections.
-
-Use **Upload Files** or **Upload Folder** to keep your filenames on FTP.
-BFpilot uploads to a unique staging folder before publishing the requested
-name. The server decides whether it can replace an existing file.
-**Copy** to FTP stages files and folders before publishing. Folder copies
-use a typed Unix-style FTP listing and require an unused destination name.
-**Move** and **Paste Here** support files and folders within one FTP
-connection and from local storage or SMB into FTP. Moving a WebDAV file
-into FTP requires a strong source revision. Moves into FTP read back and
-verify every copied file before removing the source. **Rename**, **Copy**, and **Move**
-ask for confirmation before FTP publication. When a reply is lost, open
-**Results** to check the source, destination, or staging path.
-FTP folder deletion requires a Unix-style `LIST -a` response. BFpilot checks
-the selected tree before removing entries and stops when it sees a link or
-special file. Cancellation or a server error can leave a partially deleted
-folder. Refresh to see the remaining files.
-WebDAV files with a strong source revision can move to an unused filename
-in an existing local folder. BFpilot stages the complete file on the same
-device and checks the published file before removing that WebDAV revision.
-FTP text editing checks the original bytes before publishing a staged save.
-FTP rename has no server-side version check, so another editor can still
-change the file in the interval between BFpilot's final check and rename.
-The server must allow replacing the file.
-
-Payload downloads (GitHub and catalogs) need HTTPS. Download the official
-[Mbed TLS 3.6.8 archive](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8)
-and add `--tls mbedtls-3.6.8.tar.bz2` to the `build_net_curl.sh` command. A
-prefix built this way turns HTTPS on automatically. Optionally pass a curl
-prefix without TLS as `BFPILOT_PKG_SOURCE_CURL_PREFIX` to keep the internal
-PKG source helper smaller; it never uses HTTPS.
-
-Pass `--ftp-stou` as the fourth argument to `build_net_curl.sh` to enable
-**Upload with a server-generated name**. This action uploads one file into a
-fresh BFpilot upload folder. It requires an FTP server that supports STOU and
-allows creating files and directories. The upload result shows the path.
+Payload downloads need working DNS on the console. If its DNS is `127.0.0.1` to
+block Sony servers, run a DNS payload such as
+[nanoDNS](https://github.com/drakmor/nanoDNS), or turn on **GitHub-only DNS** in
+Settings. BFpilot then asks 1.1.1.1 or 8.8.8.8 for GitHub's download addresses and
+the built-in catalog, and only when the console's own DNS cannot answer. It is off
+by default.
 
 ## Documentation
 
 - [Archives](docs/ARCHIVE_EXTRACTION.md)
+- [Network connections: SMB, FTP and WebDAV](docs/NETWORK.md)
 - [Installation and compatibility](docs/COMPATIBILITY_STRATEGY.md)
 - [Temporary files and recovery](docs/PRIVATE_STAGING.md)
 - [Transfers](docs/PERFORMANCE_STABILITY.md) and [upload troubleshooting](docs/UPLOAD_PERFORMANCE.md)
+- [Building and testing](docs/BUILDING.md)
 - [Folder-size API](docs/BACKGROUND_SIZE_API.md)
 
-Settings and logs: `/data/BFpilot`. Binary checksums: [SHA256SUMS](SHA256SUMS).
+Settings and logs are in `/data/BFpilot` on the PS5. Include `log.txt` when you
+[report a problem](https://github.com/ItsBlurf/BFpilot/issues), after removing
+anything private.
 
-## License
+## Credits and license
 
-[MIT](LICENSE). See [NOTICE.md](NOTICE.md) for contributors and third-party licenses.
+BFpilot is [MIT licensed](LICENSE). It builds on and learned from the work of many
+people in the PS5 homebrew community. Packages and Payloads were inspired by
+[PLK](https://github.com/itsPLK), Storage by
+[igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer), and the fan
+controls by [drakmor](https://github.com/drakmor/fan_target). All authors, sources
+and third-party licenses are listed in [NOTICE.md](NOTICE.md).
 
 ## Support
 

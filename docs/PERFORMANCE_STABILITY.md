@@ -65,4 +65,4 @@ report under `logs/` and removes its own uniquely named test directory.
 - [FreeBSD posix_fadvise](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+13.0-RELEASE&query=posix_fadvise&sektion=2)
 - [FreeBSD posix_fallocate](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+8.3-RELEASE&query=posix_fallocate&sektion=2)
 - [ps5upload transfer code](https://github.com/phantomptr/ps5upload/blob/main/payload/src/runtime.c)
-- [zftpd HTTP configuration](https://github.com/seregonwar/zftpd/blob/main/include/http_config.h)
+- [zftpd](https://github.com/seregonwar/zftpd)

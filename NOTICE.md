@@ -21,10 +21,9 @@ their own licenses and notices.
 - **Yoran Heling:** `third_party/yxml` is MIT-licensed and pinned to
   [57497cd](https://github.com/getdnsapi/yxml/commit/57497cdcacb6e5538e6bf6dad0b274896d9b3962).
   Its source and notice are included as separate dependency files.
-- **Daniel Stenberg and curl contributors:** the optional FTP/WebDAV adapter
-  was built with [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0).
+- **Daniel Stenberg and curl contributors:** FTP, WebDAV and HTTPS
+  use [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0).
   libcurl retains the [curl license](https://curl.se/docs/copyright.html).
-  The payload downloads use the same curl version with HTTPS.
 - **Mbed TLS contributors:** HTTPS in the main payload uses
   [Mbed TLS 3.6.8](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8),
   used under Apache-2.0 (its dual license); see `third_party/mbedtls/LICENSE`.
@@ -34,9 +33,9 @@ their own licenses and notices.
 - **Mozilla and the curl project:** `third_party/cacert/cacert.pem` is Mozilla's
   root certificate list (MPL-2.0 data) as published at https://curl.se/ca/.
 - **ItsBlurf / Payload Manager+:** the GitHub release download in Payloads is
-  ported from the owner's own Payload Manager+ Hub code and relicensed here
-  under MIT. Payload Manager+'s other parts are upstream GPL code and are not
-  included.
+  ported from ItsBlurf's own Payload Manager+ code and licensed here under MIT.
+  Payload Manager+'s other parts are GPL code from its upstream project and are
+  not included.
 
 ## References and acknowledgments
 

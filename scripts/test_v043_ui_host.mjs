@@ -106,7 +106,7 @@ assert(actionsBlock.indexOf('id="selection"') < actionsBlock.indexOf('id="contex
 assert(/\.context-actions\[hidden\]\s*\{[^}]*display:\s*none/s.test(html),
   'hidden contextual actions consume no toolbar space')
 const buildVersion = version.match(/#define BUILD_VERSION "([^"]+)"/)?.[1]
-assert(buildVersion && /^v\d+\.\d+\.\d+(?:-dev\.\d+)?$/.test(buildVersion), 'explicit build version')
+assert(buildVersion && /^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|dev)\.\d+)?$/.test(buildVersion), 'explicit build version')
 assert(makefile.includes('BUILD_VERSION ?= ' + buildVersion) &&
        makefile.includes('VERSION_TAG := bfpilot-' + buildVersion) &&
        version.includes('"bfpilot-' + buildVersion + '"'), 'header and build versions match exactly')
