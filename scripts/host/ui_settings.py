@@ -47,6 +47,7 @@ for view in VIEWPORTS[:3]:
     out = page.evaluate("""() => [...document.querySelectorAll('.sx-set .sx-opt')].filter(o => {
         const a = o.getBoundingClientRect(), b = o.closest('.sx-panel').getBoundingClientRect(); return a.bottom > b.bottom || a.right > b.right; }).map(o => o.innerText)""")
     check(not out, name + " options stay inside their box", out)
+    check(page.inner_text(".sx-set h3 .sx-thanks") == "If you like this feature, consider supporting drakmor.", name + " thanks in the fan box")
     if name == "ps5-tv":
         # GitHub-only DNS adds a line when it was used.
         page.evaluate("() => { document.getElementById('sx-gh-dns-last').textContent = 'Last lookup: itsplk.github.io: 185.199.108.153 (1.1.1.1)'; }")

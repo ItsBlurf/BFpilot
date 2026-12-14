@@ -130,6 +130,9 @@
   .sx-nav button { display: flex; justify-content: space-between; align-items: center; gap: calc(8px * var(--ts)); text-align: left; width: 100%; }
   .sx-nav button[aria-selected="true"], .sx-chips button[aria-pressed="true"] {
     border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600; }
+  .sx-nav .sx-thanks { margin-top: calc(8px * var(--ts)); }
+  .sx-thanks b, .sx-thanks a { color: #a9e2c4; font-weight: 600; }
+  .sx-page .sx-thanks a:focus-visible { border-radius: 4px; }
   .sx-count { color: var(--muted); font-weight: 400; font-size: var(--sx-sub); }
   .sx-pane { display: flex; flex-direction: column; gap: calc(10px * var(--ts)); min-height: 0; min-width: 0; }
   .sx-bar-top { display: flex; flex-wrap: wrap; gap: calc(8px * var(--ts)); align-items: center; }
@@ -231,6 +234,7 @@
   .w-nav .sx-page { grid-template-columns: minmax(0, 1fr); }
   .w-nav .sx-nav { flex-direction: row; flex-wrap: wrap; overflow: visible; }
   .w-nav .sx-nav h2 { width: 100%; }
+  .w-nav .sx-nav .sx-thanks { width: 100%; margin: 0; }
   .w-nav .sx-nav button { width: auto; }
   .w-nav .sx-page button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .w-nav .sx-cards, .w-nav .sx-grid { grid-template-columns: minmax(0, 1fr); }
@@ -246,7 +250,20 @@
   /* ---------------------------------------------------------------- frame */
   /* The page frame of one section: title + view list on the left, the open
    * view on the right. views: [[key, label]]; counts are filled in later. */
-  function frame(title, views, currentView, onview) {
+  /* A thank-you to the creator whose work inspired a feature: their donation page,
+   * or their project when they have none. On the PS5 a link would leave BFpilot. */
+  const CREATORS = {
+    packages: ['PLK', 'https://github.com/itsPLK/ps5-pkg-manager/blob/main/DONATE.md'],
+    payloads: ['PLK', 'https://github.com/itsPLK/ps5-payload-manager/blob/main/DONATE.md'],
+    storage: ['igorwojda', 'https://github.com/igorwojda/ps5-disk-space-analyzer'],
+    fan: ['drakmor', 'https://github.com/drakmor/fan_target']
+  };
+  function thanks(feature, tag) {
+    const [name, href] = CREATORS[feature], [before, after] = t('If you like this feature, consider supporting {name}.').split('{name}');
+    const who = document.documentElement.classList.contains('ps5') ? h('b', { text: name }) : h('a', { href, target: '_blank', rel: 'noopener noreferrer', text: name });
+    return h(tag, { class: 'sx-note sx-thanks' }, before, who, after);
+  }
+  function frame(title, views, currentView, onview, feature) {
     const pane = h('section', { class: 'sx-pane', 'aria-label': title });
     let nav = null;
     const navButtons = new Map();
@@ -257,7 +274,7 @@
             { role: 'tab', 'aria-selected': String(key === currentView), dataset: { view: key } });
           navButtons.set(key, b);
           return b;
-        })));
+        })), thanks(feature, 'p'));
     }
     const page = h('div', { class: 'sx-page' + (views ? '' : ' nonav') }, nav, pane);
     return {
@@ -278,7 +295,7 @@
 
   async function renderPayloads(root) {
     const f = frame(t('Payloads'), [['library', t('Library')], ['github', t('GitHub')], ['catalog', t('Catalog')],
-      ['running', t('Running')], ['autoload', t('Autoload')]], pay.view, (k) => { pay.view = k; f.select(k); openView(); });
+      ['running', t('Running')], ['autoload', t('Autoload')]], pay.view, (k) => { pay.view = k; f.select(k); openView(); }, 'payloads');
     put(root, f.page);
     payFrame = f;
     const job = jobBox();
@@ -623,7 +640,7 @@
   const pk = { view: 'all' };
   async function renderPackages(root) {
     const f = frame(t('Packages'), [['all', t('All packages')], ['update', t('Updates')], ['not_installed', t('Not installed')],
-      ['same', t('Already installed')], ['folders', t('Scan folders')]], pk.view, (k) => { pk.view = k; f.select(k); open(); });
+      ['same', t('Already installed')], ['folders', t('Scan folders')]], pk.view, (k) => { pk.view = k; f.select(k); open(); }, 'packages');
     put(root, f.page);
     let data = null;
     const stateText = { not_installed: [t('Not installed'), ''], older: [t('Update for installed game'), 'warn'],
@@ -705,7 +722,7 @@
   const kindName = () => ({ app: t('Game / app'), patch: t('Update'), addcont: t('Add-on') });
   async function renderStorage(root) {
     const f = frame(t('Storage'), [['overview', t('Overview')], ['titles', t('Games and apps')],
-      ['files', t('Biggest files')], ['folders', t('Biggest folders')]], st.view, (k) => { st.view = k; f.select(k); open(); });
+      ['files', t('Biggest files')], ['folders', t('Biggest folders')]], st.view, (k) => { st.view = k; f.select(k); open(); }, 'storage');
     put(root, f.page);
     let titles = null, places = null;
     const titlesReady = get('/api/storage/titles').then(d => { titles = d.titles; f.count('titles', titles.length); return titles; })
@@ -943,7 +960,7 @@
       try { await post('/api/settings/prefs', { copy_mode: mode }); } catch (e) { BF.setCopyMode(old); throw e; }
     });
     /* Features: off means nothing of it runs and its tab is gone. */
-    const feature = (name, title, creator, ask) => option(title, note(t('Inspired by {name}', { name: creator })), toggle('sx-on-' + name, prefs[name], async (on) => {
+    const feature = (name, title, ask) => option(title, note(t('Inspired by {name}', { name: CREATORS[name][0] })), toggle('sx-on-' + name, prefs[name], async (on) => {
       const question = on || !ask ? '' : await ask();
       if (question && !confirm(question + '\n' + t('Turn it off?'))) return false;
       BF.toast((await post('/api/settings/feature', { name, enabled: on ? 1 : 0 })).message);
@@ -955,13 +972,13 @@
     }), 'sx-on-' + name);
     const features = prefs && h('div', { class: 'sx-panel' }, h('h3', {}, t('Features'),
       h('span', { class: 'sx-note' }, t('Turn off what you do not use. Files still opens every .pkg and .elf.'))), h('div', { class: 'sx-two' },
-      feature('packages', t('Packages'), 'PLK'),
-      feature('payloads', t('Payloads'), 'PLK', async () => {
+      feature('packages', t('Packages')),
+      feature('payloads', t('Payloads'), async () => {
         const a = await get('/api/payloads/autoload');
         return a.config.enabled && a.config.entries.length ? t('Autoload will not run while Payloads is off.') : '';
       }),
-      feature('storage', t('Storage'), 'igorwojda'),
-      feature('fan', t('Temperature and fan'), 'drakmor', async () =>
+      feature('storage', t('Storage')),
+      feature('fan', t('Temperature and fan'), async () =>
         fan && fan.enabled ? t('BFpilot\'s fan control stops and {max} °C, this console\'s own value, comes back.', { max: fan.stock }) : '')));
     const payloadSwitches = () => { const box = document.getElementById('sx-gh-dns'); if (box) box.disabled = !prefs.payloads; };
     const pref = (name) => async (on) => { await post('/api/settings/prefs', { [name]: on ? 1 : 0 }); BF.toast(t('Saved')); };
@@ -981,7 +998,7 @@
       dns && option(t('GitHub-only DNS'), [note(t('Only when the console\'s own DNS cannot find GitHub. Asks {servers}.', { servers: dns.servers.join(' / ') })), dnsLast],
         toggle('sx-gh-dns', dns.enabled, async (on) => { BF.toast((await post('/api/settings/github-dns', { enabled: on ? 1 : 0 })).message); }), 'sx-gh-dns'));
 
-    const temps = h('dl', { class: 'sx-facts four' }), fanState = h('span'), fanOff = h('span'), fanBox = h('div', { class: 'sx-panel' }, h('h3', {}, t('Temperature and fan'), fanOff), temps);
+    const temps = h('dl', { class: 'sx-facts four' }), fanState = h('span'), fanOff = h('span'), fanBox = h('div', { class: 'sx-panel' }, h('h3', {}, t('Temperature and fan'), fanOff, thanks('fan', 'span')), temps);
     const info = h('dl', { class: 'sx-facts' });
     let input = null, atStart = null, fan = null, fanLook = '';
     function drawFan() {

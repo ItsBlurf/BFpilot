@@ -33,6 +33,8 @@
   fan. This works at once, without a restart. Everything is on at first.
   Turning the fan feature off puts the console's own fan target back. Running
   downloads and autoload are never cut off.
+- Packages, Payloads, Storage and Temperature and fan name the creator whose work
+  inspired them, with a link to support them (plain text on the PS5).
 - Settings, Copy and move: Files shows **Copy & paste** (copy, open another
   folder, paste), **Send to folder** (choose the folder first), or both as
   before.
