@@ -79,6 +79,7 @@ static void write_pipe_added(struct write_pipe *pipe, size_t size) {
   if(pipe->used[pipe->fill] == WRITE_PIPE_BLOCK) write_pipe_hand_over(pipe);
 }
 
+#ifdef BFPILOT_ENABLE_NET_READ /* only network copies add data piece by piece */
 static int write_pipe_add(struct write_pipe *pipe, const void *data, size_t size) {
   const unsigned char *from = data;
   while(size) {
@@ -93,6 +94,7 @@ static int write_pipe_add(struct write_pipe *pipe, const void *data, size_t size
   }
   return 0;
 }
+#endif
 
 /* Writes the rest, or drops it when give_up is set. Returns the first write
  * error. All writes have ended when this returns. */

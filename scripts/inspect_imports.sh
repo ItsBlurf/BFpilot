@@ -142,7 +142,8 @@ grep -F 'PKG_WORKER_BIN := build/internal/' Makefile >/dev/null || {
   echo "inspect-imports: private embedded PKG worker is not wired" >&2
   exit 1
 }
-"${PYTHON:-python3}" - "${file}" build/internal/{bfpilot-pkg-worker,bf-pkg-source,bfpilot-full-archive,cacert}.lzma <<'PY'
+"${PYTHON:-python3}" - "${file}" build/internal/{bfpilot-pkg-worker,bf-pkg-source,bfpilot-full-archive}.lzma \
+  ${BFPILOT_HTTPS:+build/internal/cacert.lzma} <<'PY'
 import sys
 release = open(sys.argv[1], 'rb').read()
 for name in sys.argv[2:]:

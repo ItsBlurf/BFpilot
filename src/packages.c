@@ -202,11 +202,13 @@ static int add_smb_place(const bfpilot_smb_record_t *r, void *context) {
   return 0;
 }
 
+#ifdef BFPILOT_ENABLE_NET_READ
 static int add_net_place(const bfpilot_net_record_t *r, int has_password, void *context) {
   (void)has_password;
   add_place(context, "/net/", r->id, r->label[0] ? r->label : r->server, 0);
   return 0;
 }
+#endif
 
 typedef struct {
   char (*names)[256];
@@ -275,7 +277,9 @@ static int scan_network(scan_t *s, char *failed, size_t failed_size) {
   net_places_t *places = calloc(1, sizeof(*places));
   if(!places) return 0;
   if(bfpilot_smb_records(add_smb_place, places)) s->errors++;
+#ifdef BFPILOT_ENABLE_NET_READ
   if(bfpilot_net_records(add_net_place, places)) s->errors++;
+#endif
   int count = places->count;
   for(int i = 0; i < count && !cache.cancel && !s->truncated; i++) {
     net_place_t *p = &places->items[i];
@@ -580,7 +584,9 @@ int bfpilot_packages_route(const http_request_t *req, int *handled) {
     net_places_t *places = calloc(1, sizeof(*places));
     if(!places) return ex_send_error(req, 500, "Out of memory");
     (void)bfpilot_smb_records(add_smb_place, places);
+#ifdef BFPILOT_ENABLE_NET_READ
     (void)bfpilot_net_records(add_net_place, places);
+#endif
     int count = places->count;
     free(places);
     if(!count) return ex_send_error(req, 409, "No network connection is saved. Add one in Files first.");

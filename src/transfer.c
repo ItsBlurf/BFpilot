@@ -2128,7 +2128,6 @@ static int smb_list_request(const http_request_t *req,const char *path) {
   return serve_owned(req,200,b.data,b.len);
 }
 
-#ifdef BFPILOT_ENABLE_NET_READ
 static int net_http_status(int rc) {
   if(rc == -EINVAL) return 400;
   if(rc == -EACCES) return 403;
@@ -2137,6 +2136,7 @@ static int net_http_status(int rc) {
   return 502;
 }
 
+#ifdef BFPILOT_ENABLE_NET_READ
 static int net_json_record(const bfpilot_net_record_t *record, int has_password,
                            void *context) {
   struct smb_json_entries *list = context;

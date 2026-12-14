@@ -414,6 +414,9 @@ ifneq ($(filter release,$(MAKECMDGOALS)),)
 ifeq ($(strip $(BFPILOT_NET_CURL_PREFIX)),)
 $(error release needs BFPILOT_NET_CURL_PREFIX (the pinned libcurl install))
 endif
+ifneq ($(BFPILOT_HTTPS),1)
+$(error release needs a curl install that was built with --tls)
+endif
 ifneq ($(BFPILOT_NTFS_IMAGE),1)
 $(error release needs BFPILOT_NTFS_IMAGE=1)
 endif
@@ -421,7 +424,7 @@ endif
 release: inspect-imports
 	@echo "release: FTP/WebDAV and NTFS enabled"
 inspect-imports: all
-	$(call run,bash scripts/inspect_imports.sh $(BFPILOT_BIN))
+	$(call run,BFPILOT_HTTPS=$(BFPILOT_HTTPS) bash scripts/inspect_imports.sh $(BFPILOT_BIN))
 
 deploy-bfpilot: bfpilot
 	$(call run,$(DEPLOY_CMD) -h $(PS5_HOST) -p $(PS5_PORT) $(BFPILOT_BIN))

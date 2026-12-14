@@ -60,11 +60,13 @@ static void meta_path(char *out, size_t size, const char *name) {
   snprintf(out, size, "%s/%s.json", META_DIR, name);
 }
 
+#ifdef BFPILOT_ENABLE_HTTPS
 static uint64_t fnv1a(const char *s) {
   uint64_t h = 1469598103934665603ull;
   for(; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ull; }
   return h;
 }
+#endif
 
 static int file_size(const char *path, uint64_t *size, int64_t *mtime) {
   struct stat st;
@@ -1386,6 +1388,8 @@ static int updates_request(const http_request_t *req) {
   jw_fmt(&b, "],\"checked\":%d,\"failed\":%d}", checked, failed);
   return ex_send_json(req, 200, &b);
 }
+#else
+int bfpilot_payload_download_busy(void) { return 0; }
 #endif /* BFPILOT_ENABLE_HTTPS */
 
 /* ---------------------------------------------------------------- routing */

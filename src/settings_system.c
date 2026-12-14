@@ -261,11 +261,13 @@ static int system_request(const http_request_t *req) {
   int gpu = 0;
   int gpu_rc = on ? bfpilot_platform_soc_temp(BFPILOT_SOC_SENSOR_GPU, &gpu) : -ENODEV;
   jw_fmt(&b, ",\"temps\":{\"cpu\":%d,\"gpu\":%d", cpu_rc ? -1 : cpu, gpu_rc ? -1 : gpu);
+#ifdef BFPILOT_ENABLE_HTTPS
   char last[160];
   bfpilot_github_dns_last(last, sizeof(last));
   jw_fmt(&b, "},\"github_dns\":{\"enabled\":%s,\"servers\":[\"1.1.1.1\",\"8.8.8.8\"],\"last\":",
          bfpilot_github_dns_enabled() ? "true" : "false");
   jw_str(&b, last);
+#endif
   jw_raw(&b, "}}");
   return ex_send_json(req, 200, &b);
 }
@@ -336,6 +338,7 @@ static int restore_request(const http_request_t *req) {
   return ex_send_ok(req, msg);
 }
 
+#ifdef BFPILOT_ENABLE_HTTPS
 static int github_dns_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
   int on = ex_arg_int(req, "enabled", 0) != 0;
@@ -343,6 +346,7 @@ static int github_dns_request(const http_request_t *req) {
   bfpilot_log("settings: GitHub-only DNS %s", on ? "on" : "off");
   return ex_send_ok(req, on ? "GitHub-only DNS is on" : "GitHub-only DNS is off");
 }
+#endif
 
 /* Page-side facts for hardware checks (controller key codes, viewport):
  * one short, printable line in the log, at most 200 per BFpilot run. */
@@ -363,7 +367,9 @@ int bfpilot_settings_route(const http_request_t *req, int *handled) {
   if(!strcmp(p, "/api/settings/system")) return system_request(req);
   if(ex_is_post(req) && !strcmp(p, "/api/settings/fan")) return fan_request(req);
   if(ex_is_post(req) && !strcmp(p, "/api/settings/fan/restore")) return restore_request(req);
+#ifdef BFPILOT_ENABLE_HTTPS
   if(ex_is_post(req) && !strcmp(p, "/api/settings/github-dns")) return github_dns_request(req);
+#endif
   if(ex_is_post(req) && !strcmp(p, "/api/settings/ui-event")) return ui_event_request(req);
   *handled = 0;
   return 0;
