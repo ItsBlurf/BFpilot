@@ -38,6 +38,8 @@ static bool ReadSmallFile(const char *, std::string &, size_t) { return false; }
 static bool StatusLooksInterrupted(const std::string &) { return false; }
 static void MarkInterruptedArchiveStatus(const std::string &) {}
 static int bfpilot_archive_run_prepared_job() { return 0; }
+static std::atomic<int> idle_calls(0);
+static void bfpilot_full_archive_stop_idle() { idle_calls++; }
 #include "daemon.inc"
 static int failures;
 #define CHECK(x) do { if(!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while(0)
@@ -72,6 +74,14 @@ int main(int, char **argv) {
   close(fd);
   usleep(600 * 1000); CHECK(started == before + 1);
   CHECK(!bfpilot_archive_stop_daemon());
+  for(int hold = 0; hold < 4; hold++) {              /* the helper stays while an extraction is unfinished */
+    g_status.helper_quiescent = hold != 1; g_full_marker_pending = hold == 2; g_archive_busy = hold == 3;
+    idle_calls = 0;
+    CHECK(!bfpilot_archive_start_daemon());
+    usleep(600 * 1000);
+    CHECK(!bfpilot_archive_stop_daemon());
+    CHECK(hold ? idle_calls == 0 : idle_calls >= 2);
+  }
   printf("archive daemon failures=%d\n", failures);
   return failures != 0;
 }

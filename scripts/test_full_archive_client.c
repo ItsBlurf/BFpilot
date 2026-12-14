@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 static int progress_calls,current_calls,cancel_test,admitted;
 static uint64_t task_id;
 static uint64_t progress_done, progress_total;
@@ -20,6 +21,13 @@ int main(int argc,char **argv){
    printf("stop=%d\n",bfpilot_full_archive_stop());
    return 0;
  }
+ if(!strcmp(argv[1],"idle_leftover") || !strcmp(argv[1],"idle_busy")) {
+   /* Looked at once at the start, then only after the wait (300 ms here). */
+   for(int i=0;i<3;i++)bfpilot_full_archive_stop_idle();
+   usleep(400000);
+   for(int i=0;i<3;i++)bfpilot_full_archive_stop_idle();
+   return 0;
+ }
  bfpilot_full_archive_callbacks_t callbacks={.started=started,.accepted=accepted,.cancelled=cancelled,.progress=progress,.current=current};
  char error[1024]={0};int quiet=-1;
  int rc=bfpilot_full_archive_extract("/owned/input.zip","/owned/private-stage","test-password",&callbacks,error,sizeof(error),&quiet);
@@ -27,5 +35,10 @@ int main(int argc,char **argv){
  printf("decoder=%llu/%llu\n",(unsigned long long)progress_done,(unsigned long long)progress_total);
  // The protocol function must return before publication can be acknowledged.
  if(admitted && quiet){int ack=bfpilot_full_archive_ack(task_id);printf("ack=%d\n",ack);if(ack)return 3;}
+ if(!strcmp(argv[1],"idle_after")) {
+   bfpilot_full_archive_stop_idle();printf("early\n");fflush(stdout);
+   usleep(400000);
+   for(int i=0;i<3;i++)bfpilot_full_archive_stop_idle();
+ }
  return 0;
 }

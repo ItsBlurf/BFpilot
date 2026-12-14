@@ -27,6 +27,10 @@ int bfpilot_full_archive_probe(void);
 int bfpilot_full_archive_ack(uint64_t task_id);
 /* Stops only this application's idle helper through its private protocol. */
 int bfpilot_full_archive_stop(void);
+/* The helper costs about 11 MB: stops it once nothing used it for a while, also
+ * one left behind by a BFpilot that crashed. Only for the archive thread, which
+ * runs every extraction, and only while no extraction is unfinished. */
+void bfpilot_full_archive_stop_idle(void);
 #ifdef __cplusplus
 }
 #endif

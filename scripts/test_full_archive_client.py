@@ -7,7 +7,7 @@ project=Path(__file__).resolve().parents[1]
 temporary=Path(tempfile.mkdtemp(prefix='bfpilot-full-client-'))
 endpoint=temporary/'helper.sock';lock=temporary/'helper.lock';binary=temporary/'client'
 subprocess.run(['gcc','-O1','-g','-fsanitize=address,undefined','-I'+str(project/'src'),
- '-DBFPILOT_FULL_ARCHIVE_SOCKET="'+str(endpoint)+'"','-DBFPILOT_FULL_ARCHIVE_LOCK="'+str(lock)+'"',
+ '-DBFPILOT_FULL_ARCHIVE_IDLE_MS=300','-DBFPILOT_FULL_ARCHIVE_SOCKET="'+str(endpoint)+'"','-DBFPILOT_FULL_ARCHIVE_LOCK="'+str(lock)+'"',
  str(project/'scripts/test_full_archive_client.c'),str(project/'src/full_archive_client.c'),'-o',str(binary)],check=True)
 def frame(kind,identifier,payload=b''):
  return struct.pack('>4sHHIQ',b'B7HP',kind,0,len(payload),identifier)+payload
@@ -31,11 +31,12 @@ def snapshot(source,destination):
  return struct.pack('>IIIIQQIII',2,1,0,1,100,73,len(current),0,0)+current+struct.pack('>II',len(source),len(destination))+source+destination
 results=[]
 for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_magic',
-             'stop_delay','stop_timeout','stop_unknown','stop_old_version']:
+             'stop_delay','stop_timeout','stop_unknown','stop_old_version',
+             'idle_after','idle_leftover','idle_busy']:
  if endpoint.exists():endpoint.unlink()
  listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);listener.bind(str(endpoint));listener.listen(4);listener.settimeout(.2)
  lock_file=lock.open('w');fcntl.flock(lock_file,fcntl.LOCK_EX)
- stop=threading.Event();errors=[];counts={'extract':0,'attach':0,'ack':0,'cancel':0};task=None
+ stop=threading.Event();errors=[];counts={'extract':0,'attach':0,'ack':0,'cancel':0};task=None;stop_times=[]
  def server():
   global task
   while not stop.is_set():
@@ -50,10 +51,16 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
      if case.startswith('stop_') and case!='stop_unknown':
       kind,identifier,payload=read_frame(client)
       assert kind==100 and not payload
+     if case.startswith('idle_'):
+      try:kind,identifier,payload=read_frame(client)
+      except EOFError:pass
     if kind==1:continue
     elif kind==100:
      counts['stop']=counts.get('stop',0)+1
+     stop_times.append(time.monotonic())
+     if case=='idle_busy':fragmented(client,frame(25,identifier,error(b'retained_tasks',b'kept')));continue
      fragmented(client,frame(101,identifier))
+     if case.startswith('idle_'):fcntl.flock(lock_file,fcntl.LOCK_UN)
      if case in ['stop_delay','stop_old_version']:
       time.sleep(.25)
       fcntl.flock(lock_file,fcntl.LOCK_UN)
@@ -102,6 +109,14 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
       and (case!='stop_delay' or elapsed>=.25))
   results.append(dict(case=case,**{'pass':ok},elapsed=elapsed,counts=counts,stdout=process.stdout,stderr=process.stderr,serverErrors=errors))
   print(('PASS ' if ok else 'FAIL ')+case,flush=True)
+  continue
+ if case.startswith('idle_'):
+  ok=(process.returncode==0 and not errors and counts.get('stop',0)==(2 if case=='idle_busy' else 1)
+      and (case!='idle_after' or (counts['extract'],counts['ack'])==(1,1))
+      and (case!='idle_busy' or stop_times[1]-stop_times[0]>=.3))
+  results.append(dict(case=case,**{'pass':ok},counts=counts,stdout=process.stdout,stderr=process.stderr,serverErrors=errors))
+  print(('PASS ' if ok else 'FAIL ')+case,flush=True)
+  if not ok:print(json.dumps(results[-1],indent=2),flush=True)
   continue
  expected={ 'success':(0,1),'cancel':(-errno.ECANCELED,1),'no_space':(-errno.ENOSPC,1),'busy':(-errno.EBUSY,1),
             'reconnect':(0,1),'mismatch':(-errno.EPROTO,0),'wrong_magic':(-errno.EPROTO,1)}[case]

@@ -2922,6 +2922,8 @@ ArchiveDaemonMain(void *arg) {
       }
     } else {
       last_job.clear();
+      if(g_status.helper_quiescent && !g_full_marker_pending && !g_archive_busy.load())
+        bfpilot_full_archive_stop_idle();
     }
     ArchiveDaemonWait();
   }

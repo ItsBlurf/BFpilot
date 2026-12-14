@@ -32,6 +32,9 @@
 #define BFPILOT_FULL_ARCHIVE_LOCK "/tmp/bfpilot-7zip.lock"
 #endif
 #endif
+#ifndef BFPILOT_FULL_ARCHIVE_IDLE_MS
+#define BFPILOT_FULL_ARCHIVE_IDLE_MS 30000
+#endif
 #define FULL_VERSION "BF7Z/1 26.03-2-bf2"
 #define FULL_MAX_PAYLOAD (1024U * 1024U)
 
@@ -40,6 +43,7 @@ BFPILOT_EMBED(bfpilot_full_archive_elf, "build/internal/bfpilot-full-archive.lzm
 #endif
 
 static atomic_uint sequence;
+static atomic_long helper_seen=1; /* last contact in ms; 1 before the first look, 0 when it is gone */
 typedef struct {
   int fd, cancel_sent;
   uint64_t id;
@@ -139,7 +143,8 @@ static int connect_service(connection_t *c) {
   struct timeval timeout={.tv_sec=3,.tv_usec=0};
   (void)setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
   if(connect(fd,(struct sockaddr *)&address,sizeof(address))!=0){int rc=-errno;close(fd);return rc;}
-  c->fd=fd;c->id=next_id();c->activity_ms=now_ms();return 0;
+  c->fd=fd;c->id=next_id();c->activity_ms=now_ms();
+  atomic_store(&helper_seen,c->activity_ms);return 0;
 }
 /* any_version: enough to stop a helper left behind by another BFpilot build. */
 static int check_service(connection_t *c,int any_version) {
@@ -234,6 +239,17 @@ int bfpilot_full_archive_stop(void) {
   if(!rc)rc=receive_frame(&c,&frame,payload,sizeof(payload));
   if(!rc && (frame.type!=101 || frame.size))rc=frame.type==25?-EBUSY:-EPROTO;
   close(c.fd);return rc?rc:wait_service_unlock();
+}
+void bfpilot_full_archive_stop_idle(void) {
+  static int last_rc;
+  const long seen=atomic_load(&helper_seen);
+  if(!seen || now_ms()-seen<BFPILOT_FULL_ARCHIVE_IDLE_MS)return;
+  int rc=bfpilot_full_archive_stop();
+  const int found=atomic_load(&helper_seen)!=seen;
+  /* A refusal or failure is tried again after the same wait. */
+  atomic_store(&helper_seen,rc?now_ms():0);
+  if(rc?rc!=last_rc:found)bfpilot_log("full archive service: idle, stop rc=%d",rc);
+  last_rc=rc;
 }
 static int engine_error(const unsigned char *payload,size_t length,char *error,size_t capacity) {
   if(length<8)return -EPROTO;

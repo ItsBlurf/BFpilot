@@ -59,6 +59,8 @@
 
 - Updated to PS5 payload SDK 0.50 and LLVM 23.1.4; the SDK knows firmware 1.00
   to 14.22. Tested on 11.60 only.
+- The 7-Zip helper (about 11 MB) closes 30 seconds after the last extraction
+  instead of staying until BFpilot exits.
 - Less memory: packed helper programs and the certificate list move to
   `/data/BFpilot/helpers.bin` (written at each start, checked at each use),
   and browser connections that are idle for 15 seconds are closed.
