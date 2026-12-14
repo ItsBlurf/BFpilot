@@ -32,13 +32,10 @@ int bfpilot_feature_on(int feature) { return atomic_load(&features[feature].on);
 
 int bfpilot_features_script(const http_request_t *req) {
   char text[128] = "window.BFOff = [";
-  for(int i = 0, first = 1; i < BFPILOT_FEATURES; i++) {
-    if(bfpilot_feature_on(i)) continue;
-    size_t n = strlen(text);
-    snprintf(text + n, sizeof(text) - n, "%s'%s'", first ? "" : ",", bfpilot_feature_names[i]);
-    first = 0;
-  }
-  strncat(text, "];\n", sizeof(text) - strlen(text) - 1);
+  size_t n = strlen(text);
+  for(int i = 0; i < BFPILOT_FEATURES; i++)
+    if(!bfpilot_feature_on(i)) n += (size_t)snprintf(text + n, sizeof(text) - n, "'%s',", bfpilot_feature_names[i]);
+  snprintf(text + n, sizeof(text) - n, "];\n");
   return websrv_send_text(req->fd, 200, "application/javascript", text);
 }
 

@@ -112,7 +112,7 @@ for text, label in (('{"notify_jobs":false,"fullscreen":false,"text_size":"large
     check(call("/api/packages/list")[0] == 200, f"{label}: Packages answers")
 write_settings('{"notify_jobs":false,"text_size":"large","payloads":false,"fan":false}')
 start()
-check(script().strip() == "window.BFOff = ['payloads','fan'];", "the page is told what is off")
+check(script().strip() == "window.BFOff = ['payloads','fan',];", "the page is told what is off")
 _, p = call("/api/settings/prefs")
 check(p["text_size"] == "large" and p["notify_jobs"] is False and not p["payloads"] and p["storage"], "other settings are read as before")
 
