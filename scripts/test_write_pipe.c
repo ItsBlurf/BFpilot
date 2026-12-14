@@ -1,4 +1,5 @@
 /* Host test for src/write_pipe.inc: order, errors, giving up. */
+#define BFPILOT_ENABLE_NET_READ 1 /* write_pipe_add is for network copies */
 #include <assert.h>
 #include <errno.h>
 #include <pthread.h>
