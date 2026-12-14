@@ -41,6 +41,12 @@ for view in VIEWPORTS[:3]:
     ends = page.evaluate("""() => [...document.querySelectorAll('.sx-set .sx-panel')].map(p =>
         new Set([...p.querySelectorAll(':scope > .sx-opt > .sx-acts')].map(a => Math.round(a.getBoundingClientRect().right))).size)""")
     check(all(n <= 1 for n in ends), name + " controls line up", ends)
+    made = page.evaluate("() => [...document.querySelectorAll('.sx-two .sx-opt')].map(o => [o.querySelector('label').textContent, o.querySelector('.sx-note').textContent, o.querySelector('.sx-note').scrollWidth <= o.querySelector('.sx-main').clientWidth])")
+    check(made == [["Packages", "Inspired by PLK", True], ["Payloads", "Inspired by PLK", True], ["Storage", "Inspired by igorwojda", True],
+                   ["Temperature and fan", "Inspired by drakmor", True]], name + " features name their creators", made)
+    out = page.evaluate("""() => [...document.querySelectorAll('.sx-set .sx-opt')].filter(o => {
+        const a = o.getBoundingClientRect(), b = o.closest('.sx-panel').getBoundingClientRect(); return a.bottom > b.bottom || a.right > b.right; }).map(o => o.innerText)""")
+    check(not out, name + " options stay inside their box", out)
     if name == "ps5-tv":
         # GitHub-only DNS adds a line when it was used.
         page.evaluate("() => { document.getElementById('sx-gh-dns-last').textContent = 'Last lookup: itsplk.github.io: 185.199.108.153 (1.1.1.1)'; }")

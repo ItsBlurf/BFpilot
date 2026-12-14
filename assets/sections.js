@@ -190,7 +190,8 @@
   .sx-set h3 { margin-bottom: calc(6px * var(--ts)); }
   .sx-opt { display: flex; gap: calc(16px * var(--ts)); align-items: center; flex: 1 1 auto;
     padding: calc(8px * var(--ts)) 0; border-top: 1px solid var(--line); }
-  .sx-two { flex: 1 1 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(30px * var(--ts)); }
+  .sx-two { flex: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(30px * var(--ts)); }
+  .sx-two .sx-opt { padding: calc(3px * var(--ts)) 0; }
   .sx-set h3 .sx-note { margin-left: calc(12px * var(--ts)); font-weight: 400; }
   .w-nav .sx-set h3 .sx-note { display: block; margin: calc(2px * var(--ts)) 0 0; }
   .sx-opt > .sx-main { flex: 1 1 0; }
@@ -924,7 +925,7 @@
     }
     drawSizes();
     /* Features: off means nothing of it runs and its tab is gone. */
-    const feature = (name, title, ask) => option(title, null, toggle('sx-on-' + name, prefs[name], async (on) => {
+    const feature = (name, title, creator, ask) => option(title, note(t('Inspired by {name}', { name: creator })), toggle('sx-on-' + name, prefs[name], async (on) => {
       const question = on || !ask ? '' : await ask();
       if (question && !confirm(question + '\n' + t('Turn it off?'))) return false;
       BF.toast((await post('/api/settings/feature', { name, enabled: on ? 1 : 0 })).message);
@@ -936,13 +937,13 @@
     }), 'sx-on-' + name);
     const features = prefs && h('div', { class: 'sx-panel' }, h('h3', {}, t('Features'),
       h('span', { class: 'sx-note' }, t('Turn off what you do not use. Files still opens every .pkg and .elf.'))), h('div', { class: 'sx-two' },
-      feature('packages', t('Packages')),
-      feature('payloads', t('Payloads'), async () => {
+      feature('packages', t('Packages'), 'PLK'),
+      feature('payloads', t('Payloads'), 'PLK', async () => {
         const a = await get('/api/payloads/autoload');
         return a.config.enabled && a.config.entries.length ? t('Autoload will not run while Payloads is off.') : '';
       }),
-      feature('storage', t('Storage')),
-      feature('fan', t('Temperature and fan'), async () =>
+      feature('storage', t('Storage'), 'igorwojda'),
+      feature('fan', t('Temperature and fan'), 'drakmor', async () =>
         fan && fan.enabled ? t('BFpilot\'s fan control stops and {max} °C, this console\'s own value, comes back.', { max: fan.stock }) : '')));
     const payloadSwitches = () => { const box = document.getElementById('sx-gh-dns'); if (box) box.disabled = !prefs.payloads; };
     const pref = (name) => async (on) => { await post('/api/settings/prefs', { [name]: on ? 1 : 0 }); BF.toast(t('Saved')); };
@@ -1025,7 +1026,7 @@
     if (about) drawAbout(about);
     put(scroll, h('div', { class: 'sx-set' }, h('div', { class: 'sx-col' }, general, features), h('div', { class: 'sx-col' }, fanBox,
       h('div', { class: 'sx-panel' }, h('h3', { text: t('Console') }), info,
-        note(t('BFpilot is MIT-licensed homebrew. Catalog: PLK\'s payload mirror. GitHub downloads: Payload Manager+ (ItsBlurf). Fan facts: drakmor. HTTPS: curl, Mbed TLS and Mozilla\'s CA list. Full credits: NOTICE.md.'))))));
+        note(t('BFpilot is MIT-licensed homebrew. Catalog: PLK\'s payload mirror. GitHub downloads: Payload Manager+ (ItsBlurf). HTTPS: curl, Mbed TLS and Mozilla\'s CA list. Full credits: NOTICE.md.'))))));
     if (prefs) payloadSwitches();
     every(2000, tick);
     every(30000, drawInfo);
