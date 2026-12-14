@@ -22,7 +22,8 @@ from the console browser or another device on the same network.
   what is installed.
 - **Storage:** drive space, biggest files and folders, installed titles and
   uninstall.
-- **Settings:** fan target and temperatures. Features you do not use (Packages,
+- **Settings:** fan target and temperatures, text size, and whether Files shows
+  **Copy & paste**, **Send to folder** or both. Features you do not use (Packages,
   Payloads, Storage, Temperature and fan) can be turned off here. An off
   feature runs nothing in the background, also no autoload, and its tab is
   hidden. Files still opens packages and payloads.

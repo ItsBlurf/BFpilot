@@ -64,7 +64,7 @@ for view in VIEWPORTS[:3]:
     for key in ["ArrowDown"] * 5 + ["ArrowRight"] + ["ArrowUp"] * 5 + ["ArrowLeft"] * 3 + ["ArrowRight"] * 3 + ["ArrowDown"] * 3:
         page.keyboard.press(key)
         seen.add(page.evaluate(ident))
-    want = {"Normal", "sx-full", "sx-notify", "sx-gh-dns", "Clear cache", "Lower", "sx-fan-target", "Higher", "Apply", "sx-fan-start", "Restore default"}
+    want = {"Normal", "sx-full", "sx-notify", "sx-gh-dns", "Clear saved download lists", "Lower", "sx-fan-target", "Higher", "Apply", "sx-fan-start", "Restore default"}
     check(want <= seen | {"Large", "Extra large"}, name + " D-pad reaches everything", want - seen)
     # Down walks through one box option by option.
     page.evaluate("() => document.querySelector('.sx-set button').focus()")
@@ -72,7 +72,7 @@ for view in VIEWPORTS[:3]:
     for _ in range(5):
         page.keyboard.press("ArrowDown")
         order.append(page.evaluate(ident))
-    check(order == ["sx-full", "sx-notify", "sx-gh-dns", "Clear cache", "sx-on-payloads"], name + " Down skips nothing", order)
+    check(order == ["Copy & paste", "sx-full", "sx-notify", "sx-gh-dns", "sx-on-payloads"], name + " Down skips nothing", order)
     page.keyboard.press("ArrowRight")
     # The fan: step, apply, also at start, restore.
     page.fill("#sx-fan-target", "80")

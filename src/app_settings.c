@@ -29,15 +29,16 @@
 #define CACHE_DIR BFPILOT_DATA_DIR "/cache"
 
 static const char *const text_sizes[] = {"normal", "large", "xlarge", NULL};
+static const char *const copy_modes[] = {"both", "paste", "folder", NULL};
 
 const char *const bfpilot_feature_names[BFPILOT_FEATURES] = {"packages", "payloads", "storage", "fan"};
 
-typedef struct { int notify_jobs, fullscreen, features[BFPILOT_FEATURES]; char text_size[12]; } prefs_t;
+typedef struct { int notify_jobs, fullscreen, features[BFPILOT_FEATURES]; char text_size[12], copy_mode[12]; } prefs_t;
 
 static pthread_mutex_t prefs_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static int text_size_ok(const char *value) {
-  for(int i = 0; text_sizes[i]; i++) if(!strcmp(value, text_sizes[i])) return 1;
+static int one_of(const char *const *list, const char *value) {
+  for(; *list; list++) if(!strcmp(value, *list)) return 1;
   return 0;
 }
 
@@ -47,6 +48,7 @@ static void prefs_load(prefs_t *p) {
   p->fullscreen = 0;
   for(int i = 0; i < BFPILOT_FEATURES; i++) p->features[i] = 1;
   snprintf(p->text_size, sizeof(p->text_size), "normal");
+  snprintf(p->copy_mode, sizeof(p->copy_mode), "both");
   char *text = NULL;
   size_t size = 0;
   if(ex_read_file(SETTINGS_PATH, 4096, &text, &size)) return;
@@ -57,8 +59,10 @@ static void prefs_load(prefs_t *p) {
     p->fullscreen = jl_get_bool(&d, jl_root(&d), "fullscreen", 0);
     for(int i = 0; i < BFPILOT_FEATURES; i++)
       p->features[i] = jl_get_bool(&d, jl_root(&d), bfpilot_feature_names[i], 1);
-    if(!jl_get_string(&d, jl_root(&d), "text_size", value, sizeof(value)) && text_size_ok(value))
+    if(!jl_get_string(&d, jl_root(&d), "text_size", value, sizeof(value)) && one_of(text_sizes, value))
       snprintf(p->text_size, sizeof(p->text_size), "%s", value);
+    if(!jl_get_string(&d, jl_root(&d), "copy_mode", value, sizeof(value)) && one_of(copy_modes, value))
+      snprintf(p->copy_mode, sizeof(p->copy_mode), "%s", value);
   }
   jl_free(&d);
   free(text);
@@ -66,8 +70,8 @@ static void prefs_load(prefs_t *p) {
 
 /* The opening brace and "ok" are the caller's. */
 static void prefs_write(jw_buf *b, const prefs_t *p) {
-  jw_fmt(b, "\"notify_jobs\":%s,\"fullscreen\":%s,\"text_size\":\"%s\"", p->notify_jobs ? "true" : "false",
-         p->fullscreen ? "true" : "false", p->text_size);
+  jw_fmt(b, "\"notify_jobs\":%s,\"fullscreen\":%s,\"text_size\":\"%s\",\"copy_mode\":\"%s\"", p->notify_jobs ? "true" : "false",
+         p->fullscreen ? "true" : "false", p->text_size, p->copy_mode);
   for(int i = 0; i < BFPILOT_FEATURES; i++)
     jw_fmt(b, ",\"%s\":%s", bfpilot_feature_names[i], p->features[i] ? "true" : "false");
   jw_raw(b, "}");
@@ -88,6 +92,14 @@ void bfpilot_settings_features(int on[BFPILOT_FEATURES]) {
   prefs_load(&p);
   pthread_mutex_unlock(&prefs_lock);
   memcpy(on, p.features, sizeof(p.features));
+}
+
+void bfpilot_settings_copy_mode(char *out, size_t size) {
+  prefs_t p;
+  pthread_mutex_lock(&prefs_lock);
+  prefs_load(&p);
+  pthread_mutex_unlock(&prefs_lock);
+  snprintf(out, size, "%s", p.copy_mode);
 }
 
 int bfpilot_settings_save_feature(int feature, int on) {
@@ -114,15 +126,16 @@ static int prefs_request(const http_request_t *req) {
 /* Changes only the settings named in the request. */
 static int prefs_save_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
-  char size[12] = "";
-  int has_size = ex_arg(req, "text_size", size, sizeof(size));
+  char size[12] = "", copy[12] = "";
+  int has_size = ex_arg(req, "text_size", size, sizeof(size)), has_copy = ex_arg(req, "copy_mode", copy, sizeof(copy));
   long long notify = ex_arg_int(req, "notify_jobs", -1), fullscreen = ex_arg_int(req, "fullscreen", -1);
-  if((has_size && !text_size_ok(size)) || (!has_size && notify < 0 && fullscreen < 0))
+  if((has_size && !one_of(text_sizes, size)) || (has_copy && !one_of(copy_modes, copy)) || (!has_size && !has_copy && notify < 0 && fullscreen < 0))
     return ex_send_error(req, 400, "Unknown setting");
   prefs_t p;
   pthread_mutex_lock(&prefs_lock);
   prefs_load(&p);
   if(has_size) snprintf(p.text_size, sizeof(p.text_size), "%s", size);
+  if(has_copy) snprintf(p.copy_mode, sizeof(p.copy_mode), "%s", copy);
   if(notify >= 0) p.notify_jobs = notify != 0;
   if(fullscreen >= 0) p.fullscreen = fullscreen != 0;
   int rc = prefs_save(&p);

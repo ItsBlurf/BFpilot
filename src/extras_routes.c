@@ -35,7 +35,9 @@ int bfpilot_features_script(const http_request_t *req) {
   size_t n = strlen(text);
   for(int i = 0; i < BFPILOT_FEATURES; i++)
     if(!bfpilot_feature_on(i)) n += (size_t)snprintf(text + n, sizeof(text) - n, "'%s',", bfpilot_feature_names[i]);
-  snprintf(text + n, sizeof(text) - n, "];\n");
+  char copy[12];
+  bfpilot_settings_copy_mode(copy, sizeof(copy));
+  snprintf(text + n, sizeof(text) - n, "];\nwindow.BFCopy = '%s';\n", copy);
   return websrv_send_text(req->fd, 200, "application/javascript", text);
 }
 

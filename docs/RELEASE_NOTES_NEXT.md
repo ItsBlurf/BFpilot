@@ -33,6 +33,9 @@
   fan. This works at once, without a restart. Everything is on at first.
   Turning the fan feature off puts the console's own fan target back. Running
   downloads and autoload are never cut off.
+- Settings, Copy and move: Files shows **Copy & paste** (copy, open another
+  folder, paste), **Send to folder** (choose the folder first), or both as
+  before.
 - Optional GitHub-only DNS (Settings, off by default) for consoles whose DNS
   is 127.0.0.1: only GitHub download addresses are looked up through 1.1.1.1
   or 8.8.8.8, and only when the console's DNS cannot answer.

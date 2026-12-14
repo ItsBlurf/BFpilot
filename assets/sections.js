@@ -208,6 +208,10 @@
   .sx-facts dt { color: var(--muted); font-size: var(--sx-sub); }
   .sx-facts dd { margin: calc(2px * var(--ts)) 0 0; font-weight: 600; overflow-wrap: anywhere; }
   .sx-facts.four dd { font-size: calc(var(--sx-name) + 4px * var(--ts)); }
+  .sx-cache { position: relative; padding-right: calc(80px * var(--ts)); }
+  .sx-cache button { position: absolute; right: 0; top: 50%; margin: calc(var(--sx-ctl) / -2) 0 0; }
+  .w-mid .sx-cache { padding: 0; }
+  .w-mid .sx-cache button { display: block; position: static; margin: calc(6px * var(--ts)) 0 0; }
   .sx-step { display: flex; }
   .sx-step button { width: var(--sx-ctl); padding: 0; font-size: calc(var(--sx-name) + 2px * var(--ts)); }
   .sx-step button:first-child { border-radius: 6px 0 0 6px; }
@@ -232,6 +236,7 @@
   .w-nav .sx-cards, .w-nav .sx-grid { grid-template-columns: minmax(0, 1fr); }
   .w-nav .sx-row, .w-nav .sx-two, .w-nav .sx-set { grid-template-columns: minmax(0, 1fr); }
   .w-nav .sx-opt:not(.sw) { display: block; }
+  .w-nav .sx-opt .sx-chips { flex-wrap: wrap; }
   .w-nav .sx-opt:not(.sw) > .sx-acts { margin-top: calc(8px * var(--ts)); flex-wrap: wrap; }
   .w-nav .sx-facts, .w-nav .sx-facts.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .w-nav .sx-row > .sx-acts { justify-content: flex-start; }
@@ -909,21 +914,34 @@
     if (!alive()) return;
     // Another device may have changed them since this page was opened.
     if (prefs) for (const name of ['packages', 'payloads', 'storage', 'fan']) if (prefs[name] === window.BFOff.includes(name)) BF.setFeature(name, prefs[name]);
+    if (prefs) BF.setCopyMode(prefs.copy_mode);
 
-    const sizes = h('div');
-    function drawSizes(focus) {
-      put(sizes, chips(t('Text size'), [['normal', t('Normal')], ['large', t('Large')], ['xlarge', t('Extra large')]], window.BFText.get(), async (size) => {
-        window.BFText.set(size);
-        drawSizes(true);
-        if (!document.documentElement.classList.contains('ps5')) return;
-        try { await post('/api/settings/prefs', { text_size: size }); } catch (e) { fail(e); }
-      }));
-      if (!focus) return;
-      const picked = sizes.querySelector('[aria-pressed="true"]');
-      picked.focus({ preventScroll: true });
-      picked.scrollIntoView({ block: 'nearest' });
+    /* Buttons of which one is picked. They are drawn again after a pick, with the picked one in focus. */
+    function choice(label, items, current, onpick) {
+      const box = h('div');
+      function draw(focus) {
+        put(box, chips(label, items, current(), async (key) => {
+          const asked = onpick(key);
+          draw(true);
+          try { await asked; } catch (e) { fail(e); draw(); }
+        }));
+        if (!focus) return;
+        const picked = box.querySelector('[aria-pressed="true"]');
+        picked.focus({ preventScroll: true });
+        picked.scrollIntoView({ block: 'nearest' });
+      }
+      draw();
+      return box;
     }
-    drawSizes();
+    const sizes = choice(t('Text size'), [['normal', t('Normal')], ['large', t('Large')], ['xlarge', t('Extra large')]], () => window.BFText.get(), (size) => {
+      window.BFText.set(size);
+      return document.documentElement.classList.contains('ps5') && post('/api/settings/prefs', { text_size: size });
+    });
+    const copying = choice(t('Copy and move'), [['paste', t('Copy & paste')], ['folder', t('Send to folder')], ['both', t('Both')]], () => window.BFCopy, async (mode) => {
+      const old = window.BFCopy;
+      BF.setCopyMode(mode);
+      try { await post('/api/settings/prefs', { copy_mode: mode }); } catch (e) { BF.setCopyMode(old); throw e; }
+    });
     /* Features: off means nothing of it runs and its tab is gone. */
     const feature = (name, title, creator, ask) => option(title, note(t('Inspired by {name}', { name: creator })), toggle('sx-on-' + name, prefs[name], async (on) => {
       const question = on || !ask ? '' : await ask();
@@ -948,19 +966,20 @@
     const payloadSwitches = () => { const box = document.getElementById('sx-gh-dns'); if (box) box.disabled = !prefs.payloads; };
     const pref = (name) => async (on) => { await post('/api/settings/prefs', { [name]: on ? 1 : 0 }); BF.toast(t('Saved')); };
     const dns = first && first.github_dns, dnsLast = h('p', { class: 'sx-note', id: 'sx-gh-dns-last' });
-    const cacheSize = note('');
+    const cacheSize = h('span'), cache = h('div', { class: 'sx-cache' }, h('dt', { text: t('Saved download lists') }), h('dd', {}, cacheSize,
+      button(t('Clear'), async () => {
+        try { await post('/api/settings/cache/clear'); BF.toast(t('Cleared. The lists download again when you open them.')); } catch (e) { fail(e); }
+        drawInfo();
+      }, null, { 'aria-label': t('Clear saved download lists') })));
     const general = h('div', { class: 'sx-panel' }, h('h3', { text: t('General') }),
       option(t('Text size'), note(t('Your TV, PC and phone each keep their own size.')), sizes),
+      prefs && option(t('Copy and move'), note(t('The buttons beside the list in Files.')), copying),
       prefs && option(t('Open in fullscreen'), note(t('For the BFpilot icon on the home screen. The button next to Exit switches at any time.')),
         toggle('sx-full', prefs.fullscreen, pref('fullscreen')), 'sx-full'),
       prefs && option(t('Tell me when a long job finishes'), note(t('A PS5 notification when a job took 15 seconds or more, and after autoload.')),
         toggle('sx-notify', prefs.notify_jobs, pref('notify_jobs')), 'sx-notify'),
       dns && option(t('GitHub-only DNS'), [note(t('Only when the console\'s own DNS cannot find GitHub. Asks {servers}.', { servers: dns.servers.join(' / ') })), dnsLast],
-        toggle('sx-gh-dns', dns.enabled, async (on) => { BF.toast((await post('/api/settings/github-dns', { enabled: on ? 1 : 0 })).message); }), 'sx-gh-dns'),
-      option(t('Saved download lists'), cacheSize, button(t('Clear cache'), async () => {
-        try { BF.toast((await post('/api/settings/cache/clear')).message); } catch (e) { fail(e); }
-        drawInfo();
-      })));
+        toggle('sx-gh-dns', dns.enabled, async (on) => { BF.toast((await post('/api/settings/github-dns', { enabled: on ? 1 : 0 })).message); }), 'sx-gh-dns'));
 
     const temps = h('dl', { class: 'sx-facts four' }), fanState = h('span'), fanOff = h('span'), fanBox = h('div', { class: 'sx-panel' }, h('h3', {}, t('Temperature and fan'), fanOff), temps);
     const info = h('dl', { class: 'sx-facts' });
@@ -1010,12 +1029,14 @@
       draw(s);
     }
     function drawAbout(c) {
+      const focused = cache.contains(document.activeElement) && document.activeElement;
       const up = c.uptime_s, min = Math.floor(up / 60) % 60, hours = Math.floor(up / 3600) % 24, days = Math.floor(up / 86400);
       facts(info, [[t('Firmware'), c.firmware], [t('Model'), c.model], [t('Address'), c.ip && `${c.ip}:${location.port || 80}`],
         [t('PS5 on for'), up >= 0 && (days ? t('{d} d {h} h', { d: days, h: hours }) : hours ? t('{h} h {m} min', { h: hours, m: min }) : t('{m} min', { m: min }))],
-        [t('BFpilot memory'), c.memory && `${(c.memory / 1048576).toFixed(1)} MB`],
-        [t('BFpilot version'), document.getElementById('build').textContent.split(' ')[0].replace(/^bfpilot-/, '')]]);
-      cacheSize.textContent = t('Payload catalog and GitHub lists: {size}. They download again when you open them.', { size: c.cache ? BF.shortSize(c.cache) : t('empty') });
+        [t('BFpilot and its memory'), [document.getElementById('build').textContent.split(' ')[0].replace(/^bfpilot-/, ''), c.memory && `${(c.memory / 1048576).toFixed(1)} MB`].filter(Boolean).join(', ')]]);
+      cacheSize.textContent = c.cache ? BF.shortSize(c.cache) : t('empty');
+      info.append(cache);
+      if (focused) focused.focus({ preventScroll: true });
     }
     async function drawInfo() {
       let c;

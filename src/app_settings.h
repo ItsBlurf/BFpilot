@@ -3,9 +3,11 @@
  * Routes under /api/settings/: prefs, console, cache/clear.
  *
  * Settings /data/BFpilot/settings.json
- *   {"notify_jobs":bool,"fullscreen":bool,"text_size":"normal",
+ *   {"notify_jobs":bool,"fullscreen":bool,"text_size":"normal","copy_mode":"both",
  *    "packages":bool,"payloads":bool,"storage":bool,"fan":bool}
  * text_size is the console browser's choice; other devices keep their own.
+ * copy_mode: which copy and move buttons Files shows: "paste" (Copy & paste),
+ * "folder" (Send to folder) or "both".
  * fullscreen: the page the home screen opens moves to fullscreen by itself.
  */
 #pragma once
@@ -23,6 +25,7 @@ enum { BFPILOT_PACKAGES, BFPILOT_PAYLOADS, BFPILOT_STORAGE, BFPILOT_FAN, BFPILOT
 extern const char *const bfpilot_feature_names[BFPILOT_FEATURES];
 void bfpilot_settings_features(int on[BFPILOT_FEATURES]);
 int bfpilot_settings_save_feature(int feature, int on);
+void bfpilot_settings_copy_mode(char *out, size_t size);
 
 /* Jobs shorter than this end without a PS5 notification. */
 #ifndef BFPILOT_NOTIFY_JOB_MS

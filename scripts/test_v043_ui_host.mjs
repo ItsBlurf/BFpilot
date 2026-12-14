@@ -67,7 +67,7 @@ assert(targetButtonBlock.includes("el('target-path').value = path"),
 assert(!targetButtonBlock.includes('openPath(path)'),
   'target shortcut does not change the current folder')
 assert(
-  /function directTargetPath\(\)[\s\S]*?raw\[0\] !== '\/'[\s\S]*?Target must be an absolute path/.test(html),
+  /function directTargetPath\(\)[\s\S]*?raw\[0\] !== '\/'[\s\S]*?The folder must start with \//.test(html),
   'direct transfer rejects non-absolute targets'
 )
 assert(
@@ -84,7 +84,7 @@ assert(html.includes("setContextAction('load-payload'") &&
   'mutually exclusive payload and PKG actions only appear when applicable')
 assert(html.includes("browser.addEventListener('dragenter'"), 'whole browser reveals drag state')
 assert(html.includes("browser.addEventListener('drop'"), 'whole browser accepts dropped files')
-assert(html.includes('Select items, choose a destination, then copy or move directly.'),
+assert(html.includes('Select items, choose a folder, then copy or move them there.'),
   'direct target workflow is explained')
 const actionsBlock = html.slice(
   html.indexOf('<div class="actions">'),

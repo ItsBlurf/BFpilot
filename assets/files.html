@@ -810,6 +810,10 @@
       padding-top: 0;
     }
 
+    /* One of the two ways is chosen in Settings: the other one takes no room. */
+    html[data-copy="paste"] #send-to-folder, html[data-copy="folder"] #copy-paste { display: none; }
+    html[data-copy="paste"] #copy-paste { border-top: 0; padding-top: 0; }
+
     .clipboard-status {
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -1024,6 +1028,7 @@
     .w-mid .target h2, .w-mid .detail {
       grid-column: 1 / -1;
     }
+    .w-mid[data-copy="paste"] .detail, .w-mid[data-copy="folder"] .detail { grid-column: auto; }
     
 
     /* Header in two rows; drives keep one line each. */
@@ -1294,6 +1299,12 @@
           for (var i = 0; i < tabs.length; i++) tabs[i].hidden = window.BFOff.indexOf(tabs[i].getAttribute('data-section')) >= 0;
         };
         window.BFHideTabs();
+        /* Files shows Copy & paste, Send to folder, or both. */
+        window.BFCopyMode = function (mode) {
+          window.BFCopy = mode === 'paste' || mode === 'folder' ? mode : 'both';
+          document.documentElement.setAttribute('data-copy', window.BFCopy);
+        };
+        window.BFCopyMode(window.BFCopy);
       </script>
       <div class="status" id="status"><span class="dot"></span><span>Connecting</span></div>
       <button id="job-results" type="button" title="View latest operation results">Results</button>
@@ -1393,24 +1404,24 @@
       </div>
     </section>
 
-    <aside class="target" aria-label="Transfer target and file clipboard">
-      <h2>Transfer</h2>
-      <section class="transfer-section">
-        <div class="rail-title">Direct destination</div>
-        <input id="target-path" class="target-path" spellcheck="false" value="/data" aria-label="Direct transfer target">
+    <aside class="target" aria-label="Copy and move">
+      <h2>Copy and move</h2>
+      <section class="transfer-section" id="send-to-folder">
+        <div class="rail-title">Send to folder</div>
+        <input id="target-path" class="target-path" spellcheck="false" value="/data" aria-label="Folder to send to">
         <div class="target-buttons">
-          <button id="copy-target" class="primary">Copy to Target</button>
-          <button id="move-target">Move to Target</button>
+          <button id="copy-target" class="primary">Copy There</button>
+          <button id="move-target">Move There</button>
         </div>
         <div class="target-actions">
           <button id="target-current">Use Current</button>
-          <button id="open-target">Open Target</button>
+          <button id="open-target">Open Folder</button>
         </div>
         <div class="target-grid" id="target-grid"></div>
-        <p class="target-hint">Select items, choose a destination, then copy or move directly.</p>
+        <p class="target-hint">Select items, choose a folder, then copy or move them there.</p>
       </section>
-      <section class="transfer-section">
-        <div class="rail-title">Clipboard workflow</div>
+      <section class="transfer-section" id="copy-paste">
+        <div class="rail-title">Copy &amp; paste</div>
         <div class="target-buttons">
           <button id="copy" class="primary">Copy</button>
           <button id="move">Move</button>
@@ -3883,7 +3894,7 @@
     function directTargetPath() {
       const raw = (el('target-path').value || '').trim();
       if (!raw || raw[0] !== '/') {
-        toast(formatText('Target must be an absolute path'), 'err');
+        toast(formatText('The folder must start with /'), 'err');
         return null;
       }
       const target = cleanPath(raw);
@@ -4607,7 +4618,9 @@
       el('archive-title').textContent = formatText('Extract archives');
       el('archive-selection').textContent = formatText('{count} archives selected', { count: entries.length }) + ': ' +
         entries.slice(0, 6).map(entry => displayFsText(entry.name)).join(', ') + (entries.length > 6 ? '…' : '');
-      el('archive-destination').value = cleanPath(el('target-path').value || '/data');
+      // Without the Send to folder box, extract beside the archive.
+      const beside = window.BFCopy === 'paste' && state.path !== '/';
+      el('archive-destination').value = beside ? state.path : cleanPath(el('target-path').value || '/data');
       el('archive-mode').value = 'separate'; el('archive-merge').checked = false;
       el('archive-password').value = ''; el('archive-cleanup').checked = true;
       el('archive-form').hidden = false; el('archive-results').hidden = true;
@@ -5721,6 +5734,10 @@
       window.BFHideTabs();
       updateSelection();
     }
+    function setCopyMode(mode) {
+      window.BFCopyMode(mode);
+      if (window.BFCopy === 'folder' && state.clipboard) clearClipboard(); // nothing waits out of sight
+    }
     function featureOffReply(body) {
       if (!body.feature_off || window.BFOff.includes(body.feature_off)) return;
       setFeature(body.feature_off, false);
@@ -5786,7 +5803,7 @@
     /* Helpers the sections script uses. */
     window.BF = {
       api, toast, formatText, shortSize,
-      showSection, setFeature, featureOffReply,
+      showSection, setFeature, setCopyMode, featureOffReply,
       installPaths(paths) {
         return installSelectedPkgs(paths.map(path => ({ path, name: path.split('/').pop(), dir: false })));
       },
