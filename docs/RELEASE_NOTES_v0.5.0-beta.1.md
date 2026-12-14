@@ -52,17 +52,19 @@ Files still opens first, and L2/R2 switches between them.
 - Uploads whose reply was lost are recovered instead of shown as failed.
 - Temporary folders no longer stay behind after BFpilot was stopped during a copy.
 - RAR extraction reports a failed write instead of continuing.
-- BFpilot releases its kernel access before it closes, which could make the console
-  unstable on exit.
+- BFpilot now gives back its kernel access before it closes. Without this, the
+  console could become unstable.
 - Messages no longer hide under the controller legend.
 
 ## Changed
 
-- Uses less memory at rest: about 7 MB instead of 9 MB on firmware 11.60. The
-  7-Zip helper (11 MB) closes 30 seconds after the last extraction.
+- Lower memory use: about 7 MB at rest on firmware 11.60. The 7-Zip helper (11 MB)
+  closes 30 seconds after the last extraction.
 - Faster copies from FTP and WebDAV.
 - System functions that some firmwares lack are now optional.
-- The page also works in older PS5 browsers.
+- The page is also made for the older browsers of earlier firmwares. This is checked
+  on a PC only.
+- Back in the top folder leaves BFpilot.
 - Built with PS5 payload SDK 0.50.
 
 ## Coming from 0.4.4
