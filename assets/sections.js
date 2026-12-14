@@ -190,7 +190,9 @@
   .sx-set h3 { margin-bottom: calc(6px * var(--ts)); }
   .sx-opt { display: flex; gap: calc(16px * var(--ts)); align-items: center; flex: 1 1 auto;
     padding: calc(8px * var(--ts)) 0; border-top: 1px solid var(--line); }
-  .sx-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(30px * var(--ts)); margin-top: calc(8px * var(--ts)); }
+  .sx-two { flex: 1 1 auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(30px * var(--ts)); }
+  .sx-set h3 .sx-note { margin-left: calc(12px * var(--ts)); font-weight: 400; }
+  .w-nav .sx-set h3 .sx-note { display: block; margin: calc(2px * var(--ts)) 0 0; }
   .sx-opt > .sx-main { flex: 1 1 0; }
   .sx-opt > .sx-acts { flex: none; flex-wrap: nowrap; }
   .full .sx-opt { padding: calc(14px * var(--ts)) 0; }
@@ -932,8 +934,8 @@
       if (name === 'fan') await tick();
       drawInfo();
     }), 'sx-on-' + name);
-    const features = prefs && h('div', { class: 'sx-panel' }, h('h3', { text: t('Features') }),
-      note(t('Turn off what you do not use. Files still opens every .pkg and .elf.')), h('div', { class: 'sx-two' },
+    const features = prefs && h('div', { class: 'sx-panel' }, h('h3', {}, t('Features'),
+      h('span', { class: 'sx-note' }, t('Turn off what you do not use. Files still opens every .pkg and .elf.'))), h('div', { class: 'sx-two' },
       feature('packages', t('Packages')),
       feature('payloads', t('Payloads'), async () => {
         const a = await get('/api/payloads/autoload');

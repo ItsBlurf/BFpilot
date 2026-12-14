@@ -42,6 +42,8 @@ for view in VIEWPORTS[:3]:
         new Set([...p.querySelectorAll(':scope > .sx-opt > .sx-acts')].map(a => Math.round(a.getBoundingClientRect().right))).size)""")
     check(all(n <= 1 for n in ends), name + " controls line up", ends)
     if name == "ps5-tv":
+        # GitHub-only DNS adds a line when it was used.
+        page.evaluate("() => { document.getElementById('sx-gh-dns-last').textContent = 'Last lookup: itsplk.github.io: 185.199.108.153 (1.1.1.1)'; }")
         check(page.evaluate("() => { const s = document.querySelector('.sx-scroll'); return s.scrollHeight <= s.clientHeight; }"),
               name + " fits without scrolling")
     # The drive list arrives late and makes the top bar taller: still one scrollbar at most.
