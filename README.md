@@ -22,7 +22,10 @@ from the console browser or another device on the same network.
   what is installed.
 - **Storage:** drive space, biggest files and folders, installed titles and
   uninstall.
-- **Settings:** fan target and temperatures.
+- **Settings:** fan target and temperatures. Features you do not use (Packages,
+  Payloads, Storage, Temperature and fan) can be turned off here. An off
+  feature runs nothing in the background, also no autoload, and its tab is
+  hidden. Files still opens packages and payloads.
 
 Payload downloads need working DNS on the console. If its DNS is set to
 `127.0.0.1` to block Sony servers, either run a DNS payload such as

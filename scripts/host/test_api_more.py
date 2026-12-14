@@ -427,10 +427,11 @@ def prefs(**change):
 
 
 SAVED = os.path.join(FIX, "data/BFpilot/settings.json")
-DEFAULTS = {"notify_jobs": True, "fullscreen": False, "text_size": "normal"}
+ON = {"packages": True, "payloads": True, "storage": True, "fan": True}
+DEFAULTS = {"notify_jobs": True, "fullscreen": False, "text_size": "normal", **ON}
 check(prefs() == DEFAULTS, "settings start with the defaults")
 check(prefs(text_size="xlarge") == 200 and prefs(notify_jobs=0) == 200 and prefs(fullscreen=1) == 200, "settings are saved one at a time")
-check(prefs() == {"notify_jobs": False, "fullscreen": True, "text_size": "xlarge"}, "one setting does not undo the other")
+check(prefs() == {"notify_jobs": False, "fullscreen": True, "text_size": "xlarge", **ON}, "one setting does not undo the other")
 check([prefs(text_size="huge"), prefs(other=1)] == [400, 400], "unknown settings are refused")
 check(call("/api/settings/prefs", post=True, action="", text_size="normal")[0] == 403, "settings need the action header")
 open(SAVED, "w").write("{broken")

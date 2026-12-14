@@ -34,11 +34,12 @@ for view in VIEWPORTS[:3]:
     page.wait_for_timeout(300)
     box = page.evaluate("""() => [...document.querySelectorAll('.sx-set .sx-panel')].map(p => {
         const r = p.getBoundingClientRect(); return [r.left, r.top, r.width, r.bottom].map(Math.round); })""")
-    general, fan, console = box
-    check(abs(general[2] - fan[2]) <= 1 and fan[2] == console[2] and fan[0] == console[0], name + " equal widths", box)
-    check(general[1] == fan[1] and abs(general[3] - console[3]) <= 1, name + " columns start and end together", box)
+    general, features, fan, console = box
+    check(abs(general[2] - fan[2]) <= 1 and fan[2] == console[2] and general[2] == features[2] and
+          fan[0] == console[0] and general[0] == features[0], name + " equal widths", box)
+    check(general[1] == fan[1] and abs(features[3] - console[3]) <= 1, name + " columns start and end together", box)
     ends = page.evaluate("""() => [...document.querySelectorAll('.sx-set .sx-panel')].map(p =>
-        new Set([...p.querySelectorAll('.sx-opt > .sx-acts')].map(a => Math.round(a.getBoundingClientRect().right))).size)""")
+        new Set([...p.querySelectorAll(':scope > .sx-opt > .sx-acts')].map(a => Math.round(a.getBoundingClientRect().right))).size)""")
     check(all(n <= 1 for n in ends), name + " controls line up", ends)
     if name == "ps5-tv":
         check(page.evaluate("() => { const s = document.querySelector('.sx-scroll'); return s.scrollHeight <= s.clientHeight; }"),
@@ -52,11 +53,19 @@ for view in VIEWPORTS[:3]:
     page.evaluate("() => document.querySelector('.sx-set button').focus()")
     ident = "() => { const a = document.activeElement; return a.id || a.getAttribute('aria-label') || a.innerText; }"
     seen = {page.evaluate(ident)}
-    for key in ["ArrowDown"] * 5 + ["ArrowRight"] + ["ArrowUp"] * 5 + ["ArrowLeft", "ArrowRight"] * 2 + ["ArrowRight"] * 5 + ["ArrowDown"] * 3:
+    for key in ["ArrowDown"] * 5 + ["ArrowRight"] + ["ArrowUp"] * 5 + ["ArrowLeft"] * 3 + ["ArrowRight"] * 3 + ["ArrowDown"] * 3:
         page.keyboard.press(key)
         seen.add(page.evaluate(ident))
     want = {"Normal", "sx-full", "sx-notify", "sx-gh-dns", "Clear cache", "Lower", "sx-fan-target", "Higher", "Apply", "sx-fan-start", "Restore default"}
     check(want <= seen | {"Large", "Extra large"}, name + " D-pad reaches everything", want - seen)
+    # Down walks through one box option by option.
+    page.evaluate("() => document.querySelector('.sx-set button').focus()")
+    order = []
+    for _ in range(5):
+        page.keyboard.press("ArrowDown")
+        order.append(page.evaluate(ident))
+    check(order == ["sx-full", "sx-notify", "sx-gh-dns", "Clear cache", "sx-on-payloads"], name + " Down skips nothing", order)
+    page.keyboard.press("ArrowRight")
     # The fan: step, apply, also at start, restore.
     page.fill("#sx-fan-target", "80")
     page.click('[aria-label="Lower"]')

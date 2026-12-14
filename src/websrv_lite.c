@@ -19,6 +19,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 
@@ -58,6 +59,9 @@
 #endif
 #ifndef BFPILOT_HTTP_KEEPALIVE_MAX
 #define BFPILOT_HTTP_KEEPALIVE_MAX 64
+#endif
+#ifndef BFPILOT_HTTP_IDLE_MS
+#define BFPILOT_HTTP_IDLE_MS 15000
 #endif
 #ifndef BFPILOT_LISTEN_BACKLOG
 #define BFPILOT_LISTEN_BACKLOG 32
@@ -832,6 +836,7 @@ dispatch_request(const http_request_t *req, const char *initial_body,
        !strcmp(req->path, "/index.html")) {
       return asset_request(req, "/files.html");
     }
+    if(!strcmp(req->path, "/features.js")) return bfpilot_features_script(req);
     if(!strcmp(req->path, "/api/status") || !strcmp(req->path, "/api/version")) {
       return status_request(req);
     }
@@ -1014,6 +1019,9 @@ client_thread(void *arg) {
     for(;;) {
       header_end = find_header_end(buf, used);
       if(header_end >= 0 || used == HEADER_MAX) break;
+      /* A browser keeps unused connections open; each costs a thread. */
+      struct pollfd waiting = {.fd = fd, .events = POLLIN};
+      if(!used && poll(&waiting, 1, BFPILOT_HTTP_IDLE_MS) == 0) goto done;
       ssize_t n = recv(fd, buf + used, HEADER_MAX - used, 0);
       if(n < 0) {
         if(errno == EINTR) continue;

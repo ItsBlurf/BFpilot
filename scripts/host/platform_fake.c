@@ -140,6 +140,7 @@ static int fan_store(const uint8_t obj[BFPILOT_FAN_OBJECT_SIZE]) {
 
 int bfpilot_platform_fan_get(uint8_t object[BFPILOT_FAN_OBJECT_SIZE]) {
   pthread_mutex_lock(&fake_lock);
+  fake_log("sensor_reads.log", "fan");
   int rc = fake_exists("fan_fail") ? -EIO : fan_load(object);
   if(!rc && fake_exists("fan_other")) object[BFPILOT_FAN_TARGET_BYTE] = (uint8_t)fake_number("fan_other", 80);
   pthread_mutex_unlock(&fake_lock);
@@ -167,6 +168,7 @@ int bfpilot_platform_fan_duty(unsigned *duty_q10) {
 }
 
 int bfpilot_platform_cpu_temp(int *celsius) {
+  fake_log("sensor_reads.log", "cpu");
   *celsius = (int)fake_number("cpu", 55);
   return 0;
 }

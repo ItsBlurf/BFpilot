@@ -18,3 +18,6 @@
 int bfpilot_settings_route(const http_request_t *req, int *handled);
 /* Records stock and, when enabled with apply-at-start, starts the guard. */
 void bfpilot_settings_start(void);
+/* Stops the guard and puts the console's own target back when the current one
+ * is BFpilot's. 0, or negative errno when the fan keeps BFpilot's target. */
+int bfpilot_settings_fan_release(void);

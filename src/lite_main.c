@@ -28,6 +28,7 @@
 #include "diag.h"
 #include "listener_start.h"
 #include "notify.h"
+#include "packed_blob.h"
 #include "app_settings.h"
 #include "paths.h"
 #include "search.h"
@@ -405,6 +406,8 @@ main(int argc, char **argv) {
     bfpilot_process_exit(0);
     return 0;
   }
+  bfpilot_log("embedded files: %lu KB of memory given back",
+              (unsigned long)(bfpilot_blob_release_all(BFPILOT_HELPERS_PATH) / 1024));
   transfer_recover_stale_stages();
 
   while(1) {

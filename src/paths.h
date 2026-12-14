@@ -10,6 +10,8 @@
 #define BFPILOT_DATA_DIR           "/data/BFpilot"
 #define BFPILOT_HOMEBREW_DIR       "/data/homebrew"
 
+/* Embedded helper programs, written at each start (src/packed_blob.h). */
+#define BFPILOT_HELPERS_PATH       BFPILOT_DATA_DIR "/helpers.bin"
 #define BFPILOT_LOG_PATH           BFPILOT_DATA_DIR "/log.txt"
 #define BFPILOT_CRASH_LOG_PATH     BFPILOT_DATA_DIR "/crash.log"
 #define BFPILOT_BOOT_LOG_PATH      BFPILOT_DATA_DIR "/boot.log"

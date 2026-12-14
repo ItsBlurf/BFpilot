@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -28,6 +29,7 @@
 #include "paths.h"
 #include "firmware.h"
 #include "kernel_guard.h"
+#include "packed_blob.h"
 #include "tile_param.h"
 
 #define BFPILOT_APPINST_INIT_TIMEOUT_TENTHS 150
@@ -228,6 +230,15 @@ file_matches(const char *path, const unsigned char *expected, size_t size) {
 }
 
 static int
+picture_matches(const char *path) {
+  void *copy;
+  const unsigned char *picture = bfpilot_blob_open(bfpilot_pic1_png, bfpilot_pic1_png_size, &copy);
+  int match = picture && file_matches(path, picture, bfpilot_pic1_png_size);
+  free(copy);
+  return match;
+}
+
+static int
 write_atomic(const char *temporary, const char *destination,
              const unsigned char *data, size_t size) {
   (void)unlink(temporary);
@@ -310,8 +321,12 @@ install_tile_locked(const unsigned char *param, size_t param_size,
     rc = write_atomic(param_tmp, param_path, param, param_size);
   if(rc == 0 && !file_matches(icon_path, bfpilot_icon0_png, bfpilot_icon0_png_size))
     rc = write_atomic(icon_tmp, icon_path, bfpilot_icon0_png, bfpilot_icon0_png_size);
-  if(rc == 0 && !file_matches(pic1_path, bfpilot_pic1_png, bfpilot_pic1_png_size))
-    rc = write_atomic(pic1_tmp, pic1_path, bfpilot_pic1_png, bfpilot_pic1_png_size);
+  if(rc == 0 && !picture_matches(pic1_path)) {
+    void *copy;
+    const unsigned char *picture = bfpilot_blob_open(bfpilot_pic1_png, bfpilot_pic1_png_size, &copy);
+    rc = picture ? write_atomic(pic1_tmp, pic1_path, picture, bfpilot_pic1_png_size) : -errno;
+    free(copy);
+  }
   if(rc != 0) return rc;
   chmod(app_dir, 0755);
   chmod(sce_sys_dir, 0755);
@@ -373,7 +388,7 @@ bfpilot_appinst_install_tile(unsigned short port, bfpilot_appinst_result_t *resu
 
   if(file_matches(param_path, param, param_size) &&
      file_matches(icon_path, bfpilot_icon0_png, bfpilot_icon0_png_size) &&
-     file_matches(pic1_path, bfpilot_pic1_png, bfpilot_pic1_png_size) &&
+     picture_matches(pic1_path) &&
      file_matches(marker_path, g_tile_registration_marker,
                   sizeof(g_tile_registration_marker) - 1)) {
     result->result = 0;

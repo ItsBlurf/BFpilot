@@ -20,7 +20,7 @@
   L2/R2 switches between them. Files stays the default.
 - Payloads: library with favorites, GitHub release downloads, the PLK payload
   catalog and custom catalogs, update checks, "Add to Payloads" from Files,
-  autoload once per console start (5-second cancel window) and a running list
+  autoload once per console start (with time to cancel) and a running list
   with stop. Downloads use HTTPS and are checked against published SHA-256.
 - Packages: PKGs on USB drives, the M.2 drive, `/data/pkg` and chosen folders,
   marked as not installed, update, same or older than installed. Scan network
@@ -29,6 +29,10 @@
   index, installed games/updates/add-ons with uninstall.
 - Settings: fan target (50 °C up to the console default) with an optional
   guard that reapplies it, restore default, and temperatures.
+- Settings, Features: turn off Packages, Payloads, Storage or Temperature and
+  fan. This works at once, without a restart. Everything is on at first.
+  Turning the fan feature off puts the console's own fan target back. Running
+  downloads and autoload are never cut off.
 - Optional GitHub-only DNS (Settings, off by default) for consoles whose DNS
   is 127.0.0.1: only GitHub download addresses are looked up through 1.1.1.1
   or 8.8.8.8, and only when the console's DNS cannot answer.
@@ -55,6 +59,9 @@
 
 - Updated to PS5 payload SDK 0.50 and LLVM 23.1.4; the SDK knows firmware 1.00
   to 14.22. Tested on 11.60 only.
+- Less memory: packed helper programs and the certificate list move to
+  `/data/BFpilot/helpers.bin` (written at each start, checked at each use),
+  and browser connections that are idle for 15 seconds are closed.
 - Functions that some firmwares lack (fast file reservation, temperatures) are
   optional: BFpilot starts and works without them.
 - The page also works in the browser of old firmwares (checked with a WebKit

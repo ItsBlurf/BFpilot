@@ -685,6 +685,7 @@
 
     /* Sections (0.5.0): Files stays the default view; others load on first open. */
     .sections { display: flex; gap: calc(4px * var(--ts)); flex-wrap: wrap; min-width: 0; }
+    .sections [hidden] { display: none; }
     .sections button { min-height: calc(32px * var(--ts)); padding: 0 calc(12px * var(--ts)); }
     .sections button[aria-selected="true"] {
       border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600;
@@ -1284,6 +1285,16 @@
         <button type="button" role="tab" data-section="settings" aria-selected="false">Settings</button>
         <span class="pad-hint" aria-hidden="true">L2/R2</span>
       </nav>
+      <script src="/features.js"></script>
+      <script type="text/javascript">
+        /* Sections turned off in Settings have no tab. */
+        window.BFOff = window.BFOff || [];
+        window.BFHideTabs = function () {
+          var tabs = document.querySelectorAll('#sections [data-section]');
+          for (var i = 0; i < tabs.length; i++) tabs[i].hidden = window.BFOff.indexOf(tabs[i].getAttribute('data-section')) >= 0;
+        };
+        window.BFHideTabs();
+      </script>
       <div class="status" id="status"><span class="dot"></span><span>Connecting</span></div>
       <button id="job-results" type="button" title="View latest operation results">Results</button>
       <button id="view-logs" class="button" title="View System Logs">Logs</button>
@@ -1978,6 +1989,7 @@
         if (!response.ok || body.ok === false) {
           const error = new Error(body.error || ('HTTP ' + response.status));
           if (typeof body.currentPath === 'string') error.currentPath = body.currentPath;
+          featureOffReply(body);
           throw error;
         }
         return body;
@@ -3088,7 +3100,7 @@
       el('download').disabled = !canDownload || Boolean(state.downloadQueue);
       el('download-mode').disabled = Boolean(state.downloadQueue);
       setContextAction('load-payload', !!(one && canLaunchPayload(one)));
-      setContextAction('add-payload', !!(one && canLaunchPayload(one) && !one.remote && !/^\/((net|smb)(\/|$)|@)/.test(state.path)));
+      setContextAction('add-payload', !!(one && canLaunchPayload(one) && !one.remote && !window.BFOff.includes('payloads') && !/^\/((net|smb)(\/|$)|@)/.test(state.path)));
       setContextAction('open-ntfs', !!(one && canOpenNtfs(one)));
       setContextAction('close-ntfs', state.networkProtocol === 'ntfs' && !entries.length);
       const pkgCount = entries.filter((entry) => !entry.dir && isPkgName(entry.name)).length;
@@ -5702,6 +5714,21 @@
     let currentSection = 'files';
     let sectionsScript = null;
 
+    /* Features turned on or off in Settings, here or on another device. */
+    const sectionShown = (name) => SECTIONS.includes(name) && !window.BFOff.includes(name);
+    function setFeature(name, on) {
+      window.BFOff = window.BFOff.filter((x) => x !== name).concat(on ? [] : [name]);
+      window.BFHideTabs();
+      updateSelection();
+    }
+    function featureOffReply(body) {
+      if (!body.feature_off || window.BFOff.includes(body.feature_off)) return;
+      setFeature(body.feature_off, false);
+      if (currentSection !== body.feature_off) return;
+      showSection('files');
+      toast(formatText(body.error), 'err');
+    }
+
     function sectionSwitchBlocked() {
       // Never switch away while a Files dialog or job is in the way.
       return currentSection === 'files' && pathNavigationBlocked();
@@ -5721,7 +5748,7 @@
     }
 
     async function showSection(name, options = {}) {
-      if (!SECTIONS.includes(name) || name === currentSection) return;
+      if (!sectionShown(name) || name === currentSection) return;
       if (currentSection === 'files') state.listScroll = el('list').scrollTop; // hidden lists forget it
       if (window.BFSections && currentSection !== 'files') window.BFSections.hide(currentSection);
       currentSection = name;
@@ -5747,8 +5774,8 @@
     }
 
     function stepSection(delta) {
-      const i = SECTIONS.indexOf(currentSection);
-      showSection(SECTIONS[(i + delta + SECTIONS.length) % SECTIONS.length]);
+      const shown = SECTIONS.filter(sectionShown), i = shown.indexOf(currentSection);
+      showSection(shown[(i + delta + shown.length) % shown.length]);
     }
 
     function focusFileView() {
@@ -5759,7 +5786,7 @@
     /* Helpers the sections script uses. */
     window.BF = {
       api, toast, formatText, shortSize,
-      showSection,
+      showSection, setFeature, featureOffReply,
       installPaths(paths) {
         return installSelectedPkgs(paths.map(path => ({ path, name: path.split('/').pop(), dir: false })));
       },
@@ -5792,6 +5819,7 @@
             { name: entries[0].name }))) res = await post('keep');
           else res = await post('replace');
         }
+        featureOffReply(res.body);
         if (!res.body.ok) throw new Error(res.body.error || ('HTTP ' + res.status));
         toast(formatText('Added to Payloads: ') + res.body.name);
       } catch (err) {

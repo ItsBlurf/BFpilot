@@ -6,6 +6,8 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #define LOG_RING_BYTES 256U
 #define LOG_RING_LINES 8U
@@ -104,6 +106,55 @@ static void test_blob(const char *packed_path, const char *plain_path) {
   assert(bfpilot_blob_unpack(packed, n, &out, &size) == -EINVAL && !out);
 }
 
+/* The embedded copy moves to a file, its memory goes, every read is checked. */
+BFPILOT_EMBED(bfpilot_cacert, "ca.lzma");
+
+static void test_blob_release(const char *plain_path) {
+  size_t size = (size_t)(bfpilot_cacert_end - bfpilot_cacert), got, n;
+  char folder[] = "/tmp/bfblobXXXXXX", path[64], moved[64];
+  assert(mkdtemp(folder));
+  snprintf(path, sizeof(path), "%s/no/helpers.bin", folder);
+  assert(!bfpilot_blob_release_all(path)); /* cannot be written: nothing changes */
+  void *copy, *out;
+  assert(bfpilot_blob_open(bfpilot_cacert, size, &copy) == bfpilot_cacert && !copy);
+  snprintf(path, sizeof(path), "%s/helpers.bin", folder);
+  snprintf(moved, sizeof(moved), "%s/moved", folder);
+  unsigned char *first = malloc(size), *plain = malloc(400000);
+  memcpy(first, bfpilot_cacert, size);
+  FILE *f = fopen(plain_path, "rb");
+  size_t want = fread(plain, 1, 400000, f);
+  fclose(f);
+  n = bfpilot_blob_release_all(path);
+  assert(n > size - 2 * 16384 && n <= size && n % 16384 == 0);
+  for(int round = 0; round < 3; round++) {
+    const unsigned char *bytes = bfpilot_blob_open(bfpilot_cacert, size, &copy);
+    assert(bytes && bytes == copy && !memcmp(bytes, first, size));
+    free(copy);
+    assert(!bfpilot_blob_unpack(bfpilot_cacert, size, &out, &got) && got == want && !memcmp(out, plain, want));
+    free(out);
+    if(!round) assert(!rename(path, moved)); /* the open file is still used */
+  }
+  assert(!bfpilot_blob_open(bfpilot_cacert, size - 1, &copy) && errno == EINVAL);
+  /* The open file goes bad, but a good one lies at its path again. */
+  f = fopen(moved, "rb");
+  unsigned char *all = malloc(size);
+  assert(fread(all, 1, size, f) == size);
+  fclose(f);
+  f = fopen(path, "wb");
+  assert(fwrite(all, 1, size, f) == size);
+  fclose(f);
+  assert(!truncate(moved, 100) && !bfpilot_blob_unpack(bfpilot_cacert, size, &out, &got));
+  free(out);
+  /* One changed byte is found, and reported as a failure. */
+  f = fopen(path, "r+b");
+  fseek(f, 5000, SEEK_SET);
+  fputc(all[5000] ^ 1, f);
+  fclose(f);
+  assert(bfpilot_blob_unpack(bfpilot_cacert, size, &out, &got) == -EIO && !out);
+  free(all); free(first); free(plain);
+  unlink(path); unlink(moved); rmdir(folder);
+}
+
 static void test_ring(void) {
   static log_ring_t r;
   char line[300];
@@ -148,6 +199,7 @@ int main(int argc, char **argv) {
   assert(argc == 3);
   test_large();
   test_blob(argv[1], argv[2]);
+  test_blob_release(argv[2]);
   test_ring();
   test_json();
   puts("memory parts ok");

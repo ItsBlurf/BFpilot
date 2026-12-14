@@ -56,6 +56,7 @@ static struct {
   int scanning;
   int network; /* the running scan looks at network connections */
   volatile int cancel;
+  int forget; /* free the list when the cancelled scan ends */
   int64_t scanned_at;
   int truncated;
   int errors;
@@ -412,6 +413,22 @@ static void scan_drives(scan_t *scan) {
   *scan = s;
 }
 
+/* Caller holds cache.lock. */
+static void forget_list(void) {
+  free(cache.items);
+  cache.items = NULL;
+  cache.count = cache.truncated = cache.errors = cache.forget = 0;
+  cache.scanned_at = 0;
+  cache.note[0] = 0;
+}
+
+void bfpilot_packages_forget(void) {
+  pthread_mutex_lock(&cache.lock);
+  if(cache.scanning) cache.cancel = cache.forget = 1;
+  else forget_list();
+  pthread_mutex_unlock(&cache.lock);
+}
+
 static void *scan_thread(void *arg) {
   int network = arg != NULL;
   scan_t s = {0};
@@ -445,6 +462,7 @@ static void *scan_thread(void *arg) {
     else snprintf(cache.note, sizeof(cache.note), "%s", s.truncated ? "Stopped early: too many folders or packages" :
              s.errors ? "Some drives could not be read" : "");
   }
+  if(cache.forget) forget_list();
   cache.scanning = 0;
   cache.cancel = 0;
   pthread_mutex_unlock(&cache.lock);

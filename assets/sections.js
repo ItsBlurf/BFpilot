@@ -54,6 +54,7 @@
       const e = new Error(body.error || ('HTTP ' + r.status));
       e.status = r.status;
       e.body = body;
+      BF.featureOffReply(body);
       throw e;
     }
     return body;
@@ -188,7 +189,8 @@
   .sx-col > .sx-panel + .sx-panel { margin-top: calc(12px * var(--ts)); flex: 1 1 auto; }
   .sx-set h3 { margin-bottom: calc(6px * var(--ts)); }
   .sx-opt { display: flex; gap: calc(16px * var(--ts)); align-items: center; flex: 1 1 auto;
-    padding: calc(9px * var(--ts)) 0; border-top: 1px solid var(--line); }
+    padding: calc(8px * var(--ts)) 0; border-top: 1px solid var(--line); }
+  .sx-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(30px * var(--ts)); margin-top: calc(8px * var(--ts)); }
   .sx-opt > .sx-main { flex: 1 1 0; }
   .sx-opt > .sx-acts { flex: none; flex-wrap: nowrap; }
   .full .sx-opt { padding: calc(14px * var(--ts)) 0; }
@@ -197,6 +199,7 @@
   .sx-opt .sx-note { margin-top: calc(2px * var(--ts)); }
   .sx-opt .sx-note:empty { display: none; }
   .sx-opt .sx-chips { flex-wrap: nowrap; }
+  .sx-opt > .sx-acts > :last-child, .sx-opt .sx-chips > :last-child { margin-right: 0; }
   .sx-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: calc(10px * var(--ts)) calc(16px * var(--ts)); margin: calc(4px * var(--ts)) 0 calc(12px * var(--ts)); }
   .sx-facts.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .sx-facts dt { color: var(--muted); font-size: var(--sx-sub); }
@@ -212,6 +215,8 @@
     width: calc(54px * var(--ts)); height: calc(30px * var(--ts)); border: 1px solid #3b4d60; border-radius: 999px; background: var(--paper); }
   .sx-page input.sx-switch::before { content: ""; position: absolute; left: calc(3px * var(--ts)); top: 50%; width: calc(22px * var(--ts)); height: calc(22px * var(--ts));
     margin-top: calc(-11px * var(--ts)); border-radius: 50%; background: var(--muted); transition: transform .12s; }
+  .sx-page input:disabled { opacity: .5; cursor: default; }
+  .sx-set .off .sx-opt .sx-main, .sx-set .off .sx-facts dd { opacity: .55; }
   .sx-page input.sx-switch:checked { background: #1f4a37; border-color: #426f59; }
   .sx-page input.sx-switch:checked::before { background: #c6e8d6; transform: translateX(calc(24px * var(--ts))); }
   .old-focus .sx-page :focus { outline: none; border-color: var(--deep-2); box-shadow: 0 0 0 3px var(--focus); }
@@ -222,7 +227,7 @@
   .w-nav .sx-nav button { width: auto; }
   .w-nav .sx-page button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .w-nav .sx-cards, .w-nav .sx-grid { grid-template-columns: minmax(0, 1fr); }
-  .w-nav .sx-row, .w-nav .sx-set { grid-template-columns: minmax(0, 1fr); }
+  .w-nav .sx-row, .w-nav .sx-two, .w-nav .sx-set { grid-template-columns: minmax(0, 1fr); }
   .w-nav .sx-opt:not(.sw) { display: block; }
   .w-nav .sx-opt:not(.sw) > .sx-acts { margin-top: calc(8px * var(--ts)); flex-wrap: wrap; }
   .w-nav .sx-facts, .w-nav .sx-facts.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -879,11 +884,15 @@
   function facts(node, items) {
     put(node, items.map(([k, v]) => h('div', {}, h('dt', { text: k }), h('dd', { text: v || '—' }))));
   }
-  /* A switch that saves at once and goes back when that fails. */
+  /* A switch that saves at once and goes back when that fails or save answers false. */
   function toggle(id, on, save) {
     const box = h('input', { type: 'checkbox', class: 'sx-switch', id, checked: on });
     box.addEventListener('change', async () => {
-      try { await save(box.checked); } catch (e) { box.checked = !box.checked; fail(e); }
+      const on = box.checked;
+      box.disabled = true;
+      try { if (await save(on) === false) box.checked = !on; } catch (e) { box.checked = !on; fail(e); }
+      box.disabled = false;
+      if (document.activeElement === document.body) box.focus({ preventScroll: true });
     });
     return box;
   }
@@ -895,6 +904,8 @@
     const scroll = paneParts(f.pane, null);
     const [prefs, first, about] = await Promise.all(['prefs', 'system', 'console'].map(x => get('/api/settings/' + x).catch(() => null)));
     if (!alive()) return;
+    // Another device may have changed them since this page was opened.
+    if (prefs) for (const name of ['packages', 'payloads', 'storage', 'fan']) if (prefs[name] === window.BFOff.includes(name)) BF.setFeature(name, prefs[name]);
 
     const sizes = h('div');
     function drawSizes(focus) {
@@ -910,25 +921,47 @@
       picked.scrollIntoView({ block: 'nearest' });
     }
     drawSizes();
+    /* Features: off means nothing of it runs and its tab is gone. */
+    const feature = (name, title, ask) => option(title, null, toggle('sx-on-' + name, prefs[name], async (on) => {
+      const question = on || !ask ? '' : await ask();
+      if (question && !confirm(question + '\n' + t('Turn it off?'))) return false;
+      BF.toast((await post('/api/settings/feature', { name, enabled: on ? 1 : 0 })).message);
+      prefs[name] = on;
+      BF.setFeature(name, on);
+      if (name === 'payloads') payloadSwitches();
+      if (name === 'fan') await tick();
+      drawInfo();
+    }), 'sx-on-' + name);
+    const features = prefs && h('div', { class: 'sx-panel' }, h('h3', { text: t('Features') }),
+      note(t('Turn off what you do not use. Files still opens every .pkg and .elf.')), h('div', { class: 'sx-two' },
+      feature('packages', t('Packages')),
+      feature('payloads', t('Payloads'), async () => {
+        const a = await get('/api/payloads/autoload');
+        return a.config.enabled && a.config.entries.length ? t('Autoload will not run while Payloads is off.') : '';
+      }),
+      feature('storage', t('Storage')),
+      feature('fan', t('Temperature and fan'), async () =>
+        fan && fan.enabled ? t('BFpilot\'s fan control stops and {max} °C, this console\'s own value, comes back.', { max: fan.stock }) : '')));
+    const payloadSwitches = () => { const box = document.getElementById('sx-gh-dns'); if (box) box.disabled = !prefs.payloads; };
     const pref = (name) => async (on) => { await post('/api/settings/prefs', { [name]: on ? 1 : 0 }); BF.toast(t('Saved')); };
     const dns = first && first.github_dns, dnsLast = h('p', { class: 'sx-note', id: 'sx-gh-dns-last' });
     const cacheSize = note('');
     const general = h('div', { class: 'sx-panel' }, h('h3', { text: t('General') }),
-      option(t('Text size'), note(t('Only for this device. Your TV, PC and phone each keep their own size.')), sizes),
+      option(t('Text size'), note(t('Your TV, PC and phone each keep their own size.')), sizes),
       prefs && option(t('Open in fullscreen'), note(t('For the BFpilot icon on the home screen. The button next to Exit switches at any time.')),
         toggle('sx-full', prefs.fullscreen, pref('fullscreen')), 'sx-full'),
       prefs && option(t('Tell me when a long job finishes'), note(t('A PS5 notification when a job took 15 seconds or more, and after autoload.')),
         toggle('sx-notify', prefs.notify_jobs, pref('notify_jobs')), 'sx-notify'),
-      dns && option(t('GitHub-only DNS'), [note(t('For a console DNS of 127.0.0.1. Asks {servers}, only for GitHub downloads the console cannot look up.', { servers: dns.servers.join(' / ') })), dnsLast],
+      dns && option(t('GitHub-only DNS'), [note(t('Only when the console\'s own DNS cannot find GitHub. Asks {servers}.', { servers: dns.servers.join(' / ') })), dnsLast],
         toggle('sx-gh-dns', dns.enabled, async (on) => { BF.toast((await post('/api/settings/github-dns', { enabled: on ? 1 : 0 })).message); }), 'sx-gh-dns'),
       option(t('Saved download lists'), cacheSize, button(t('Clear cache'), async () => {
         try { BF.toast((await post('/api/settings/cache/clear')).message); } catch (e) { fail(e); }
         drawInfo();
       })));
 
-    const temps = h('dl', { class: 'sx-facts four' }), fanState = h('span'), fanBox = h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperature and fan') }), temps);
+    const temps = h('dl', { class: 'sx-facts four' }), fanState = h('span'), fanOff = h('span'), fanBox = h('div', { class: 'sx-panel' }, h('h3', {}, t('Temperature and fan'), fanOff), temps);
     const info = h('dl', { class: 'sx-facts' });
-    let input = null, atStart = null, fan = null;
+    let input = null, atStart = null, fan = null, fanLook = '';
     function drawFan() {
       const max = fan.stock || 91;
       input = h('input', { type: 'text', inputmode: 'numeric', maxlength: 2, id: 'sx-fan-target', value: fan.saved_target || Math.max(fan.min, max - 10), 'aria-label': t('Target in °C') });
@@ -951,13 +984,19 @@
     function draw(s) {
       fan = s.fan;
       dnsLast.textContent = s.github_dns && s.github_dns.last ? t('Last lookup: {m}', { m: s.github_dns.last }) : '';
+      fanBox.classList.toggle('off', !fan.on);
+      put(fanOff, fan.on ? null : badge(t('Off')));
       facts(temps, [[t('CPU'), s.temps.cpu >= 0 && `${s.temps.cpu} °C`], [t('GPU (closest sensor)'), s.temps.gpu >= 0 && `${s.temps.gpu} °C`],
         [t('Fan speed'), fan.duty_pct >= 0 && `${fan.duty_pct}%`], [t('Fan target now'), fan.supported && `${fan.target} °C`]]);
-      if (!fan.supported) {
-        if (!fanBox.querySelector('.sx-warn')) fanBox.append(warn(t('The fan device is not available on this console or firmware.')));
-        return;
+      const look = [fan.on, fan.supported, fan.stock].join();
+      if (look !== fanLook) {
+        fanLook = look;
+        for (const old of fanBox.querySelectorAll('.sx-opt, .sx-warn')) old.remove();
+        if (fan.on && !fan.supported) fanBox.append(warn(t('The fan device is not available on this console or firmware.')));
+        else drawFan();
+        // Turned off: everything stays in its place, grey and out of reach.
+        if (!fan.on) for (const c of fanBox.querySelectorAll('button, input')) c.disabled = true;
       }
-      if (!input) drawFan();
       const state = { guarding: [t('On: {n} °C', { n: fan.saved_target }), 'ok'], stopped: [t('Stopped'), 'warn'],
         conflict: [t('Stopped: another tool changes it'), 'warn'], failed: [t('Stopped: {m}', { m: fan.message }), 'bad'] }[fan.guard];
       put(fanState, state ? badge(state[0], state[1]) : null);
@@ -982,9 +1021,10 @@
     }
     if (first) draw(first);
     if (about) drawAbout(about);
-    put(scroll, h('div', { class: 'sx-set' }, general, h('div', { class: 'sx-col' }, fanBox,
+    put(scroll, h('div', { class: 'sx-set' }, h('div', { class: 'sx-col' }, general, features), h('div', { class: 'sx-col' }, fanBox,
       h('div', { class: 'sx-panel' }, h('h3', { text: t('Console') }), info,
         note(t('BFpilot is MIT-licensed homebrew. Catalog: PLK\'s payload mirror. GitHub downloads: Payload Manager+ (ItsBlurf). Fan facts: drakmor. HTTPS: curl, Mbed TLS and Mozilla\'s CA list. Full credits: NOTICE.md.'))))));
+    if (prefs) payloadSwitches();
     every(2000, tick);
     every(30000, drawInfo);
   }
@@ -1040,6 +1080,7 @@
     const r = a.getBoundingClientRect();
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
     let best = null, bestScore = Infinity;
+    const box = a.closest('.sx-opt') && a.closest('.sx-panel');
     for (const n of list) {
       if (n === a) continue;
       const b = n.getBoundingClientRect();
@@ -1049,7 +1090,15 @@
       if (!ahead) continue;
       const main = dy ? Math.abs(ny - cy) : Math.abs(nx - cx);
       const side = dy ? Math.max(0, Math.max(b.left - r.right, r.left - b.right)) : Math.max(0, Math.max(b.top - r.bottom, r.top - b.bottom));
-      const score = main + side * 3;
+      // Boxes of options: up and down visit every option of this column, sideways stays in the row or changes column.
+      const own = box && box.contains(n);
+      if (own && !dy && side) continue;
+      const other = box && !own && n.closest('.sx-panel');
+      if (other) {
+        const o = other.getBoundingClientRect(), mine = box.getBoundingClientRect();
+        if ((o.left < mine.right && o.right > mine.left) !== Boolean(dy)) continue;
+      }
+      const score = main + side * (own ? .1 : 3);
       if (score < bestScore) { bestScore = score; best = n; }
     }
     if (!best) return false;

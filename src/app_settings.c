@@ -30,7 +30,9 @@
 
 static const char *const text_sizes[] = {"normal", "large", "xlarge", NULL};
 
-typedef struct { int notify_jobs, fullscreen; char text_size[12]; } prefs_t;
+const char *const bfpilot_feature_names[BFPILOT_FEATURES] = {"packages", "payloads", "storage", "fan"};
+
+typedef struct { int notify_jobs, fullscreen, features[BFPILOT_FEATURES]; char text_size[12]; } prefs_t;
 
 static pthread_mutex_t prefs_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -43,6 +45,7 @@ static int text_size_ok(const char *value) {
 static void prefs_load(prefs_t *p) {
   p->notify_jobs = 1;
   p->fullscreen = 0;
+  for(int i = 0; i < BFPILOT_FEATURES; i++) p->features[i] = 1;
   snprintf(p->text_size, sizeof(p->text_size), "normal");
   char *text = NULL;
   size_t size = 0;
@@ -52,6 +55,8 @@ static void prefs_load(prefs_t *p) {
     char value[12];
     p->notify_jobs = jl_get_bool(&d, jl_root(&d), "notify_jobs", 1);
     p->fullscreen = jl_get_bool(&d, jl_root(&d), "fullscreen", 0);
+    for(int i = 0; i < BFPILOT_FEATURES; i++)
+      p->features[i] = jl_get_bool(&d, jl_root(&d), bfpilot_feature_names[i], 1);
     if(!jl_get_string(&d, jl_root(&d), "text_size", value, sizeof(value)) && text_size_ok(value))
       snprintf(p->text_size, sizeof(p->text_size), "%s", value);
   }
@@ -61,8 +66,38 @@ static void prefs_load(prefs_t *p) {
 
 /* The opening brace and "ok" are the caller's. */
 static void prefs_write(jw_buf *b, const prefs_t *p) {
-  jw_fmt(b, "\"notify_jobs\":%s,\"fullscreen\":%s,\"text_size\":\"%s\"}", p->notify_jobs ? "true" : "false",
+  jw_fmt(b, "\"notify_jobs\":%s,\"fullscreen\":%s,\"text_size\":\"%s\"", p->notify_jobs ? "true" : "false",
          p->fullscreen ? "true" : "false", p->text_size);
+  for(int i = 0; i < BFPILOT_FEATURES; i++)
+    jw_fmt(b, ",\"%s\":%s", bfpilot_feature_names[i], p->features[i] ? "true" : "false");
+  jw_raw(b, "}");
+}
+
+static int prefs_save(const prefs_t *p) {
+  jw_buf b = {0};
+  jw_raw(&b, "{");
+  prefs_write(&b, p);
+  int rc = ex_write_json_atomic(SETTINGS_PATH, &b);
+  jw_free(&b);
+  return rc;
+}
+
+void bfpilot_settings_features(int on[BFPILOT_FEATURES]) {
+  prefs_t p;
+  pthread_mutex_lock(&prefs_lock);
+  prefs_load(&p);
+  pthread_mutex_unlock(&prefs_lock);
+  memcpy(on, p.features, sizeof(p.features));
+}
+
+int bfpilot_settings_save_feature(int feature, int on) {
+  prefs_t p;
+  pthread_mutex_lock(&prefs_lock);
+  prefs_load(&p);
+  p.features[feature] = on != 0;
+  int rc = prefs_save(&p);
+  pthread_mutex_unlock(&prefs_lock);
+  return rc;
 }
 
 static int prefs_request(const http_request_t *req) {
@@ -90,12 +125,8 @@ static int prefs_save_request(const http_request_t *req) {
   if(has_size) snprintf(p.text_size, sizeof(p.text_size), "%s", size);
   if(notify >= 0) p.notify_jobs = notify != 0;
   if(fullscreen >= 0) p.fullscreen = fullscreen != 0;
-  jw_buf b = {0};
-  jw_raw(&b, "{");
-  prefs_write(&b, &p);
-  int rc = ex_write_json_atomic(SETTINGS_PATH, &b);
+  int rc = prefs_save(&p);
   pthread_mutex_unlock(&prefs_lock);
-  jw_free(&b);
   return rc ? ex_send_error(req, 500, "Could not save the setting") : ex_send_ok(req, "Saved");
 }
 

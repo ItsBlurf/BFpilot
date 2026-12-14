@@ -15,7 +15,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "app_settings.h"
 #include "diag.h"
+#include "extras_routes.h"
 #include "extras_util.h"
 #include "github_dns.h"
 #include "notify.h"
@@ -214,19 +216,39 @@ void bfpilot_settings_start(void) {
   pthread_mutex_unlock(&fan_lock);
 }
 
+int bfpilot_settings_fan_release(void) {
+  fan_config_t c;
+  pthread_mutex_lock(&fan_lock);
+  int rc = config_load(&c);
+  /* Never used: the fan device is not touched. */
+  if(!rc && !c.target && !fan.guard_running) { pthread_mutex_unlock(&fan_lock); return 0; }
+  int ours = fan.guard_running && !fan.guard_stop ? fan.target : c.target;
+  uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
+  int stock = stock_known();
+  rc = stock ? bfpilot_platform_fan_get(obj) : -ENODEV;
+  /* A target set by another tool is not BFpilot's to change. */
+  if(!rc && obj[BFPILOT_FAN_TARGET_BYTE] == ours && ours != stock) rc = fan_apply(stock, NULL);
+  if(!rc && c.enabled) { c.enabled = 0; rc = config_save(&c); }
+  if(!rc) guard_stop_locked();
+  pthread_mutex_unlock(&fan_lock);
+  bfpilot_log("fan: released, stock %d rc=%d", stock, rc);
+  return rc;
+}
+
 static int system_request(const http_request_t *req) {
   jw_buf b = {0};
+  int on = bfpilot_feature_on(BFPILOT_FAN); /* off: no sensor and no fan access */
   pthread_mutex_lock(&fan_lock);
-  int stock = stock_known();
+  int stock = on ? stock_known() : 0;
   uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
-  int fan_rc = bfpilot_platform_fan_get(obj);
+  int fan_rc = on ? bfpilot_platform_fan_get(obj) : -ENODEV;
   unsigned duty = 0;
-  int duty_rc = bfpilot_platform_fan_duty(&duty);
+  int duty_rc = on ? bfpilot_platform_fan_duty(&duty) : -ENODEV;
   fan_config_t c;
   int cfg_rc = config_load(&c);
-  jw_fmt(&b, "{\"ok\":true,\"fan\":{\"supported\":%s,\"target\":%d,\"stock\":%d,\"min\":%d,\"duty_pct\":%d,"
+  jw_fmt(&b, "{\"ok\":true,\"fan\":{\"on\":%s,\"supported\":%s,\"target\":%d,\"stock\":%d,\"min\":%d,\"duty_pct\":%d,"
          "\"enabled\":%s,\"saved_target\":%d,\"apply_at_start\":%s,\"config_ok\":%s,\"guard\":",
-         fan_rc ? "false" : "true", fan_rc ? 0 : obj[BFPILOT_FAN_TARGET_BYTE], stock, BFPILOT_FAN_MIN_C,
+         on ? "true" : "false", fan_rc ? "false" : "true", fan_rc ? 0 : obj[BFPILOT_FAN_TARGET_BYTE], stock, BFPILOT_FAN_MIN_C,
          duty_rc ? -1 : (int)((duty * 100 + 512) / 1024), c.enabled ? "true" : "false", c.target,
          c.apply_at_start ? "true" : "false", cfg_rc ? "false" : "true");
   jw_str(&b, fan.state);
@@ -235,9 +257,9 @@ static int system_request(const http_request_t *req) {
   jw_fmt(&b, ",\"reapplied\":%u}", fan.reapplied);
   pthread_mutex_unlock(&fan_lock);
   int cpu = 0;
-  int cpu_rc = bfpilot_platform_cpu_temp(&cpu);
+  int cpu_rc = on ? bfpilot_platform_cpu_temp(&cpu) : -ENODEV;
   int gpu = 0;
-  int gpu_rc = bfpilot_platform_soc_temp(BFPILOT_SOC_SENSOR_GPU, &gpu);
+  int gpu_rc = on ? bfpilot_platform_soc_temp(BFPILOT_SOC_SENSOR_GPU, &gpu) : -ENODEV;
   jw_fmt(&b, ",\"temps\":{\"cpu\":%d,\"gpu\":%d", cpu_rc ? -1 : cpu, gpu_rc ? -1 : gpu);
   char last[160];
   bfpilot_github_dns_last(last, sizeof(last));

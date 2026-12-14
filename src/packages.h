@@ -12,3 +12,5 @@
 #define BFPILOT_PACKAGES_FOLDERS_MAX 16
 
 int bfpilot_packages_route(const http_request_t *req, int *handled);
+/* Stops a scan and frees the list. */
+void bfpilot_packages_forget(void);
