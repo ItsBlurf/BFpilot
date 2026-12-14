@@ -57,6 +57,11 @@ int bfpilot_platform_menu_change(int pid, const bfpilot_menu_change_t *list, int
 /* Opens a system link, as the menu itself does, for the user on the TV. */
 int bfpilot_platform_open_uri(const char *uri);
 
+/* ---- internal SSD ---- */
+/* Grows an empty file on the console's internal SSD filesystem. Nonzero when
+ * refused, or when this firmware does not offer it (-ENOENT). */
+int bfpilot_platform_grow_file(int fd, int64_t length);
+
 /* ---- processes ---- */
 typedef struct bfpilot_proc {
   int pid;

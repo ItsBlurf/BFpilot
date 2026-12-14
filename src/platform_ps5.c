@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -36,8 +37,10 @@
 #define ICC_FAN_SET_AUTOSERVO 0xC01C8F07UL
 #define ICC_FAN_GET_AUTOSERVO 0xC01C8F08UL
 
-int sceKernelGetCpuTemperature(int *celsius);
-int sceKernelGetSocSensorTemperature(int sensor, int *celsius);
+/* A payload does not start when a normal import is missing from the console's
+ * firmware. Anything BFpilot can work without is weak, or loaded on first use. */
+int sceKernelGetCpuTemperature(int *celsius) __attribute__((weak));
+int sceKernelGetSocSensorTemperature(int sensor, int *celsius) __attribute__((weak));
 
 typedef struct { uint64_t size; char text[28]; uint32_t version; } sw_version_t;
 int sceKernelGetProsperoSystemSwVersion(sw_version_t *version) __attribute__((weak));
@@ -86,6 +89,7 @@ int bfpilot_platform_fan_duty(unsigned *duty_q10) {
 
 int bfpilot_platform_cpu_temp(int *celsius) {
   int value = 0;
+  if(!sceKernelGetCpuTemperature) return -ENOTSUP;
   int rc = sceKernelGetCpuTemperature(&value);
   if(rc) return -EIO;
   *celsius = value;
@@ -95,6 +99,7 @@ int bfpilot_platform_cpu_temp(int *celsius) {
 int bfpilot_platform_soc_temp(int sensor, int *celsius) {
   if(sensor < 0 || sensor > 15) return -ENOENT;
   int value = 0;
+  if(!sceKernelGetSocSensorTemperature) return -ENOTSUP;
   int rc = sceKernelGetSocSensorTemperature(sensor, &value);
   if(rc) return -ENOENT;
   *celsius = value;
@@ -223,14 +228,26 @@ int bfpilot_platform_menu_change(int pid, const bfpilot_menu_change_t *list, int
 }
 
 int sceKernelLoadStartModule(const char *path, size_t args, const void *argp, uint32_t flags, void *option, int *result);
-/* Only fullscreen needs these libraries, so they load on its first use. */
-static int system_functions(const char *library, const char *const names[2], intptr_t found[2]) {
+static int system_functions(const char *library, int count, const char *const *names, intptr_t *found) {
   int module = sceKernelLoadStartModule(library, 0, NULL, 0, NULL, NULL);
   if(module <= 0) return -ENOENT;
   bfpilot_kernel_begin();
-  for(int i = 0; i < 2; i++) found[i] = kernel_dynlib_dlsym(-1, (uint32_t)module, names[i]);
+  int missing = 0;
+  for(int i = 0; i < count; i++) missing += !(found[i] = kernel_dynlib_dlsym(-1, (uint32_t)module, names[i]));
   bfpilot_kernel_end();
-  return found[0] && found[1] ? 0 : -ENOENT;
+  return missing ? -ENOENT : 0;
+}
+
+static intptr_t grow_file;
+static void find_grow_file(void) {
+  static const char *const name = "sceFsBfsExtendFile";
+  if(system_functions("/system/priv/lib/libSceFsInternalForVsh.sprx", 1, &name, &grow_file)) grow_file = 0;
+}
+
+int bfpilot_platform_grow_file(int fd, int64_t length) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, find_grow_file);
+  return grow_file ? ((int (*)(int, off_t))grow_file)(fd, (off_t)length) : -ENOENT;
 }
 
 int bfpilot_platform_open_uri(const char *uri) {
@@ -240,8 +257,8 @@ int bfpilot_platform_open_uri(const char *uri) {
   struct { uint32_t size; int32_t user; } param = {sizeof(param), -1};
   if(!link[1]) {
     intptr_t f[2];
-    int rc = system_functions("/system/common/lib/libSceUserService.sprx", user_names, user);
-    if(!rc) rc = system_functions("/system_ex/common_ex/lib/libSceShellUIUtil.sprx", link_names, f);
+    int rc = system_functions("/system/common/lib/libSceUserService.sprx", 2, user_names, user);
+    if(!rc) rc = system_functions("/system_ex/common_ex/lib/libSceShellUIUtil.sprx", 2, link_names, f);
     if(rc) return rc;
     (void)((int (*)(const void *))user[0])(NULL); /* refuses harmlessly when already started */
     if(((int (*)(void))f[0])() < 0) return -EREMOTEIO;

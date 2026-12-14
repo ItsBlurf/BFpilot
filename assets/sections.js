@@ -33,8 +33,11 @@
     }
     return node;
   }
-  /* replaceChildren without the null/false holes conditional parts leave. */
-  function put(node, ...kids) { node.replaceChildren(...kids.flat().filter(k => k !== null && k !== undefined && k !== false)); }
+  /* New contents, without the null/false holes conditional parts leave. */
+  function put(node, ...kids) {
+    node.textContent = '';
+    node.append(...kids.flat().filter(k => k !== null && k !== undefined && k !== false));
+  }
   const button = (label, onclick, cls, attrs) => h('button', Object.assign({ type: 'button', class: cls || null, onclick }, attrs || {}), label);
 
   async function get(url) {
@@ -166,7 +169,7 @@
     border-radius: 4px; font: inherit; min-width: 0; }
   .sx-page input[type="text"], .sx-page input[type="url"] { flex: 1 1 calc(260px * var(--ts)); }
   .sx-page input[type="number"] { width: 6em; }
-  .sx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(380px * var(--ts)), 1fr)); gap: calc(12px * var(--ts)); align-items: start; }
+  .sx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(calc(380px * var(--ts)), 1fr)); gap: calc(12px * var(--ts)); }
   .sx-meter { height: calc(10px * var(--ts)); border-radius: 5px; background: var(--soft); overflow: hidden; margin-top: calc(8px * var(--ts)); }
   .sx-meter > span { display: block; height: 100%; background: var(--deep-2); }
   .sx-kv { display: grid; grid-template-columns: auto 1fr; gap: calc(6px * var(--ts)) calc(16px * var(--ts)); margin: 0; }
@@ -179,6 +182,39 @@
   .sx-page input[type="checkbox"] { width: calc(22px * var(--ts)); height: calc(22px * var(--ts)); min-height: 0; margin: 0; }
   .sx-page :focus-visible { outline: none; border-color: var(--deep-2); box-shadow: 0 0 0 3px var(--focus); }
   .sx-page .sx-card:focus-within, .sx-page .sx-row:focus-within { border-color: #35594a; }
+  /* Settings: two even columns; every option is one line with its control at the end. */
+  .sx-set { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(12px * var(--ts)); }
+  .sx-col, .sx-set .sx-panel { display: flex; flex-direction: column; min-width: 0; }
+  .sx-col > .sx-panel + .sx-panel { margin-top: calc(12px * var(--ts)); flex: 1 1 auto; }
+  .sx-set h3 { margin-bottom: calc(6px * var(--ts)); }
+  .sx-opt { display: flex; gap: calc(16px * var(--ts)); align-items: center; flex: 1 1 auto;
+    padding: calc(9px * var(--ts)) 0; border-top: 1px solid var(--line); }
+  .sx-opt > .sx-main { flex: 1 1 0; }
+  .sx-opt > .sx-acts { flex: none; flex-wrap: nowrap; }
+  .full .sx-opt { padding: calc(14px * var(--ts)) 0; }
+  .full .sx-facts { margin: calc(10px * var(--ts)) 0 calc(20px * var(--ts)); row-gap: calc(18px * var(--ts)); }
+  .sx-opt .sx-name { display: block; cursor: inherit; }
+  .sx-opt .sx-note { margin-top: calc(2px * var(--ts)); }
+  .sx-opt .sx-note:empty { display: none; }
+  .sx-opt .sx-chips { flex-wrap: nowrap; }
+  .sx-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: calc(10px * var(--ts)) calc(16px * var(--ts)); margin: calc(4px * var(--ts)) 0 calc(12px * var(--ts)); }
+  .sx-facts.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .sx-facts dt { color: var(--muted); font-size: var(--sx-sub); }
+  .sx-facts dd { margin: calc(2px * var(--ts)) 0 0; font-weight: 600; overflow-wrap: anywhere; }
+  .sx-facts.four dd { font-size: calc(var(--sx-name) + 4px * var(--ts)); }
+  .sx-step { display: flex; }
+  .sx-step button { width: var(--sx-ctl); padding: 0; font-size: calc(var(--sx-name) + 2px * var(--ts)); }
+  .sx-step button:first-child { border-radius: 6px 0 0 6px; }
+  .sx-step button:last-child { border-radius: 0 6px 6px 0; }
+  .sx-page .sx-step input[type="text"] { flex: none; width: 3.2em; text-align: center; border-radius: 0; border-color: var(--line); border-left: 0; border-right: 0; }
+  .sx-step :focus { position: relative; }
+  .sx-page input.sx-switch { -webkit-appearance: none; appearance: none; flex: none; position: relative; cursor: pointer;
+    width: calc(54px * var(--ts)); height: calc(30px * var(--ts)); border: 1px solid #3b4d60; border-radius: 999px; background: var(--paper); }
+  .sx-page input.sx-switch::before { content: ""; position: absolute; left: calc(3px * var(--ts)); top: 50%; width: calc(22px * var(--ts)); height: calc(22px * var(--ts));
+    margin-top: calc(-11px * var(--ts)); border-radius: 50%; background: var(--muted); transition: transform .12s; }
+  .sx-page input.sx-switch:checked { background: #1f4a37; border-color: #426f59; }
+  .sx-page input.sx-switch:checked::before { background: #c6e8d6; transform: translateX(calc(24px * var(--ts))); }
+  .old-focus .sx-page :focus { outline: none; border-color: var(--deep-2); box-shadow: 0 0 0 3px var(--focus); }
   /* w-nav: a page up to 760px wide at normal text size (BFText in files.html). */
   .w-nav .sx-page { grid-template-columns: minmax(0, 1fr); }
   .w-nav .sx-nav { flex-direction: row; flex-wrap: wrap; overflow: visible; }
@@ -186,10 +222,13 @@
   .w-nav .sx-nav button { width: auto; }
   .w-nav .sx-page button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .w-nav .sx-cards, .w-nav .sx-grid { grid-template-columns: minmax(0, 1fr); }
-  .w-nav .sx-row { grid-template-columns: minmax(0, 1fr); }
+  .w-nav .sx-row, .w-nav .sx-set { grid-template-columns: minmax(0, 1fr); }
+  .w-nav .sx-opt:not(.sw) { display: block; }
+  .w-nav .sx-opt:not(.sw) > .sx-acts { margin-top: calc(8px * var(--ts)); flex-wrap: wrap; }
+  .w-nav .sx-facts, .w-nav .sx-facts.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .w-nav .sx-row > .sx-acts { justify-content: flex-start; }
   `;
-  document.head.appendChild(h('style', { id: 'sections-style' }, css));
+  window.BFOldStyles(document.head.appendChild(h('style', { id: 'sections-style' }, css)));
 
   /* ---------------------------------------------------------------- frame */
   /* The page frame of one section: title + view list on the left, the open
@@ -677,7 +716,7 @@
     }
     function driveCard(x) {
       const total = Number(x.usableTotalBytes || x.totalBytes);
-      const free = Number(x.availableBytes ?? x.freeBytes);
+      const free = Number(x.availableBytes === undefined ? x.freeBytes : x.availableBytes);
       const pct = total ? Math.min(100, Math.round((total - free) * 100 / total)) : 0;
       const label = ['user', 'internal'].includes(x.kind) ? t('Console storage') : (x.label || x.path);
       return h('div', { class: 'sx-panel' }, h('div', { class: 'sx-name', text: label }),
@@ -730,8 +769,8 @@
       if (!results.length) return empty(t('Nothing found.'));
       const max = Math.max(...results.map(r => Number(r.size) || 0), 1);
       // Games are all called app.pkg, so show whose file it is.
-      const owner = (path) => (titles || []).filter(x => x.name && x.folder && (path + '/').startsWith(x.folder + '/'))
-        .sort((a, b) => b.folder.length - a.folder.length)[0]?.name;
+      const owner = (path) => ((titles || []).filter(x => x.name && x.folder && (path + '/').startsWith(x.folder + '/'))
+        .sort((a, b) => b.folder.length - a.folder.length)[0] || {}).name;
       const label = (path) => [owner(path), path.split('/').pop() || path].filter(Boolean).join(' · ');
       return h('div', { class: 'sx-rows' }, results.map(r => row([label(r.path)],
         [r.path, h('div', { class: 'sx-meter', 'aria-hidden': 'true' }, h('span', { style: `width:${Math.max(1, Math.round(Number(r.size) * 100 / max))}%` }))],
@@ -831,115 +870,121 @@
   }
 
   /* ================================================================ Settings */
+  /* One setting: its name and what it does on the left, its control on the right. */
+  function option(name, about, control, id) {
+    return h('div', { class: 'sx-opt' + (id ? ' sw' : '') }, h('div', { class: 'sx-main' },
+      h(id ? 'label' : 'div', { class: 'sx-name', for: id || null }, name), about), h('div', { class: 'sx-acts' }, control));
+  }
+  /* Facts in even columns: [[name, value]]. */
+  function facts(node, items) {
+    put(node, items.map(([k, v]) => h('div', {}, h('dt', { text: k }), h('dd', { text: v || '—' }))));
+  }
+  /* A switch that saves at once and goes back when that fails. */
+  function toggle(id, on, save) {
+    const box = h('input', { type: 'checkbox', class: 'sx-switch', id, checked: on });
+    box.addEventListener('change', async () => {
+      try { await save(box.checked); } catch (e) { box.checked = !box.checked; fail(e); }
+    });
+    return box;
+  }
+
   async function renderSettings(root) {
     const f = frame(t('Settings'), null);
+    const alive = viewAlive();
     put(root, f.page);
-    const fanBox = h('div', { class: 'sx-panel' });
-    const temps = h('dl', { class: 'sx-kv' });
-    const dnsBox = h('div', { class: 'sx-panel' });
-    const textBox = h('div', { class: 'sx-panel' }), noticeBox = h('div', { class: 'sx-panel' }), fullBox = h('div', { class: 'sx-panel' });
-    const info = h('dl', { class: 'sx-kv' }), cacheSize = h('strong');
-    const scroll = paneParts(f.pane, [h('h2', { text: t('Settings'), style: 'margin:0' })]);
-    function drawText() {
-      put(textBox, h('h3', { text: t('Text size') }),
-        chips(t('Text size'), [['normal', t('Normal')], ['large', t('Large')], ['xlarge', t('Extra large')]], window.BFText.get(), async (size) => {
-          window.BFText.set(size);
-          drawText();
-          const picked = textBox.querySelector('[aria-pressed="true"]');
-          picked.focus({ preventScroll: true });
-          picked.scrollIntoView({ block: 'nearest' });
-          if (!document.documentElement.classList.contains('ps5')) return;
-          try { await post('/api/settings/prefs', { text_size: size }); } catch (e) { fail(e); }
-        }), h('div', { style: 'height:calc(8px * var(--ts))' }),
-        note(t('Only for this device. Your TV, PC and phone each keep their own size.')));
+    const scroll = paneParts(f.pane, null);
+    const [prefs, first, about] = await Promise.all(['prefs', 'system', 'console'].map(x => get('/api/settings/' + x).catch(() => null)));
+    if (!alive()) return;
+
+    const sizes = h('div');
+    function drawSizes(focus) {
+      put(sizes, chips(t('Text size'), [['normal', t('Normal')], ['large', t('Large')], ['xlarge', t('Extra large')]], window.BFText.get(), async (size) => {
+        window.BFText.set(size);
+        drawSizes(true);
+        if (!document.documentElement.classList.contains('ps5')) return;
+        try { await post('/api/settings/prefs', { text_size: size }); } catch (e) { fail(e); }
+      }));
+      if (!focus) return;
+      const picked = sizes.querySelector('[aria-pressed="true"]');
+      picked.focus({ preventScroll: true });
+      picked.scrollIntoView({ block: 'nearest' });
+    }
+    drawSizes();
+    const pref = (name) => async (on) => { await post('/api/settings/prefs', { [name]: on ? 1 : 0 }); BF.toast(t('Saved')); };
+    const dns = first && first.github_dns, dnsLast = h('p', { class: 'sx-note', id: 'sx-gh-dns-last' });
+    const cacheSize = note('');
+    const general = h('div', { class: 'sx-panel' }, h('h3', { text: t('General') }),
+      option(t('Text size'), note(t('Only for this device. Your TV, PC and phone each keep their own size.')), sizes),
+      prefs && option(t('Open in fullscreen'), note(t('For the BFpilot icon on the home screen. The button next to Exit switches at any time.')),
+        toggle('sx-full', prefs.fullscreen, pref('fullscreen')), 'sx-full'),
+      prefs && option(t('Tell me when a long job finishes'), note(t('A PS5 notification when a job took 15 seconds or more, and after autoload.')),
+        toggle('sx-notify', prefs.notify_jobs, pref('notify_jobs')), 'sx-notify'),
+      dns && option(t('GitHub-only DNS'), [note(t('For a console DNS of 127.0.0.1. Asks {servers}, only for GitHub downloads the console cannot look up.', { servers: dns.servers.join(' / ') })), dnsLast],
+        toggle('sx-gh-dns', dns.enabled, async (on) => { BF.toast((await post('/api/settings/github-dns', { enabled: on ? 1 : 0 })).message); }), 'sx-gh-dns'),
+      option(t('Saved download lists'), cacheSize, button(t('Clear cache'), async () => {
+        try { BF.toast((await post('/api/settings/cache/clear')).message); } catch (e) { fail(e); }
+        drawInfo();
+      })));
+
+    const temps = h('dl', { class: 'sx-facts four' }), fanState = h('span'), fanBox = h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperature and fan') }), temps);
+    const info = h('dl', { class: 'sx-facts' });
+    let input = null, atStart = null, fan = null;
+    function drawFan() {
+      const max = fan.stock || 91;
+      input = h('input', { type: 'text', inputmode: 'numeric', maxlength: 2, id: 'sx-fan-target', value: fan.saved_target || Math.max(fan.min, max - 10), 'aria-label': t('Target in °C') });
+      const step = (by) => { input.value = Math.min(max, Math.max(fan.min, (parseInt(input.value, 10) || max) + by)); };
+      const send = async (path, args) => { try { BF.toast((await post(path, args)).message); } catch (e) { fail(e); } await tick(); };
+      atStart = toggle('sx-fan-start', fan.apply_at_start, async (on) => {
+        if (fan.enabled && fan.guard !== 'guarding') { BF.toast(t('Saved when you press Apply')); return; }
+        await post('/api/settings/fan', Object.assign({ apply_at_start: on ? 1 : 0 }, fan.enabled ? { target: fan.saved_target, enabled: 1 } : { enabled: 0 }));
+        BF.toast(t('Saved'));
+      });
+      fanBox.append(
+        option([t('Fan target'), fanState], note(t('Lower starts the fan sooner. {min}–{max} °C; {max} is this console\'s own value. BFpilot sets it again when a game resets it.', { min: fan.min, max })),
+          [h('div', { class: 'sx-step' }, button('−', () => step(-1), null, { 'aria-label': t('Lower') }), input, button('+', () => step(1), null, { 'aria-label': t('Higher') })),
+            button(t('Apply'), () => {
+              if (confirm(t('Set the fan target to {n} °C?', { n: input.value }))) send('/api/settings/fan', { target: input.value, enabled: 1, apply_at_start: atStart.checked ? 1 : 0 });
+            }, 'primary')]),
+        option(t('Also when BFpilot starts'), note(t('Sets your target again each time BFpilot starts.')), atStart, 'sx-fan-start'),
+        option(t('Console default'), note(t('Stops BFpilot\'s fan control and puts {max} °C back.', { max })), button(t('Restore default'), () => send('/api/settings/fan/restore'))));
+    }
+    function draw(s) {
+      fan = s.fan;
+      dnsLast.textContent = s.github_dns && s.github_dns.last ? t('Last lookup: {m}', { m: s.github_dns.last }) : '';
+      facts(temps, [[t('CPU'), s.temps.cpu >= 0 && `${s.temps.cpu} °C`], [t('GPU (closest sensor)'), s.temps.gpu >= 0 && `${s.temps.gpu} °C`],
+        [t('Fan speed'), fan.duty_pct >= 0 && `${fan.duty_pct}%`], [t('Fan target now'), fan.supported && `${fan.target} °C`]]);
+      if (!fan.supported) {
+        if (!fanBox.querySelector('.sx-warn')) fanBox.append(warn(t('The fan device is not available on this console or firmware.')));
+        return;
+      }
+      if (!input) drawFan();
+      const state = { guarding: [t('On: {n} °C', { n: fan.saved_target }), 'ok'], stopped: [t('Stopped'), 'warn'],
+        conflict: [t('Stopped: another tool changes it'), 'warn'], failed: [t('Stopped: {m}', { m: fan.message }), 'bad'] }[fan.guard];
+      put(fanState, state ? badge(state[0], state[1]) : null);
+    }
+    async function tick() {
+      let s;
+      try { s = await get('/api/settings/system'); } catch (e) { return; }
+      draw(s);
+    }
+    function drawAbout(c) {
+      const up = c.uptime_s, min = Math.floor(up / 60) % 60, hours = Math.floor(up / 3600) % 24, days = Math.floor(up / 86400);
+      facts(info, [[t('Firmware'), c.firmware], [t('Model'), c.model], [t('Address'), c.ip && `${c.ip}:${location.port || 80}`],
+        [t('PS5 on for'), up >= 0 && (days ? t('{d} d {h} h', { d: days, h: hours }) : hours ? t('{h} h {m} min', { h: hours, m: min }) : t('{m} min', { m: min }))],
+        [t('BFpilot memory'), c.memory && `${(c.memory / 1048576).toFixed(1)} MB`],
+        [t('BFpilot version'), document.getElementById('build').textContent.split(' ')[0].replace(/^bfpilot-/, '')]]);
+      cacheSize.textContent = t('Payload catalog and GitHub lists: {size}. They download again when you open them.', { size: c.cache ? BF.shortSize(c.cache) : t('empty') });
     }
     async function drawInfo() {
       let c;
       try { c = await get('/api/settings/console'); } catch (e) { return; }
-      const up = c.uptime_s, min = Math.floor(up / 60) % 60, hours = Math.floor(up / 3600) % 24, days = Math.floor(up / 86400);
-      const facts = [[t('Firmware'), c.firmware], [t('Model'), c.model],
-        [t('Address'), c.ip && `${c.ip}:${location.port || 80}`],
-        [t('PS5 on for'), up >= 0 && (days ? t('{d} d {h} h', { d: days, h: hours }) : hours ? t('{h} h {m} min', { h: hours, m: min }) : t('{m} min', { m: min }))],
-        [t('BFpilot memory'), c.memory && `${(c.memory / 1048576).toFixed(1)} MB`]];
-      put(info, ...facts.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', { text: v || '—' })]));
-      cacheSize.textContent = c.cache ? BF.shortSize(c.cache) : t('empty');
+      drawAbout(c);
     }
-    drawText();
-    put(scroll, h('div', { class: 'sx-grid' }, textBox, fullBox, noticeBox, h('div', { class: 'sx-panel' }, h('h3', { text: t('Temperatures and fan') }), temps,
-      note(t('The PS5 does not name its GPU sensor. BFpilot shows the one that follows the GPU closest.'))),
-      h('div', { class: 'sx-panel' }, h('h3', { text: t('Console') }), info), fanBox, dnsBox,
-      h('div', { class: 'sx-panel' }, h('h3', { text: t('Cache') }),
-        h('div', { class: 'sx-form' }, button(t('Clear cache'), async () => {
-          try { BF.toast((await post('/api/settings/cache/clear')).message); } catch (e) { fail(e); }
-          drawInfo();
-        }), cacheSize), h('div', { style: 'height:calc(8px * var(--ts))' }),
-        note(t('Saved payload catalogs and GitHub lists. They download again when you open them. Your files, payloads and settings stay.'))),
-      h('div', { class: 'sx-panel' }, h('h3', { text: t('About') }),
-        note(t('BFpilot is MIT-licensed homebrew. Payload catalog from PLK\'s payload mirror; GitHub download from Payload Manager+ (ItsBlurf); fan device facts from drakmor\'s fan_target; HTTPS by curl and Mbed TLS with Mozilla\'s CA list. Full credits are in NOTICE.md.')))));
-    let drawn = false, input, atStart, dnsCheck, dnsLast;
-    async function tick() {
-      let s;
-      try { s = await get('/api/settings/system'); } catch (e) { return; }
-      const g = s.github_dns || { enabled: false, servers: [], last: '' };
-      if (!dnsCheck) {
-        dnsCheck = h('input', { type: 'checkbox', id: 'sx-gh-dns', checked: g.enabled });
-        dnsLast = h('p', { class: 'sx-note', id: 'sx-gh-dns-last' });
-        dnsCheck.addEventListener('change', async () => {
-          try { BF.toast((await post('/api/settings/github-dns', { enabled: dnsCheck.checked ? 1 : 0 })).message); }
-          catch (e) { dnsCheck.checked = !dnsCheck.checked; fail(e); }
-        });
-        put(dnsBox, h('h3', { text: t('Downloads') }),
-          h('label', { for: 'sx-gh-dns' }, dnsCheck, t('GitHub-only DNS')),
-          note(t('For consoles whose DNS is set to 127.0.0.1. When the console cannot look up a GitHub download address, BFpilot asks {servers} for that address only. Every other name, and the rest of the console, keeps using the console\'s DNS. Off by default; nanoDNS or another DNS payload works too.', { servers: g.servers.join(' / ') })),
-          dnsLast);
-      }
-      dnsLast.textContent = g.last ? t('Last lookup: {m}', { m: g.last }) : '';
-      const fan = s.fan;
-      put(temps, h('dt', { text: t('CPU') }), h('dd', { text: s.temps.cpu >= 0 ? `${s.temps.cpu} °C` : '—' }),
-        h('dt', { text: t('GPU') }), h('dd', { text: s.temps.gpu >= 0 ? `${s.temps.gpu} °C` : '—' }),
-        h('dt', { text: t('Fan speed') }), h('dd', { text: fan.duty_pct >= 0 ? `${fan.duty_pct}%` : '—' }));
-      const guard = { off: t('Off'), guarding: t('On (kept at {n} °C)', { n: fan.saved_target }), stopped: t('Stopped'),
-        conflict: t('Stopped: another tool changes it'), failed: t('Stopped: {m}', { m: fan.message }) }[fan.guard] || fan.guard;
-      const status = h('dl', { class: 'sx-kv', id: 'sx-fan-status' },
-        h('dt', { text: t('Current target') }), h('dd', { text: fan.supported ? `${fan.target} °C` : t('unavailable') }),
-        h('dt', { text: t('Console default') }), h('dd', { text: fan.stock ? `${fan.stock} °C` : '—' }),
-        h('dt', { text: t('BFpilot control') }), h('dd', { text: guard }));
-      if (!drawn) {
-        drawn = true;
-        input = h('input', { type: 'number', min: fan.min, max: fan.stock || 91, value: fan.saved_target || Math.max(fan.min, (fan.stock || 91) - 10), 'aria-label': t('Target in °C') });
-        atStart = h('input', { type: 'checkbox', id: 'sx-fan-start', checked: fan.apply_at_start });
-        put(fanBox, h('h3', { text: t('Fan target') }), status,
-          h('div', { class: 'sx-form', style: 'margin-top:calc(12px * var(--ts))' }, h('label', {}, t('Target °C'), input),
-            button(t('Apply'), async () => {
-              if (!confirm(t('Set the fan target to {n} °C?', { n: input.value }))) return;
-              try { BF.toast((await post('/api/settings/fan', { target: input.value, enabled: 1, apply_at_start: atStart.checked ? 1 : 0 })).message); tick(); } catch (e) { fail(e); }
-            }, 'primary'),
-            button(t('Turn off'), async () => { try { BF.toast((await post('/api/settings/fan', { enabled: 0 })).message); tick(); } catch (e) { fail(e); } }),
-            button(t('Restore default'), async () => { try { BF.toast((await post('/api/settings/fan/restore')).message); tick(); } catch (e) { fail(e); } })),
-          h('div', { class: 'sx-form', style: 'margin-top:calc(10px * var(--ts))' }, h('label', { for: 'sx-fan-start' }, atStart, t('Apply when BFpilot starts'))),
-          note(t('The fan speeds up sooner when the target is lower. Allowed: {min}–{max} °C (never above the console default). The console resets the value when games start; while this is on, BFpilot sets it again.', { min: fan.min, max: fan.stock || '?' })));
-        if (!fan.supported) fanBox.append(warn(t('The fan device is not available on this console or firmware.')));
-      } else {
-        fanBox.querySelector('#sx-fan-status').replaceWith(status);
-      }
-    }
-    const alive = viewAlive();
-    const [prefs] = await Promise.all([get('/api/settings/prefs').catch(() => null), drawInfo(), tick()]);
-    if (!alive()) return;
-    if (prefs) {
-      const toggle = (box, title, name, id, label, about) => {
-        const on = h('input', { type: 'checkbox', id, checked: prefs[name] });
-        on.addEventListener('change', async () => {
-          try { await post('/api/settings/prefs', { [name]: on.checked ? 1 : 0 }); BF.toast(t('Saved')); }
-          catch (e) { on.checked = !on.checked; fail(e); }
-        });
-        put(box, h('h3', { text: title }), h('label', { for: id }, on, label), h('div', { style: 'height:calc(8px * var(--ts))' }), note(about));
-      };
-      toggle(fullBox, t('Fullscreen'), 'fullscreen', 'sx-full', t('Open BFpilot in fullscreen on the PS5'),
-        t('For the BFpilot icon on the home screen. The button next to Exit switches between fullscreen and the normal window at any time.'));
-      toggle(noticeBox, t('PS5 notifications'), 'notify_jobs', 'sx-notify', t('Tell me when a long job finishes'),
-        t('Copying, moving, deleting, extracting and payload downloads that take 15 seconds or more, and autoload.'));
-    } else { fullBox.remove(); noticeBox.remove(); }
+    if (first) draw(first);
+    if (about) drawAbout(about);
+    put(scroll, h('div', { class: 'sx-set' }, general, h('div', { class: 'sx-col' }, fanBox,
+      h('div', { class: 'sx-panel' }, h('h3', { text: t('Console') }), info,
+        note(t('BFpilot is MIT-licensed homebrew. Catalog: PLK\'s payload mirror. GitHub downloads: Payload Manager+ (ItsBlurf). Fan facts: drakmor. HTTPS: curl, Mbed TLS and Mozilla\'s CA list. Full credits: NOTICE.md.'))))));
     every(2000, tick);
     every(30000, drawInfo);
   }
@@ -978,6 +1023,8 @@
     if (extra > 0) page.style.height = Math.max(320, height - extra) + 'px';
   }
   window.addEventListener('resize', fit);
+  /* The top bar grows when the drives are listed: fill the rest again. */
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(document.querySelector('header.top'));
 
   function focusables() {
     return Array.from(host.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),a[href]'))
@@ -1023,7 +1070,7 @@
     if (a && a !== document.body && !host.contains(a)) return;
     const tag = a ? a.tagName : '';
     if (tag === 'SELECT' || tag === 'TEXTAREA') return;
-    if (tag === 'INPUT' && a.type !== 'checkbox' && (dir[0] !== 0 || a.type === 'number')) return;
+    if (tag === 'INPUT' && a.type !== 'checkbox' && !a.closest('.sx-step') && (dir[0] !== 0 || a.type === 'number')) return;
     if (spatial(dir[0], dir[1])) event.preventDefault();
   });
 

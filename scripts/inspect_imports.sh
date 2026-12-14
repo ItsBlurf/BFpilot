@@ -67,11 +67,25 @@ for required in libSceIpmi.sprx libSceAppInstUtil.sprx; do
   }
 done
 if printf '%s\n' "${needed}" |
-   grep -E 'libSceSystemService\.sprx|libSceUserService\.sprx|libkernel_sys\.sprx' >/dev/null; then
+   grep -E 'libSceSystemService\.sprx|libSceUserService\.sprx|libkernel_sys\.sprx|libSceFsInternalForVsh\.sprx' >/dev/null; then
   echo "inspect-imports: unnecessary privileged dependency found" >&2
   printf '%s\n' "${needed}" >&2
   exit 1
 fi
+
+# A payload does not start when the console's firmware lacks one function it
+# needs. Only functions known from many firmwares may be needed; declare any
+# other one weak, or load it on first use (see src/platform_ps5.c).
+for elf in "${file}" build/internal/*.elf; do
+  unknown="$("${READELF}" --dyn-syms -W "${elf}" | tr -d '\r' |
+    awk '$5 == "GLOBAL" && $7 == "UND" && $8 != "" { print $8 }' |
+    grep -vxFf <(tr -d '\r' < scripts/required_functions.txt) || true)"
+  [[ -z "${unknown}" ]] || {
+    echo "inspect-imports: ${elf} needs functions that are not in scripts/required_functions.txt:" >&2
+    printf '%s\n' "${unknown}" >&2
+    exit 1
+  }
+done
 
 # The helpers are embedded packed: check each one before packing, and that the
 # release really contains the packed bytes.

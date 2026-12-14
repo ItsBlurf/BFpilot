@@ -89,7 +89,7 @@ typedef struct search_index {
 /* An index without entries is a summary: the counts stay in memory and the
  * entries are read from disk again for the next search. */
 #ifndef BFPILOT_SEARCH_IDLE_S
-#define BFPILOT_SEARCH_IDLE_S 60
+#define BFPILOT_SEARCH_IDLE_S 16
 #endif
 
 

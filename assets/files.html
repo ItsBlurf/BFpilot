@@ -7,6 +7,43 @@
   <title>BFpilot</title>
   <script type="text/javascript">
     if (/PlayStation/i.test(navigator.userAgent)) document.documentElement.classList.add('ps5');
+    /* Consoles on old firmware have a browser from 2020 or earlier. It ignores
+     * "gap" in flex rows and every rule that names :focus-visible. There, gaps
+     * become margins and .old-focus rules draw the focus; new browsers do nothing. */
+    window.BFOldStyles = (function () {
+      var root = document.documentElement, box = document.createElement('div');
+      try { box.matches(':focus-visible'); } catch (err) { root.classList.add('old-focus'); }
+      box.style.cssText = 'position:absolute;display:flex;flex-direction:column;row-gap:1px';
+      box.appendChild(document.createElement('div'));
+      box.appendChild(document.createElement('div'));
+      root.appendChild(box);
+      var known = box.scrollHeight === 1;
+      root.removeChild(box);
+      function spacing(css) { // css text of a flex box -> how its children keep apart
+        var flex = /(^|[;{\s])display:\s*(inline-)?flex/.test(css), gap = /(?:^|[;{\s])gap:\s*([^;]+)/.exec(css);
+        if (!flex || !gap) return null;
+        var size = gap[1].replace(/^(calc\(.*?\)\)|\S+)(\s.*)?$/, '$1');
+        if (/flex-direction:\s*column/.test(css)) return { all: false, css: 'margin-top:' + size };
+        if (/flex-wrap:\s*wrap/.test(css)) return { all: true, css: 'margin-right:' + size + ';margin-top:calc(' + size + ' / 2);margin-bottom:calc(' + size + ' / 2)' };
+        return { all: false, css: 'margin-left:' + size };
+      }
+      return function (style) {
+        if (known) return;
+        if (style) { // right after the rule, so later rules still win
+          style.textContent = style.textContent.replace(/([^{}]+)\{([^{}]*)\}/g, function (rule, names, css) {
+            var s = spacing(css);
+            return !s ? rule : rule + names.replace(/\/\*[^]*?\*\//g, '').split(',').map(function (n) { return n + (s.all ? ' > *' : ' > * + *'); }).join(',') + '{' + s.css + '}';
+          });
+          return;
+        }
+        Array.prototype.forEach.call(document.querySelectorAll('[style*="gap"]'), function (node) {
+          var s = spacing(node.getAttribute('style'));
+          if (s) Array.prototype.forEach.call(node.children, function (child, i) {
+            if (i || s.all) child.setAttribute('style', s.css + ';' + (child.getAttribute('style') || ''));
+          });
+        });
+      };
+    })();
     /* Text size of this device. Applied before the first paint. --ts scales
      * text, controls, rows and columns together, like a closer screen. */
     window.BFText = (function () {
@@ -1218,7 +1255,15 @@
     .btn-cross { color: #60a5fa; }
     .btn-square { color: #f472b6; }
     .btn-circle { color: #f87171; }
+    .old-focus .legend-item kbd { margin-right: .4em; }
+    .old-focus button:focus,
+    .old-focus input:focus {
+      border-color: var(--deep-2);
+      box-shadow: 0 0 0 3px var(--focus);
+      outline: none;
+    }
   </style>
+  <script type="text/javascript">BFOldStyles(document.querySelector('style')); document.addEventListener('DOMContentLoaded', function () { BFOldStyles(); });</script>
 </head>
 <body>
   <header class="top">
@@ -1386,7 +1431,7 @@
   <input id="ftp-unique-picker" type="file" hidden aria-label="File for server-generated FTP upload">
   <input id="folder-picker" class="hidden" type="file" multiple webkitdirectory directory>
   <iframe id="download-frame" class="hidden" title="File download"></iframe>
-  <div id="smb-overlay" role="dialog" aria-modal="true" aria-labelledby="smb-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
+  <div id="smb-overlay" role="dialog" aria-modal="true" aria-labelledby="smb-title" hidden style="position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
     <form id="smb-form" style="max-width:calc(520px * var(--ts));margin:calc(20px * var(--ts)) auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:calc(20px * var(--ts));display:grid;gap:calc(12px * var(--ts));">
       <h2 id="smb-title">SMB Connections</h2>
       <label>Saved connection <select id="smb-record"><option value="">New connection</option></select></label>
@@ -1413,7 +1458,7 @@
       </div>
     </form>
   </div>
-  <div id="results-overlay" role="dialog" aria-modal="true" aria-labelledby="results-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
+  <div id="results-overlay" role="dialog" aria-modal="true" aria-labelledby="results-title" hidden style="position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
     <section style="max-width:calc(760px * var(--ts));margin:4vh auto;background:#111821;color:#e3e8ed;border:1px solid #3b4d60;border-radius:8px;padding:calc(20px * var(--ts));">
       <h2 id="results-title" style="margin-top:0;">Results</h2>
       <p>Latest retained operation status. Package submissions are separate from completed Sony installations.</p>
@@ -1437,7 +1482,7 @@
       </div>
     </section>
   </div>
-  <div id="archive-overlay" role="dialog" aria-modal="true" aria-labelledby="archive-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
+  <div id="archive-overlay" role="dialog" aria-modal="true" aria-labelledby="archive-title" hidden style="position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
     <section style="max-width:calc(640px * var(--ts));margin:calc(20px * var(--ts)) auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:calc(20px * var(--ts));">
       <h2 id="archive-title" style="margin:0 0 calc(16px * var(--ts));">Extract archives</h2>
       <p id="archive-selection" style="overflow-wrap:anywhere;"></p>
@@ -2949,7 +2994,7 @@
         if (entry.link) return false;
         const sourceRoot = currentShareRoot(entryPath(entry));
         if (!sourceRoot.startsWith('/net/') || sourceRoot === root) return true;
-        const protocol = entry.protocol ?? state.networkProtocol;
+        const protocol = (entry.protocol === undefined ? state.networkProtocol : entry.protocol);
         return protocol === 'ftp' || protocol === 'webdav';
       });
     }
@@ -3715,7 +3760,7 @@
         }
       }
       if (verb === 'move' && entries.some(entry => {
-        const protocol = entry.protocol ?? state.networkProtocol;
+        const protocol = (entry.protocol === undefined ? state.networkProtocol : entry.protocol);
         return entry.link && (protocol === 'ftp' || protocol === 'webdav') &&
           currentShareRoot(entryPath(entry)) !== targetRoot;
       })) {
@@ -3773,7 +3818,7 @@
             const typeStr = isDir ? formatText('Folder') : formatText('File');
             const actionStr = isDir ? formatText('Merge') : formatText('Overwrite');
             try {
-              const moveProtocol = entry.protocol ?? state.networkProtocol;
+              const moveProtocol = (entry.protocol === undefined ? state.networkProtocol : entry.protocol);
               if (verb === 'move' && currentShareRoot(source) !== targetRoot &&
                   (moveProtocol === 'ftp' || (moveProtocol === 'webdav' && isDir))) {
                 throw new Error('Choose an unused destination name for this move.');
@@ -3783,7 +3828,7 @@
                 if (isDir) throw new Error('Choose an unused destination folder name');
                 fields.ftpPublish = '1';
               } else if (verb === 'move' && !targetRoot &&
-                         (entry.protocol ?? state.networkProtocol) === 'webdav') {
+                         ((entry.protocol === undefined ? state.networkProtocol : entry.protocol)) === 'webdav') {
                 throw new Error('Choose a local folder with an unused filename');
               } else if (targetRoot.startsWith('/net/')) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
@@ -4230,7 +4275,7 @@
       if (resultsReturnFocus && resultsReturnFocus.isConnected) resultsReturnFocus.focus();
     }
     function resultLines(id, lines) {
-      const box = el(id); box.replaceChildren();
+      const box = el(id); box.textContent = '';
       for (const [label, value] of lines) {
         if (value === undefined || value === null || value === '') continue;
         const p = document.createElement('p'), strong = document.createElement('strong');
@@ -4239,7 +4284,7 @@
     }
     function renderPackageResults(page) {
       const list = el('results-package-items');
-      list.replaceChildren();
+      list.textContent = '';
       list.hidden = !page || !page.items.length;
       el('results-package-prev').hidden = !page || page.offset <= 0;
       el('results-package-next').hidden = !page || page.nextOffset === null;
@@ -4368,7 +4413,7 @@
       el('archive-title').textContent = formatText('Extraction results');
       el('archive-form').hidden = true;
       el('archive-results').hidden = false;
-      el('archive-results').replaceChildren();
+      el('archive-results').textContent = '';
       el('archive-selection').textContent = '';
       el('archive-close').focus();
       try {
@@ -5907,7 +5952,7 @@
                 combinedText += `=== ERROR RECORD: ${obj.shortError || formatText('Unknown Code')} ===\n`;
                 combinedText += `Date/Time:       ${timeStr}\n`;
                 combinedText += `Title ID:        ${obj.titleId || 'N/A'}\n`;
-                combinedText += `App ID:          ${obj.__appId ?? 'N/A'}\n`;
+                combinedText += `App ID:          ${obj.__appId === undefined ? 'N/A' : obj.__appId}\n`;
                 combinedText += `Internal Code:   ${obj.internalErrorCode || 'N/A'} (0x${(obj.internalErrorCode >>> 0).toString(16)})\n`;
                 combinedText += `SDK Version:     ${obj.displayVersion || 'N/A'}\n`;
                 if (obj.messageBuffer) {

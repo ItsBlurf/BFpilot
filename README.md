@@ -67,7 +67,7 @@ Keep backups of important files.
 
 ## Build
 
-Built with [PS5 payload SDK 0.45](https://github.com/ps5-payload-dev/sdk/releases/tag/v0.45)
+Built with [PS5 payload SDK 0.50](https://github.com/ps5-payload-dev/sdk/releases/tag/v0.50)
 and LLVM 23.1.4. GNU Make and Python are also required.
 
 ```sh

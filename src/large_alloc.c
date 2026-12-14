@@ -20,9 +20,11 @@
 
 #ifdef __linux__
 #include <malloc.h>
+#define HAVE_USABLE_SIZE 1
 #define PAGE 4096U
 #else
-size_t malloc_usable_size(void *ptr);
+size_t malloc_usable_size(void *ptr) __attribute__((weak)); /* optional: see realloc */
+#define HAVE_USABLE_SIZE (malloc_usable_size != NULL)
 #define PAGE 16384U
 #endif
 
@@ -116,6 +118,7 @@ void *__wrap_realloc(void *ptr, size_t size) {
   if(!size) { __wrap_free(ptr); return NULL; }
   /* Still fits and wastes less than half: keep it. */
   if(old && size <= old && size > old / 2) return ptr;
+  if(!old && !HAVE_USABLE_SIZE) return __real_realloc(ptr, size); /* old size unknown: stay in the heap */
   size_t used = old ? old : malloc_usable_size(ptr);
   void *next = __wrap_malloc(size);
   if(!next) return old && size <= old ? ptr : NULL;

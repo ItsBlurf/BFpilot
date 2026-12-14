@@ -53,7 +53,12 @@
 
 ## Changed
 
-- Updated to PS5 payload SDK 0.45 and LLVM 23.1.4.
+- Updated to PS5 payload SDK 0.50 and LLVM 23.1.4; the SDK knows firmware 1.00
+  to 14.22. Tested on 11.60 only.
+- Functions that some firmwares lack (fast file reservation, temperatures) are
+  optional: BFpilot starts and works without them.
+- The page also works in the browser of old firmwares (checked with a WebKit
+  build from 2020 on a PC).
 - Installer identity now uses the SDK firmware reading before the kernel-version fallback.
 - Fixed Windows helper linking and rebuilds after SDK/compiler changes.
 - English-only interface; Triangle/F1 search shortcut removed.

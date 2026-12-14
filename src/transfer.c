@@ -48,6 +48,7 @@
 #include "staging.h"
 #include "paths.h"
 #include "payload_launch.h"
+#include "platform.h"
 #include "pkg_file.h"
 #include "pkg_install.h"
 #include "search.h"
@@ -981,14 +982,9 @@ copy_file_serial(int in, int out, const char *src, const char *dst,
 }
 
 
-#ifdef __PROSPERO__
-/* Exported by libSceFsInternalForVsh: grows a file on the console's internal
- * SSD filesystem. posix_fallocate returns ENOSYS there (native 10 Dec probe:
- * 0x4e), so without this a large copy is written unreserved. */
-int sceFsBfsExtendFile(int fd, off_t length);
-#endif
 #define BFPILOT_INTERNAL_ROOT "/data"
-/* Reserve a new, empty output on the internal SSD. Returns 1 when reserved,
+/* Reserve a new, empty output on the internal SSD (posix_fallocate returns
+ * ENOSYS there, native 10 Dec probe: 0x4e). Returns 1 when reserved,
  * 0 when not attempted or refused (normal writes follow), and -1 when a
  * refused reservation could not be rolled back. */
 static int reserve_internal_output(int fd, unsigned long long size) {
@@ -1000,7 +996,7 @@ static int reserve_internal_output(int fd, unsigned long long size) {
   int saved_errno = errno;
   /* The reservation is whole 64 KiB units; the write loop extends the rest. */
   off_t reserve = (off_t)(size & ~(unsigned long long)0xFFFF);
-  int status = reserve > 0 ? sceFsBfsExtendFile(fd, reserve) : -1;
+  int status = reserve > 0 ? bfpilot_platform_grow_file(fd, reserve) : -1;
   bfpilot_log("internal reserve bytes=%lld status=0x%08x", (long long)reserve, (unsigned)status);
   if(status != 0) {
     /* Never leave a partial reservation in front of the copied bytes. */

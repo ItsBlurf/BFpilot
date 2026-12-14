@@ -4,7 +4,7 @@
 
 See the [release notes](docs/RELEASE_NOTES_NEXT.md) for details and known limitations.
 
-- Updated the build to SDK 0.45 and LLVM 23.1.4; corrected firmware detection
+- Updated the build to SDK 0.50 and LLVM 23.1.4; corrected firmware detection
   and Windows helper linking, with rebuilds when the toolchain changes.
 - Added SMB2/3 connections, share browsing, file operations, transfers, previews,
   text editing, space information and remote PKG support.
