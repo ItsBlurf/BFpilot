@@ -21,8 +21,9 @@ has no FTP, WebDAV, NTFS or payload downloads.
 
 ## Release build
 
-Build curl once on Linux or WSL. The script checks the SHA-256 of both archives and
-writes only to the new folder:
+Build curl once on Linux or WSL. The script checks the SHA-256 of both archives,
+turns on Mbed TLS's thread locks (BFpilot can run several HTTPS requests at once)
+and writes only to the new folder:
 
 ```sh
 bash scripts/build_net_curl.sh ps5 curl-8.23.0.tar.xz <new-folder> --tls mbedtls-3.6.8.tar.bz2

@@ -53,8 +53,14 @@ if [[ $ftp_stou == 1 ]]; then
 fi
 ssl_flags=(-DCURL_ENABLE_SSL=OFF -DCURL_USE_OPENSSL=OFF -DCURL_USE_MBEDTLS=OFF)
 if [[ -n $tls_archive ]]; then
-  # mbedTLS 3.6 (Apache-2.0), default configuration, static libraries only.
+  # mbedTLS 3.6 (Apache-2.0), default configuration with thread safety, static
+  # libraries only. BFpilot runs each request on its own thread, so two HTTPS
+  # look-ups can overlap; without these locks the shared PSA key slots and
+  # random generator get corrupted (seen as a crash in the PC stress test).
   tar -xjf "$tls_archive" -C "$work"
+  for option in MBEDTLS_THREADING_C MBEDTLS_THREADING_PTHREAD; do
+    python3 "$work/mbedtls-3.6.8/scripts/config.py" -f "$work/mbedtls-3.6.8/include/mbedtls/mbedtls_config.h" set "$option"
+  done
   cmake -S "$work/mbedtls-3.6.8" -B "$work/mbedtls-build" "${target_flags[@]}" \
     -DCMAKE_INSTALL_PREFIX="$work/install" -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF -DUSE_SHARED_MBEDTLS_LIBRARY=OFF \
