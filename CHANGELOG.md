@@ -19,6 +19,10 @@ known limitations.
 - Fixed lost upload replies, leftover temporary folders and unreported RAR write
   errors; released kernel access before every exit.
 - Fixed a crash when two HTTPS requests ran at once (Mbed TLS thread locks).
+- The D-pad and Square keep working in the file list after a toolbar button,
+  Places entry or checkbox was clicked.
+- Extracting an archive on an FTP or WebDAV share or NTFS image gives a clear
+  message instead of a technical one.
 - Reduced memory use, and closed the 7-Zip helper after extraction.
 - Updated the build to SDK 0.50.
 

@@ -5057,6 +5057,13 @@ static void format_dav_text_version(char version[24], const char *data, size_t s
 
 /* Text paths: NTFS image members are checked against the image root,
  * everything else by the ordinary path rules. */
+/* SMB, FTP and WebDAV shares and NTFS images: archives are read and written
+ * on console storage only, and the user is told so. */
+static int archive_remote_path(const char *path) {
+  return bfpilot_smb_path(path) || bfpilot_io_network_path(path) ||
+         !strncmp(path, BFPILOT_NTFS_IMAGE_ROOT "/", sizeof(BFPILOT_NTFS_IMAGE_ROOT));
+}
+
 static int text_path_safe(const char *path, int member) {
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   if(bfpilot_ntfs_path(path)) return bfpilot_ntfs_root_length(path, member) != 0;
@@ -5894,13 +5901,13 @@ transfer_archive_prepare_request(const http_request_t *req,
   (void)form_get_arg(body,"merge",merge,sizeof(merge));
   free(body);
 
-  if(bfpilot_smb_path(src) || bfpilot_smb_path(dst)) {
+  if(archive_remote_path(src) || archive_remote_path(dst)) {
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
     atomic_store(&g_archive_busy, 0);
 #endif
-    return serve_error(req,400,bfpilot_smb_path(src)
+    return serve_error(req,400,archive_remote_path(src)
         ? "copy the archive to local storage before extracting"
-        : "extract to local storage, then copy the completed folder to SMB");
+        : "extract to local storage, then copy the completed folder");
   }
 
   int src_allowed = archive_path_allowed(src);
@@ -6107,8 +6114,9 @@ transfer_archive_batch_request(const http_request_t *req, const char *initial,
       (void)bfpilot_path_decode_byte_tokens(value);
       if(strlen(value) >= BFAB_PATH_SIZE || !archive_path_allowed(value) ||
          !config_value_safe(value, 0)) {
-        error = bfpilot_smb_path(value) ? "copy archives to local storage before extracting" :
-                "archive batch paths must be within local allowed roots";
+        error = !archive_remote_path(value) ? "archive batch paths must be within local allowed roots" :
+                source ? "copy archives to local storage before extracting" :
+                         "extract to local storage, then copy the completed folder";
         goto fail;
       }
       strcpy(source ? items[batch.count].source : items[batch.count].destination, value);

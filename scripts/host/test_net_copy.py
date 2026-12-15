@@ -183,6 +183,11 @@ try:
         j, t = copy(remote + "/big.bin", out + "-cancelled", stop)
         left = [f for _, _, fs in os.walk(f"{fix}{out}-cancelled") for f in fs]
         check(j.get("error") and not left, f"{protocol} cancel leaves nothing: {j.get('error')} {left}")
+        # Archives on a share are refused with a message a user understands.
+        s, j = call("/api/fs/archive/prepare", {"src": remote + "/big.zip", "dst": "/data/x", "password": "", "threads": "0", "nice": "0", "cleanupPartial": "1"})
+        check(s == 400 and j.get("error") == "copy the archive to local storage before extracting", f"{protocol} archive on the share: {j.get('error')}")
+        s, j = call("/api/fs/archive/prepare", {"src": "/data/x.zip", "dst": remote + "/x", "password": "", "threads": "0", "nice": "0", "cleanupPartial": "1"})
+        check(s == 400 and j.get("error") == "extract to local storage, then copy the completed folder", f"{protocol} extract onto the share: {j.get('error')}")
 
     # Packages on saved connections, only when asked for.
     call("/api/fs/net/save", {"protocol": "ftp", "server": "127.0.0.1:1", "base": "/", "label": "off"})

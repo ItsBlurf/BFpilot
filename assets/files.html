@@ -4688,7 +4688,8 @@
         toast(formatText('Select up to 2048 supported archive files'), 'err');
         return;
       }
-      if (entries.some(entry => entryPath(entry).startsWith('/smb/'))) {
+      // Shares and NTFS images are read through BFpilot; archives are opened on console storage.
+      if (entries.some(entry => /^\/(smb|net|@ntfs-image)\//.test(entryPath(entry)))) {
         toast(formatText('Copy archives to local storage before extracting.'), 'err');
         return;
       }
@@ -5709,6 +5710,15 @@
         target.closest('input,textarea,select,button:not(.name),a,summary,[contenteditable="true"]'));
     }
 
+    /* The D-pad, arrows and Square move and tick the list also after the
+     * cursor clicked a toolbar button, a Places entry or a checkbox. Only
+     * typing places and open windows keep them; Enter and Space keep their
+     * normal meaning on a focused button (fileNavigationAllowed). */
+    function listNavigationAllowed(target = document.activeElement) {
+      return currentSection === 'files' && !pathNavigationBlocked() && !el('more-menu').open && !(target && target.closest &&
+        target.closest('input:not([type="checkbox"]):not([type="radio"]),textarea,select,[contenteditable="true"]'));
+    }
+
     let lastR1Source = '';
     let lastR1At = -Infinity;
     function openFocusedFromR1(source) {
@@ -5723,7 +5733,7 @@
     }
 
     function toggleFocusedSelection() {
-      if (!fileNavigationAllowed()) return;
+      if (!listNavigationAllowed()) return;
       const items = getVisibleItems();
       if (state.focusedIndex < 0 || state.focusedIndex >= items.length) return;
       const item = items[state.focusedIndex];
@@ -5967,7 +5977,7 @@
           if (moveUp) { lastAxisTime = now; window.BFSections.move(-1); }
           else if (moveDown) { lastAxisTime = now; window.BFSections.move(1); }
         }
-        const allowed = fileNavigationAllowed() && !document.hidden;
+        const allowed = listNavigationAllowed() && !document.hidden;
         if (allowed && moveUp) {
           lastAxisTime = now;
           if (state.focusedIndex <= 0) setFocusedIndex(0);
@@ -6624,7 +6634,8 @@
           if (key === 'Escape' || code === 27) event.target.blur();
           return;
         }
-        if (!fileNavigationAllowed(event.target)) return;
+        if (!listNavigationAllowed(event.target)) return;
+        const strict = fileNavigationAllowed(event.target);
         if (code === 38 || key === 'ArrowUp') {
           event.preventDefault();
           if (state.focusedIndex <= 0) setFocusedIndex(0);
@@ -6641,6 +6652,12 @@
           event.preventDefault();
           const jump = Math.max(1, Math.floor((el('list').clientHeight || 400) / fileRowHeight()));
           setFocusedIndex(state.focusedIndex + jump);
+        } else if (code === 113 || key === 'F2') {
+          // Square on the PS5 controller has no meaning of its own on a button.
+          event.preventDefault();
+          toggleFocusedSelection();
+        } else if (!strict) {
+          return; // Enter, Space, Backspace and F5 act on the focused button or checkbox
         } else if (code === 13 || key === 'Enter') {
           if (!IS_PS5_BROWSER) { event.preventDefault(); if (!event.repeat) activateFocusedItem(); }
         } else if (code === 113 || key === 'F2' || code === 32 || key === ' ' || key === 'Spacebar') {

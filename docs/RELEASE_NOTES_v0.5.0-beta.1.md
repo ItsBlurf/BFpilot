@@ -63,6 +63,10 @@ Files still opens first, and L2/R2 switches between them.
 - Messages no longer hide under the controller legend.
 - Two downloads or look-ups over HTTPS at the same moment could crash BFpilot. The
   secure connection library is now built with its thread locks.
+- After the cursor clicked a toolbar button, a Places entry or a checkbox, the D-pad
+  and Square did nothing in the file list. They now move and select rows again.
+- Extracting an archive that is still on an FTP or WebDAV share or in an NTFS image
+  now says to copy it to console storage first, as it already did for SMB.
 
 ## Changed
 
