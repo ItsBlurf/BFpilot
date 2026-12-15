@@ -28,6 +28,7 @@ typedef struct bfpilot_catalog_item {
   char author[96];
   char icon_key[96];
   char details_url[512];
+  char repo[128]; /* owner/repo when "source" names a GitHub project, else "" */
 } bfpilot_catalog_item_t;
 
 typedef struct bfpilot_catalog {
@@ -54,3 +55,14 @@ void bfpilot_catalog_free(bfpilot_catalog_t *catalog);
  * write a cleaned copy (only valid entries) to out (caller frees).
  * Returns the number of icons kept or a negative errno. */
 int bfpilot_catalog_icons_clean(const char *text, size_t size, char **out, size_t *out_size);
+
+/* Find key in a cleaned icons document and decode its picture (caller frees).
+ * 0, -ENOENT when the key is missing, or another negative errno. */
+int bfpilot_icons_find(const char *doc, size_t size, const char *key, unsigned char **out, size_t *out_size);
+
+/* The picture type from its first bytes: "image/png", "image/jpeg", "image/gif",
+ * "image/webp", or NULL for anything else (SVG included: it can carry scripts). */
+const char *bfpilot_image_type(const unsigned char *data, size_t size);
+
+/* "https://github.com/owner/repo/..." -> "owner/repo". 0, or -1 for other links. */
+int bfpilot_github_repo_of(const char *url, char *out, size_t size);

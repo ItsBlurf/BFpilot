@@ -8,6 +8,9 @@ known limitations.
 - Added the Packages, Payloads, Storage and Settings sections, with L2/R2 to switch.
 - Added FTP and WebDAV connections, NTFS disk images and read-only NTFS USB drives.
 - Added a payload library, GitHub and catalog downloads over HTTPS, and autoload.
+- Added payload and GitHub project icons, with the owner's profile picture as the
+  fallback.
+- Kept the Files toolbar on one line, and made Places fold to the left.
 - Added temperatures, a fan target, text sizes, fullscreen and notifications.
 - Added switches to turn features off, and a choice between Copy & paste and Send
   to folder.
@@ -15,6 +18,7 @@ known limitations.
 - Fixed false "no space left" errors (#21) and PKG queue timeouts (#20).
 - Fixed lost upload replies, leftover temporary folders and unreported RAR write
   errors; released kernel access before every exit.
+- Fixed a crash when two HTTPS requests ran at once (Mbed TLS thread locks).
 - Reduced memory use, and closed the 7-Zip helper after extraction.
 - Updated the build to SDK 0.50.
 

@@ -30,7 +30,8 @@ BFPILOT_EMBED(bfpilot_cacert, "build/internal/cacert.lzma");
 
 static const char *const github_hosts[] = {
   "api.github.com", "github.com", "codeload.github.com", "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com", "raw.githubusercontent.com", NULL,
+  "release-assets.githubusercontent.com", "raw.githubusercontent.com",
+  "avatars.githubusercontent.com", NULL,
 };
 
 static int url_host(const char *url, char *host, size_t size);

@@ -30,7 +30,8 @@
  * built-in payload catalog. Nothing else is ever looked up here. */
 static const char *const allowed_hosts[] = {
   "api.github.com", "github.com", "codeload.github.com", "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com", "raw.githubusercontent.com", "itsplk.github.io", NULL,
+  "release-assets.githubusercontent.com", "raw.githubusercontent.com",
+  "avatars.githubusercontent.com", "itsplk.github.io", NULL,
 };
 
 static const char *const servers[] = {"1.1.1.1", "8.8.8.8", NULL};

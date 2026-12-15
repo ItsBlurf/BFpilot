@@ -87,24 +87,30 @@ assert(html.includes("browser.addEventListener('drop'"), 'whole browser accepts 
 assert(html.includes('Select items, choose a folder, then copy or move them there.'),
   'direct target workflow is explained')
 const actionsBlock = html.slice(
-  html.indexOf('<div class="actions">'),
+  html.indexOf('<div class="actions" id="actions">'),
   html.indexOf('<div id="upload-drop"')
 )
 const morePanel = actionsBlock.slice(
-  actionsBlock.indexOf('<div class="action-menu-panel">'),
+  actionsBlock.indexOf('<div class="action-menu-panel" id="more-panel">'),
   actionsBlock.indexOf('</details>')
 )
-assert(actionsBlock.indexOf('id="new-text"') < actionsBlock.indexOf('<details class="action-menu">'),
+assert(actionsBlock.indexOf('id="new-text"') < actionsBlock.indexOf('<details class="action-menu" id="more-menu">'),
   'New Text File is a direct toolbar action')
-assert(actionsBlock.indexOf('id="delete"') < actionsBlock.indexOf('<details class="action-menu">'),
+assert(actionsBlock.indexOf('id="delete"') < actionsBlock.indexOf('<details class="action-menu" id="more-menu">'),
   'Delete is a direct toolbar action')
 assert(!morePanel.includes('id="new-text"') && !morePanel.includes('id="delete"'),
   'New Text File and Delete are not hidden in More')
-assert(actionsBlock.indexOf('id="selection"') < actionsBlock.indexOf('id="context-actions"') &&
+assert(actionsBlock.indexOf('id="context-actions"') < actionsBlock.indexOf('id="clear-selection"') &&
+  actionsBlock.indexOf('id="clear-selection"') < actionsBlock.indexOf('id="open-folder"') &&
+  actionsBlock.indexOf('id="selection"') < actionsBlock.indexOf('id="open-folder"') &&
   actionsBlock.includes('class="action-group context-actions" hidden'),
-  'selection count stays visible before the dynamic contextual action group')
-assert(/\.context-actions\[hidden\]\s*\{[^}]*display:\s*none/s.test(html),
-  'hidden contextual actions consume no toolbar space')
+  'the selection count opens the selection buttons and clears the selection')
+assert(/\.context-actions\[hidden\][^{]*\{[^}]*display:\s*none/s.test(html) &&
+  /\.create-actions\[hidden\][^{]*\{[^}]*display:\s*none/s.test(html),
+  'the group that is not in use takes no toolbar space')
+assert(html.includes("el('context-actions').hidden = !hasSelection;") &&
+  html.includes("el('create-actions').hidden = hasSelection;") && html.includes('fitToolbar();'),
+  'a selection swaps the buttons on the same line, and what does not fit goes into More')
 const buildVersion = version.match(/#define BUILD_VERSION "([^"]+)"/)?.[1]
 assert(buildVersion && /^v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|dev)\.\d+)?$/.test(buildVersion), 'explicit build version')
 assert(makefile.includes('BUILD_VERSION ?= ' + buildVersion) &&

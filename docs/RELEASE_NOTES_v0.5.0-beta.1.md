@@ -18,6 +18,8 @@ Files still opens first, and L2/R2 switches between them.
 - A payload library with favorites and update checks.
 - Downloads from GitHub releases, the PLK payload catalog or your own catalog, over
   HTTPS and checked against the published SHA-256 when there is one.
+- A downloaded payload keeps its icon from the catalog. Each GitHub project shows
+  its icon too, or its owner's profile picture when the project has none.
 - Autoload once after each console start, with time to cancel.
 - A list of running payloads, with stop.
 
@@ -32,6 +34,10 @@ Files still opens first, and L2/R2 switches between them.
 - NTFS disk images: browse, copy, upload, rename, move and delete inside them.
 - Choose **Copy & paste**, **Send to folder** or both for copying and moving.
 - Filter the current folder by name, and save shortcuts to network folders.
+- The toolbar stays on one line: with a selection its buttons replace the create
+  buttons, and what does not fit waits in **More**. Click the count to clear the
+  selection.
+- **Places** folds to a narrow strip on the left, and stays folded on that device.
 - An upload asks before it replaces a file.
 - Several items are copied, moved or deleted as one job that continues on the PS5
   when the page is closed.
@@ -55,6 +61,8 @@ Files still opens first, and L2/R2 switches between them.
 - BFpilot now gives back its kernel access before it closes. Without this, the
   console could become unstable.
 - Messages no longer hide under the controller legend.
+- Two downloads or look-ups over HTTPS at the same moment could crash BFpilot. The
+  secure connection library is now built with its thread locks.
 
 ## Changed
 

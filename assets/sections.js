@@ -71,6 +71,29 @@
     return node;
   }
   function tile(glyph) { return h('div', { class: 'sx-icon', 'aria-hidden': 'true' }, glyph || ''); }
+  /* GitHub pictures load one after another: the first look-up of each asks
+   * GitHub, and the browser's few connections stay free for the lists. */
+  const picQueue = [];
+  let picBusy = false;
+  function pumpPictures() {
+    if (picBusy) return;
+    let next = picQueue.shift();
+    while (next && !next.alive()) next = picQueue.shift();
+    if (!next) return;
+    picBusy = true;
+    const done = () => { picBusy = false; pumpPictures(); };
+    next.node.addEventListener('load', done, { once: true });
+    next.node.addEventListener('error', () => { next.node.replaceWith(next.fallback()); done(); }, { once: true });
+    next.node.src = next.src;
+  }
+  function queuedImg(src, cls, fallback) {
+    const node = h('img', { alt: '', class: cls });
+    picQueue.push({ node, src, fallback, alive: viewAlive() });
+    setTimeout(pumpPictures, 0);
+    return node;
+  }
+  const repoPic = (repo) => queuedImg('/api/payloads/github/icon?' + new URLSearchParams({ repo }), 'sx-chip-pic',
+    () => h('span', { class: 'sx-chip-pic sx-icon', 'aria-hidden': 'true' }, repo.charAt(0).toUpperCase()));
   function empty(text) { return h('p', { class: 'sx-empty' }, text); }
   function warn(text) { return h('p', { class: 'sx-warn' }, text); }
   function note(text) { return h('p', { class: 'sx-note' }, text); }
@@ -80,7 +103,7 @@
   /* Filter chips: [[key, label, count?]]; the picked one is pressed. */
   function chips(label, items, current, onpick) {
     return h('div', { class: 'sx-chips', role: 'group', 'aria-label': label },
-      items.map(([key, text, count]) => button([text, count !== undefined ? h('span', { class: 'sx-count' }, String(count)) : null],
+      items.map(([key, text, count, pic]) => button([pic || null, text, count !== undefined ? h('span', { class: 'sx-count' }, String(count)) : null],
         () => onpick(key), null, { 'aria-pressed': String(key === current), dataset: { key: String(key) } })));
   }
 
@@ -143,6 +166,10 @@
     box-shadow: 0 8px 22px var(--shadow); min-width: 0; }
   .sx-panel h3 { margin: 0 0 calc(10px * var(--ts)); font-size: var(--sx-name); }
   .sx-chips { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ts)); }
+  .sx-chips .sx-chip-pic { width: calc(22px * var(--ts)); height: calc(22px * var(--ts)); border-radius: 5px; object-fit: cover;
+    vertical-align: middle; margin: calc(-3px * var(--ts)) calc(8px * var(--ts)) 0 calc(-4px * var(--ts)); background: var(--soft); }
+  .ps5 .sx-chips .sx-chip-pic { width: calc(26px * var(--ts)); height: calc(26px * var(--ts)); }
+  .sx-chips span.sx-chip-pic { display: inline-grid; font-size: calc(12px * var(--ts)); }
   .sx-chips .sx-count { margin-left: calc(8px * var(--ts)); }
   .sx-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(360px * var(--ts)), 1fr)); gap: calc(10px * var(--ts)); }
   .sx-card { display: grid; grid-template-columns: var(--sx-pic) minmax(0, 1fr); gap: calc(10px * var(--ts)) calc(12px * var(--ts)); align-content: start;
@@ -405,7 +432,8 @@
         const m = p.meta || {};
         const from = m.source === 'github' ? `GitHub · ${m.repo} ${m.tag}` : m.source === 'catalog' ? `${m.catalog_name || t('Catalog')} · ${m.version}` : t('Added from Files');
         const up = upMap.get(p.name);
-        return card(tile(ext(p.name)), [p.favorite ? '★ ' : '', p.name, up ? badge(t('Update: {v}', { v: up.latest }), 'warn') : null],
+        const pic = p.icon ? img('/api/payloads/icon?' + new URLSearchParams({ name: p.name, v: p.mtime }), ext(p.name)) : tile(ext(p.name));
+        return card(pic, [p.favorite ? '★ ' : '', p.name, up ? badge(t('Update: {v}', { v: up.latest }), 'warn') : null],
           [from, size(p.size)],
           [button(t('Launch'), async () => {
             if (!confirm(t('Send {name} to the payload loader?', { name: p.name }))) return;
@@ -439,7 +467,7 @@
       try { await post('/api/payloads/github/repos/remove', { repo: pay.repo }); pay.repo = ''; reopen(); } catch (e) { fail(e); }
     });
     const list = h('div', { class: 'sx-rows' }, empty(t('Loading releases…')));
-    const repos = chips(t('Repository'), r.repos.map(x => [x, x]), pay.repo, (k) => { pay.repo = k; reopen(); });
+    const repos = chips(t('Repository'), r.repos.map(x => [x, x, undefined, repoPic(x)]), pay.repo, (k) => { pay.repo = k; reopen(); });
     const scroll = paneParts(pane, [h('h3', { text: t('GitHub releases') }), button(t('Refresh'), () => loadReleases(1)), remove]);
     put(scroll, jobBoxNode, h('div', { class: 'sx-panel' }, repos,
       h('div', { class: 'sx-form', style: 'margin-top:calc(10px * var(--ts))' }, input, add),

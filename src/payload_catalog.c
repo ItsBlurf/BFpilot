@@ -68,6 +68,14 @@ static int parse_item(const jl_doc *d, const jl_node *n, bfpilot_catalog_item_t 
   jl_get_string(d, n, "details_url", it->details_url, sizeof(it->details_url));
   if(it->details_url[0] && !bfpilot_https_url_allowed(it->details_url, BFPILOT_HTTPS_ANY))
     it->details_url[0] = 0;
+  /* PLK's mirror names the original project in "source" (and "source_direct"). */
+  static const char *const project_keys[] = {"source", "source_direct", "details_url", NULL};
+  for(int i = 0; project_keys[i] && !it->repo[0]; i++) {
+    char link[512] = "";
+    if(!jl_get_string(d, n, project_keys[i], link, sizeof(link)) &&
+       bfpilot_github_repo_of(link, it->repo, sizeof(it->repo)))
+      it->repo[0] = 0;
+  }
   if(!it->category[0]) snprintf(it->category, sizeof(it->category), "Uncategorized");
   return 0;
 }
@@ -163,7 +171,71 @@ void bfpilot_catalog_free(bfpilot_catalog_t *c) {
   c->count = 0;
 }
 
+/* ---- GitHub projects ---- */
+
+static int slug_part_ok(const char *s, size_t n) {
+  if(!n || (n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.')) return 0;
+  for(size_t i = 0; i < n; i++)
+    if(!(isalnum((unsigned char)s[i]) || s[i] == '-' || s[i] == '_' || s[i] == '.')) return 0;
+  return 1;
+}
+
+int bfpilot_github_repo_of(const char *url, char *out, size_t size) {
+  static const char prefix[] = "https://github.com/";
+  if(!url || strncasecmp(url, prefix, sizeof(prefix) - 1)) return -1;
+  const char *owner = url + sizeof(prefix) - 1;
+  size_t on = strcspn(owner, "/?#");
+  if(owner[on] != '/') return -1;
+  const char *name = owner + on + 1;
+  size_t nn = strcspn(name, "/?#");
+  if(nn > 4 && !strncasecmp(name + nn - 4, ".git", 4)) nn -= 4;
+  if(!slug_part_ok(owner, on) || !slug_part_ok(name, nn) || on + nn + 2 > size || on + nn + 1 >= 128) return -1;
+  snprintf(out, size, "%.*s/%.*s", (int)on, owner, (int)nn, name);
+  return 0;
+}
+
 /* ---- icons ---- */
+
+const char *bfpilot_image_type(const unsigned char *d, size_t n) {
+  if(n >= 8 && !memcmp(d, "\x89PNG\r\n\x1a\n", 8)) return "image/png";
+  if(n >= 3 && d[0] == 0xff && d[1] == 0xd8 && d[2] == 0xff) return "image/jpeg";
+  if(n >= 6 && (!memcmp(d, "GIF87a", 6) || !memcmp(d, "GIF89a", 6))) return "image/gif";
+  if(n >= 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WEBP", 4)) return "image/webp";
+  return NULL;
+}
+
+static int b64_value(unsigned char c) {
+  if(c >= 'A' && c <= 'Z') return c - 'A';
+  if(c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if(c >= '0' && c <= '9') return c - '0' + 52;
+  if(c == '+') return 62;
+  if(c == '/') return 63;
+  return -1;
+}
+
+/* Strict base64: whole groups, padding only at the end. */
+static int b64_decode(const char *in, size_t n, unsigned char **out, size_t *out_size) {
+  if(!n || n % 4) return -EINVAL;
+  size_t pad = (in[n - 1] == '=') + (in[n - 2] == '=');
+  unsigned char *buf = malloc(n / 4 * 3);
+  if(!buf) return -ENOMEM;
+  size_t w = 0;
+  for(size_t i = 0; i < n; i += 4) {
+    int v[4];
+    for(int k = 0; k < 4; k++) {
+      int last = i + 4 == n;
+      v[k] = (last && k >= 4 - (int)pad) ? 0 : b64_value((unsigned char)in[i + k]);
+      if(v[k] < 0) { free(buf); return -EINVAL; }
+    }
+    unsigned long g = ((unsigned long)v[0] << 18) | ((unsigned long)v[1] << 12) | ((unsigned long)v[2] << 6) | (unsigned long)v[3];
+    buf[w++] = (unsigned char)(g >> 16);
+    buf[w++] = (unsigned char)(g >> 8);
+    buf[w++] = (unsigned char)g;
+  }
+  *out = buf;
+  *out_size = w - pad;
+  return 0;
+}
 
 static int icon_value_ok(const char *v) {
   size_t n = strlen(v);
@@ -211,4 +283,26 @@ int bfpilot_catalog_icons_clean(const char *text, size_t size, char **out, size_
   *out = b.data;
   *out_size = b.len;
   return kept;
+}
+
+int bfpilot_icons_find(const char *doc, size_t size, const char *key, unsigned char **out, size_t *out_size) {
+  *out = NULL;
+  *out_size = 0;
+  if(!key || !key[0]) return -ENOENT;
+  jl_doc d;
+  if(jl_parse(&d, doc, size, 3 * BFPILOT_ICONS_MAX_KEYS + 16)) { jl_free(&d); return -EINVAL; }
+  const jl_node *icons = jl_get(&d, jl_root(&d), "icons");
+  const jl_node *n = icons && icons->type == JL_OBJECT ? jl_get(&d, icons, key) : NULL;
+  int rc = n ? 0 : -ENOENT;
+  char *value = rc ? NULL : malloc(BFPILOT_ICON_MAX_CHARS + 2);
+  if(!rc && !value) rc = -ENOMEM;
+  if(!rc && (jl_string(&d, n, value, BFPILOT_ICON_MAX_CHARS + 2) || !icon_value_ok(value))) rc = -EINVAL;
+  if(!rc) {
+    const char *comma = strchr(value, ',');
+    rc = b64_decode(comma + 1, strlen(comma + 1), out, out_size);
+    if(!rc && !bfpilot_image_type(*out, *out_size)) { free(*out); *out = NULL; *out_size = 0; rc = -EINVAL; }
+  }
+  free(value);
+  jl_free(&d);
+  return rc;
 }

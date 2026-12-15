@@ -9,6 +9,7 @@ Route clients there with BFPILOT_TEST_CONNECT_TO="::127.0.0.1:PORT" (any host).
 State and counters: GET https://fixture.test/_state ; POST /_mode?name=... changes behavior.
 Tests only.
 """
+import base64
 import hashlib
 import json
 import os
@@ -23,7 +24,21 @@ from urllib.parse import parse_qs, urlparse
 HOSTS = ["api.github.com", "github.com", "objects.githubusercontent.com",
          "release-assets.githubusercontent.com", "raw.githubusercontent.com",
          "codeload.github.com", "itsplk.github.io", "catalog.example", "evil.example",
-         "fixture.test"]
+         "fixture.test", "avatars.githubusercontent.com"]
+def real_png(rgb, size=16):
+    """A small picture a browser can draw."""
+    import struct
+    import zlib
+    rows = b"".join(b"\x00" + bytes(rgb) * size for _ in range(size))
+    chunk = lambda tag, data: (struct.pack(">I", len(data)) + tag + data +
+                               struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+# 1x1 GIF (one green pixel); the owner's name follows the end mark, which browsers ignore.
+GIF = bytes.fromhex("47494638396101000100800000" "3fa06b" "000000" "21f90401000000002c00000000010001000002024401003b")
+PICTURES = {"catalog": real_png((52, 160, 110)), "raw": real_png((70, 110, 200)), "avatar": GIF}
 
 PAYLOADS = {
     "hello.elf": b"\x7fELF" + b"hello-payload" * 100,
@@ -38,8 +53,12 @@ LOCK = threading.Lock()
 
 def make_certs(work):
     ca_key, ca = f"{work}/ca.key", f"{work}/ca.pem"
-    if os.path.exists(ca):
+    names = f"{work}/hosts.txt"  # a new host name needs new certificates
+    if os.path.exists(ca) and os.path.exists(names) and open(names).read() == ",".join(HOSTS):
         return
+    for old in ("ca.pem", "ca.key", "srv.pem", "srv.key", "bad.pem", "bad.key"):
+        if os.path.exists(f"{work}/{old}"):
+            os.remove(f"{work}/{old}")
     run = lambda *a: subprocess.run(a, check=True, capture_output=True)
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
         "-subj", "/CN=BFpilot Test CA", "-keyout", ca_key, "-out", ca,
@@ -54,6 +73,8 @@ def make_certs(work):
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
         "-subj", "/CN=api.github.com", "-addext", f"subjectAltName={san}",
         "-keyout", f"{work}/bad.key", "-out", f"{work}/bad.pem")
+    with open(names, "w") as f:
+        f.write(",".join(HOSTS))
 
 
 def release(repo, tag, assets, published="2026-12-01T10:00:00Z", body="Notes"):
@@ -78,7 +99,8 @@ def catalog():
                 {"id": "hello", "name": "Hello", "filename": "hello.elf", "version": "1.2.0",
                  "url": "https://catalog.example/files/hello.elf", "checksum": SHA["hello.elf"],
                  "category": "Tools", "author": "Fixture", "description": "Says hello",
-                 "icon_key": "hello", "last_update": "2026-12-01"},
+                 "icon_key": "hello", "last_update": "2026-12-01",
+                 "source": "https://github.com/Fixture/Payloads/releases"},
                 {"id": "tool", "name": "Tool", "filename": "tool.bin", "version": "v2.0-beta",
                  "url": "https://catalog.example/files/tool.bin", "category": "Tools"},
                 {"id": "badsum", "name": "Bad checksum", "filename": "hello.elf", "version": "1",
@@ -167,6 +189,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(302, b"", headers={
                     "Location": f"https://objects.githubusercontent.com/blob/{name}"})
             return self.send(404, {"message": "Not Found"}, headers=rl)
+        if host == "github.com" and u.path.count("/") == 1 and u.path.endswith(".png"):
+            owner = u.path[1:-4]  # profile picture: github.com/OWNER.png
+            if owner == "nobody" or mode.get("noavatar"):
+                return self.send(404, b"no", "text/plain")
+            return self.send(302, b"", headers={
+                "Location": f"https://avatars.githubusercontent.com/u/42?s=128&o={owner}"})
+        if host == "avatars.githubusercontent.com":
+            owner = parse_qs(u.query).get("o", [""])[0]
+            return self.send(200, GIF + b"avatar-" + owner.encode(), "image/gif")
+        if host == "raw.githubusercontent.com":
+            if mode.get("rawdown"):  # no answer at all
+                self.close_connection = True
+                return
+            parts = u.path.strip("/").split("/", 3)
+            repo = "/".join(parts[:2]).lower()
+            if repo == "fixture/withicon" and parts[3:] == ["sce_sys/icon0.png"]:
+                return self.send(200, PICTURES["raw"], "image/png")
+            if repo == "fixture/textonly" and parts[3:] == ["sce_sys/icon0.png"]:
+                return self.send(200, b"<html>not a picture</html>", "text/html")
+            return self.send(404, b"404: Not Found", "text/plain")
         if host == "github.com":
             name = u.path.rsplit("/", 1)[-1]
             if mode.get("evilredirect"):
@@ -213,7 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/array.json":
                 return self.send(200, catalog()["payloads"][:2])
             if u.path in ("/icons.json", "/ps5-payloads-mirror/icons.json"):
-                return self.send(200, {"icons": {"hello": "data:image/png;base64,iVBORw0KGgo="}})
+                return self.send(200, {"icons": {
+                    "hello": "data:image/png;base64," + base64.b64encode(PICTURES["catalog"]).decode()}})
             if u.path.startswith("/files/"):
                 name = u.path.rsplit("/", 1)[-1]
                 if name in PAYLOADS:
@@ -237,7 +280,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     make_certs(work)
     with open(f"{work}/payloads.json", "w") as f:
-        json.dump({"sha256": SHA}, f)
+        json.dump({"sha256": SHA, "pictures": {k: base64.b64encode(v).decode() for k, v in PICTURES.items()}}, f)
     threading.Thread(target=serve, args=(bad, f"{work}/bad.pem", f"{work}/bad.key"),
                      daemon=True).start()
     print(f"tls fixture on {port} (bad cert {bad})", flush=True)

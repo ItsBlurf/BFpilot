@@ -44,6 +44,8 @@
         });
       };
     })();
+    /* Places stays closed on a device where it was closed. */
+    try { if (localStorage.getItem('bfpilot:places:v1') === 'closed') document.documentElement.classList.add('places-closed'); } catch (err) {}
     /* Text size of this device. Applied before the first paint. --ts scales
      * text, controls, rows and columns together, like a closer screen. */
     window.BFText = (function () {
@@ -317,10 +319,36 @@
     }
 
     .rail-list,
-    .rail-tools {
+    .rail-tools,
+    .rail-body {
       display: grid;
       gap: calc(6px * var(--ts));
     }
+
+    .rail-body { gap: calc(8px * var(--ts)); }
+
+    /* Places folds to a narrow strip on the left (Files gets the room). */
+    .shell { transition: grid-template-columns .22s ease; }
+    .rail .rail-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: calc(6px * var(--ts));
+      width: 100%;
+      min-height: calc(26px * var(--ts));
+      padding: 0 calc(4px * var(--ts));
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+    }
+    .rail .rail-toggle:hover { border-color: var(--line); background: var(--soft); color: var(--ink); }
+    .rail-toggle svg { width: calc(16px * var(--ts)); height: calc(16px * var(--ts)); flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform .22s ease; }
+    .places-closed .rail-body { display: none; }
+    .places-closed .rail { padding: calc(6px * var(--ts)); align-self: stretch; }
+    .places-closed .rail .rail-toggle { flex-direction: column-reverse; justify-content: flex-end; height: 100%; min-height: calc(120px * var(--ts)); padding: calc(8px * var(--ts)) 0; }
+    .places-closed .rail-toggle .rail-title { writing-mode: vertical-rl; transform: rotate(180deg); }
+    .places-closed .rail-toggle svg { transform: rotate(180deg); }
+    @media (prefers-reduced-motion: reduce) { .shell, .rail-toggle svg { transition: none; } }
 
     .rail-title {
       color: var(--muted);
@@ -422,9 +450,10 @@
       display: flex;
       align-items: center;
       gap: calc(6px * var(--ts));
-      min-width: 0;
+      min-width: calc(150px * var(--ts));
       flex: 1 1 calc(200px * var(--ts));
       max-width: calc(280px * var(--ts));
+      margin-left: auto; /* stays at the right, beside More, in both modes */
     }
 
     .folder-filter[hidden] { display: none; }
@@ -440,6 +469,8 @@
       color: var(--muted);
     }
 
+    /* One line of one height, so the list never moves. fitToolbar() puts what
+     * does not fit into More; wrapping is only the fallback before it runs. */
     .actions {
       display: flex;
       position: relative;
@@ -452,36 +483,37 @@
       background: #0a0f15;
     }
 
-    .actions button {
+    .actions button, .actions select {
       min-height: calc(32px * var(--ts));
       padding: 0 calc(9px * var(--ts));
       font-size: calc(13px * var(--ts));
       flex: 0 0 auto;
     }
 
-    .action-group {
+    /* The groups only switch; their buttons line up as one row. */
+    .action-group { display: contents; }
+
+    .download-options { display: inline-flex; align-items: center; gap: calc(6px * var(--ts)); flex: 0 0 auto; }
+    .download-options[hidden], .context-actions[hidden], .create-actions[hidden], .actions [hidden] { display: none; }
+    .actions select {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--panel-2);
+      color: var(--ink);
+      font-family: inherit;
+    }
+
+    .sel-chip {
       display: inline-flex;
-      flex-wrap: wrap;
       align-items: center;
-      gap: calc(6px * var(--ts));
-      padding-right: calc(8px * var(--ts));
-      margin-right: calc(2px * var(--ts));
-      border-right: 1px solid var(--line);
+      gap: calc(8px * var(--ts));
+      border-color: #426f59;
+      background: #183126;
+      color: #c6e8d6;
+      font-weight: 600;
+      margin-right: calc(4px * var(--ts));
     }
-
-    .action-group:last-of-type {
-      border-right: 0;
-      padding-right: 0;
-    }
-
-    .download-options {
-      display: inline-flex; align-items: center; gap: calc(6px * var(--ts));
-      padding: 0 calc(8px * var(--ts)); margin: 0 calc(2px * var(--ts)); border-left: 1px solid #536171; border-right: 1px solid #536171;
-    }
-    .download-options[hidden] { display: none; }
-    .context-actions[hidden] {
-      display: none;
-    }
+    .sel-chip .sel-x { font-size: calc(16px * var(--ts)); line-height: 1; opacity: .85; }
 
     .action-menu {
       position: relative;
@@ -532,6 +564,13 @@
       text-align: left;
     }
 
+    .action-menu-panel { width: auto; min-width: calc(188px * var(--ts)); max-width: calc(300px * var(--ts)); }
+    .action-menu-panel [hidden] { display: none; }
+    .more-moved { display: grid; gap: calc(5px * var(--ts)); }
+    .more-moved:empty { display: none; }
+    .more-moved .download-options { display: grid; }
+    .more-moved select { width: 100%; min-height: calc(32px * var(--ts)); }
+
     .upload-drop {
       display: none;
       margin: 0 calc(12px * var(--ts)) calc(12px * var(--ts));
@@ -557,22 +596,6 @@
       background: rgba(52, 211, 153, 0.12);
       color: var(--ink);
       box-shadow: inset 0 0 0 1px rgba(94, 224, 170, 0.2);
-    }
-
-    .count {
-      min-width: calc(78px * var(--ts));
-      min-height: calc(32px * var(--ts));
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      padding: 0 calc(8px * var(--ts));
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      background: #0d141c;
-      color: var(--muted);
-      font-size: calc(12px * var(--ts));
-      white-space: nowrap;
-      flex: 0 0 auto;
     }
 
     .file-head,
@@ -1104,14 +1127,8 @@
       font-size: calc(12px * var(--ts));
     }
 
-    .w-small .action-group {
-      width: 100%;
-      flex-wrap: wrap;
-      padding: 0 0 calc(6px * var(--ts));
-      margin: 0;
-      border-right: 0;
-      border-bottom: 1px solid var(--line);
-    }
+    /* Phones: the buttons on the first line, the filter on its own below. */
+    .w-small .folder-filter { order: 9; flex: 1 1 100%; max-width: none; margin-left: 0; }
 
     .w-small .file-head, .w-small .file-row {
       grid-template-columns: calc(28px * var(--ts)) calc(40px * var(--ts)) minmax(0, 1fr) calc(78px * var(--ts));
@@ -1122,6 +1139,21 @@
     }
 
     .w-tiny .file-head, .w-tiny .file-row { grid-template-columns: calc(28px * var(--ts)) calc(40px * var(--ts)) minmax(0, 1fr); }
+
+    /* Places folded: a strip on wide screens, one line on phones. The order of
+     * these rules matters: each later one is for a narrower screen. */
+    .places-closed .shell { grid-template-columns: calc(40px * var(--ts)) minmax(0, 1fr) calc(316px * var(--ts)); }
+    .ps5.places-closed .shell { grid-template-columns: calc(40px * var(--ts)) minmax(0, 1fr) calc(272px * var(--ts)); }
+    .w-mid.places-closed .shell { grid-template-columns: calc(40px * var(--ts)) minmax(0, 1fr); }
+    .w-small.places-closed .shell { grid-template-columns: minmax(0, 1fr); }
+    .w-small .rail-toggle svg { transform: rotate(90deg); }
+    .w-small.places-closed .rail { align-self: start; }
+    .w-small.places-closed .rail .rail-toggle { flex-direction: row; justify-content: space-between; height: auto; min-height: calc(26px * var(--ts)); padding: 0 calc(4px * var(--ts)); }
+    .w-small.places-closed .rail-toggle .rail-title { writing-mode: horizontal-tb; transform: none; }
+    .w-small.places-closed .rail-toggle svg { transform: rotate(-90deg); }
+    /* While it moves: no half-drawn places, and the toolbar does not wrap. */
+    .places-moving .rail-body { visibility: hidden; }
+    .places-moving .actions { flex-wrap: nowrap; overflow: hidden; }
     .w-tiny .file-head .size, .w-tiny .file-row .size { display: none; }
     .w-small .browser {
       min-height: calc(540px * var(--ts));
@@ -1318,13 +1350,18 @@
 
   <main class="shell">
     <nav class="rail" aria-label="Places">
-      <div class="rail-title">Places</div>
+      <button id="rail-toggle" class="rail-toggle" type="button" aria-expanded="true" aria-controls="rail-body" title="Hide Places">
+        <span class="rail-title">Places</span>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+      </button>
+      <div class="rail-body" id="rail-body">
       <div class="rail-list" id="places"></div>
       <div class="rail-tools">
         <button id="add-shortcut">Add Shortcut</button>
         <button id="remove-shortcut">Remove Shortcut</button>
         <button id="customize-shortcut">Customize Shortcut</button>
         <button id="network-connections">SMB Connections</button>
+      </div>
       </div>
     </nav>
 
@@ -1345,42 +1382,45 @@
         <span id="search-status" class="search-status">Index not built</span>
       </div>
 
-      <div class="actions">
-        <span class="action-group">
-          <button id="new-folder">New Folder</button>
-          <button id="new-text">New Text File</button>
-          <button id="upload-files" class="warn">Upload Files</button>
-          <button id="upload-ftp-unique" class="warn" hidden>Upload with a server-generated name</button>
+      <!-- One line. With a selection its buttons take the place of the create
+           buttons; whatever does not fit moves into More (fitToolbar). -->
+      <div class="actions" id="actions">
+        <span class="action-group create-actions" id="create-actions">
+          <button id="new-folder" data-fit="2">New Folder</button>
+          <button id="new-text" data-fit="3">New Text File</button>
+          <button id="upload-files" class="warn" data-fit="1">Upload Files</button>
+          <button id="upload-ftp-unique" class="warn" hidden data-fit="4">Upload with a server-generated name</button>
+          <button id="close-ntfs" title="Stop using this NTFS volume" data-fit="5">Close NTFS volume</button>
         </span>
-        <div id="folder-filter-tools" class="folder-filter" role="group" aria-label="Folder filter">
-          <input id="folder-filter" class="path" name="folder-filter" type="text" aria-label="Filter this folder by name" placeholder="Filter this folder…" autocomplete="off" spellcheck="false">
-          <button id="folder-filter-clear" type="button" aria-label="Clear folder filter" disabled>Clear</button>
-        </div>
-        <span id="selection" class="count" aria-live="polite">No selection</span>
         <span id="context-actions" class="action-group context-actions" hidden>
-          <button id="open-folder" title="Open the selected folder">Open</button>
-          <button id="save-folder-shortcut" type="button" hidden>Save Shortcut</button>
-          <button id="rename">Rename</button>
-          <span id="download-options" class="download-options" role="group" aria-label="Download settings">
+          <button id="clear-selection" class="sel-chip" type="button" title="Clear the selection"><span id="selection" aria-live="polite">No selection</span><span class="sel-x" aria-hidden="true">×</span></button>
+          <button id="open-folder" title="Open the selected folder" data-fit="1">Open</button>
+          <button id="edit-file" class="primary" data-fit="1">Edit</button>
+          <button id="load-payload" class="primary" title="Send selected .elf/.bin/.js to elfldr on port 9021" data-fit="1">Load payload</button>
+          <button id="install-pkg" class="warn" title="Install selected PS4/PS5 PKG files" data-fit="1">Install PKG</button>
+          <button id="extract" class="primary" data-fit="1">Extract</button>
+          <button id="open-ntfs" class="primary" title="Browse this disk image as an NTFS volume" data-fit="1">Open as NTFS</button>
+          <button id="pkg-info" title="View PKG metadata and icon" hidden data-fit="5">PKG Info</button>
+          <button id="rename" data-fit="3">Rename</button>
+          <span id="download-options" class="download-options" role="group" aria-label="Download settings" data-fit="2">
           <button id="download">Download</button>
-          <select id="download-mode" aria-label="Download mode" title="Individual items may require your browser to allow multiple downloads. Folders download as TAR.">
+          </span>
+          <select id="download-mode" aria-label="Download mode" title="Individual items may require your browser to allow multiple downloads. Folders download as TAR." data-fit="4">
             <option value="combined">Combined TAR</option>
             <option value="individual">Individual items</option>
           </select>
-          </span>
-          <button id="edit-file" class="primary">Edit</button>
-          <button id="load-payload" class="primary" title="Send selected .elf/.bin/.js to elfldr on port 9021">Load payload</button>
-          <button id="add-payload" title="Copy this payload into the Payloads library">Add to Payloads</button>
-          <button id="pkg-info" class="primary" title="View PKG metadata and icon" hidden>PKG Info</button>
-          <button id="install-pkg" class="warn" title="Install selected PS4/PS5 PKG files">Install PKG</button>
-          <button id="extract" class="primary">Extract</button>
-          <button id="open-ntfs" class="primary" title="Browse this disk image as an NTFS volume">Open as NTFS</button>
-          <button id="close-ntfs" title="Stop using this NTFS volume">Close NTFS volume</button>
-          <button id="delete" class="danger">Delete</button>
+          <button id="add-payload" title="Copy this payload into the Payloads library" data-fit="6">Add to Payloads</button>
+          <button id="save-folder-shortcut" type="button" hidden data-fit="7">Save Shortcut</button>
+          <button id="delete" class="danger" data-fit="2">Delete</button>
         </span>
-        <details class="action-menu">
+        <div id="folder-filter-tools" class="folder-filter" role="group" aria-label="Folder filter">
+          <input id="folder-filter" class="path" name="folder-filter" type="text" aria-label="Filter this folder by name" placeholder="Filter this folder…" autocomplete="off" spellcheck="false">
+          <button id="folder-filter-clear" type="button" aria-label="Clear folder filter" hidden disabled>Clear</button>
+        </div>
+        <details class="action-menu" id="more-menu">
           <summary>More</summary>
-          <div class="action-menu-panel">
+          <div class="action-menu-panel" id="more-panel">
+            <span id="more-moved" class="more-moved"></span>
             <button id="upload-folder" class="warn">Upload Folder</button>
             <button id="chmod" title="Set permissions on selected paths">Change Permissions</button>
           </div>
@@ -3078,6 +3118,40 @@
       updateClipboard();
     }
 
+    /* The toolbar keeps one line: buttons that do not fit wait in More, the
+     * least needed first (data-fit: higher numbers move first). */
+    function fitToolbar() {
+      const bar = el('actions'), moved = el('more-moved'), more = el('more-menu');
+      if (!bar || !moved || !more) return;
+      // Every button goes back to its place first, in its first order.
+      const groups = fitToolbar.groups || (fitToolbar.groups = ['create-actions', 'context-actions'].map(id =>
+        ({ node: el(id), children: Array.prototype.slice.call(el(id).children) })));
+      groups.forEach(g => g.children.forEach(child => g.node.appendChild(child)));
+      const candidates = Array.prototype.slice.call(bar.querySelectorAll('[data-fit], .sel-chip'));
+      // On another line: its middle is above or below More (older browsers
+      // draw a select a few pixels lower, which is still the same line).
+      const tooWide = () => {
+        if (bar.scrollWidth > bar.clientWidth + 1) return true;
+        const line = more.getBoundingClientRect();
+        return candidates.some(n => {
+          if (!n.offsetParent) return false;
+          const r = n.getBoundingClientRect(), middle = (r.top + r.bottom) / 2;
+          return middle < line.top || middle > line.bottom;
+        });
+      };
+      if (!tooWide()) return;
+      const order = candidates.filter(n => n.dataset.fit && n.offsetParent);
+      const queue = order.map((node, i) => ({ node, i, fit: Number(node.dataset.fit) }))
+        .sort((a, b) => b.fit - a.fit || b.i - a.i);
+      const out = [];
+      for (const item of queue) {
+        out.push(item);
+        item.node.remove();
+        if (!tooWide()) break;
+      }
+      out.sort((a, b) => a.i - b.i).forEach(item => moved.appendChild(item.node));
+    }
+
     function setContextAction(id, visible) {
       const button = el(id);
       button.hidden = !visible;
@@ -3140,9 +3214,11 @@
         el('edit-file').textContent = isViewable || (state.readOnly && !state.networkActions.createText)
           ? formatText('View') : formatText('Edit');
       }
-      el('context-actions').hidden = !Array.from(
-        el('context-actions').querySelectorAll('button')
-      ).some((button) => !button.hidden);
+      el('context-actions').hidden = !hasSelection;
+      el('create-actions').hidden = hasSelection;
+      el('upload-folder').hidden = hasSelection;
+      el('chmod').hidden = !hasSelection;
+      fitToolbar();
       updateClipboard();
 
       const detail = el('detail');
@@ -3317,8 +3393,11 @@
 
     function drawList() {
       const list = el('list');
+      const filterWasHidden = el('folder-filter-tools').hidden;
       el('folder-filter-tools').hidden = state.search.active;
       el('folder-filter-clear').disabled = !state.folderFilter;
+      el('folder-filter-clear').hidden = !state.folderFilter;
+      if (filterWasHidden !== state.search.active) fitToolbar();
       list.textContent = '';
 
       const head = document.createElement('div');
@@ -5778,6 +5857,7 @@
       document.documentElement.classList.toggle('no-legend', !files);
       el('section-host').hidden = files;
       if (files) {
+        fitToolbar(); // a hidden toolbar cannot be measured (text size may have changed)
         if (state.listScroll) { el('list').scrollTop = state.listScroll; state.listScroll = 0; }
         if (options.focus !== false) focusFileView();
         return;
@@ -6217,6 +6297,50 @@
         }
       });
       el('folder-filter-clear').addEventListener('click', clearFolderFilter);
+      const railToggle = el('rail-toggle');
+      const placesOpen = () => !document.documentElement.classList.contains('places-closed');
+      const showPlacesState = () => {
+        railToggle.setAttribute('aria-expanded', String(placesOpen()));
+        railToggle.title = placesOpen() ? formatText('Hide Places') : formatText('Show Places');
+      };
+      showPlacesState();
+      let placesTimer = 0;
+      railToggle.addEventListener('click', () => {
+        const root = document.documentElement, open = !placesOpen();
+        clearTimeout(placesTimer);
+        root.classList.add('places-moving');
+        root.classList.toggle('places-closed', !open);
+        try { localStorage.setItem('bfpilot:places:v1', open ? 'open' : 'closed'); } catch (err) {}
+        showPlacesState();
+        placesTimer = setTimeout(() => {
+          root.classList.remove('places-moving');
+          fitToolbar();
+        }, 240);
+      });
+      el('clear-selection').addEventListener('click', () => {
+        state.selected.clear();
+        syncSelectionRows();
+      });
+      // More closes after a choice, on a click elsewhere and on Escape.
+      const moreMenu = el('more-menu');
+      el('more-panel').addEventListener('click', (event) => {
+        if (event.target.closest('button')) moreMenu.open = false;
+      });
+      document.addEventListener('click', (event) => {
+        if (moreMenu.open && !moreMenu.contains(event.target)) moreMenu.open = false;
+      });
+      moreMenu.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && moreMenu.open) {
+          event.stopPropagation();
+          moreMenu.open = false;
+          moreMenu.querySelector('summary').focus();
+        }
+      });
+      let fitFrame = 0;
+      window.addEventListener('resize', () => {
+        cancelAnimationFrame(fitFrame);
+        fitFrame = requestAnimationFrame(fitToolbar);
+      });
 
       el('new-folder').addEventListener('click', makeFolder);
       el('new-text').addEventListener('click', makeTextFile);

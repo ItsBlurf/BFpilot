@@ -19,6 +19,8 @@ FIX, FAKE, TLS = sys.argv[1], sys.argv[2], sys.argv[3]
 BASE = "http://127.0.0.1:5905"
 LIB = os.path.join(FIX, "data/BFpilot/payloads")
 SHA = json.load(open(os.path.join(TLS, "payloads.json")))["sha256"]
+PICTURES = {k: __import__("base64").b64decode(v) for k, v in json.load(open(os.path.join(TLS, "payloads.json")))["pictures"].items()}
+ICONS = os.path.join(FIX, "data/BFpilot/cache/github")
 failures = []
 
 
@@ -54,6 +56,23 @@ def fixture_mode(**mode):
     ctx.check_hostname = False
     q = urllib.parse.urlencode(mode)
     urllib.request.urlopen(f"https://127.0.0.1:18443/_mode?{q}", context=ctx, timeout=10).read()
+
+
+def fixture_hits():
+    ctx = ssl.create_default_context(cafile=os.path.join(TLS, "ca.pem"))
+    ctx.check_hostname = False
+    raw = urllib.request.urlopen("https://127.0.0.1:18443/_state", context=ctx, timeout=10).read()
+    return {k: v for k, v in json.loads(raw)["hits"].items() if not k.endswith("/_state")}
+
+
+def picture(route, **args):
+    """(status, content type, bytes) of a picture route."""
+    url = BASE + route + "?" + urllib.parse.urlencode(args)
+    try:
+        with urllib.request.urlopen(url, timeout=90) as r:
+            return r.status, r.headers.get("Content-Type", ""), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type", ""), e.read()
 
 
 def wait_job(timeout=60):
@@ -305,6 +324,40 @@ check(j["state"] == "done" and j["name"] == "hello.elf", f"download finished ({j
 check(sha_file(os.path.join(LIB, "hello.elf")) == SHA["hello.elf"], "downloaded bytes verified")
 meta = json.load(open(os.path.join(LIB, ".meta/hello.elf.json")))
 check(meta["source"] == "github" and meta["repo"] == "fixture/payloads" and meta["tag"] == "v1.1.0", "github metadata")
+# ---- pictures: a GitHub download keeps its project's picture (here the catalog's icon for that project)
+saved_icon = os.path.join(LIB, ".meta/hello.elf.icon")
+check(os.path.exists(saved_icon) and open(saved_icon, "rb").read() == PICTURES["catalog"],
+      "GitHub download kept the project picture from the catalog")
+s, j = call("/api/payloads/library")
+check([p["icon"] for p in j["payloads"] if p["name"] == "hello.elf"] == [True], "library says hello.elf has a picture")
+s, ctype, data = picture("/api/payloads/icon", name="hello.elf")
+check(s == 200 and ctype == "image/png" and data == PICTURES["catalog"], "library picture served as PNG")
+s, ctype, data = picture("/api/payloads/github/icon", repo="fixture/withicon")
+check(s == 200 and ctype == "image/png" and data == PICTURES["raw"], "project icon file found in the repository")
+s, ctype, data = picture("/api/payloads/github/icon", repo="https://github.com/fixture/textonly")
+check(s == 200 and ctype == "image/gif" and data == PICTURES["avatar"] + b"avatar-fixture", "a file that is not a picture is skipped; profile picture used")
+s, ctype, data = picture("/api/payloads/github/icon", repo="fixture/big")
+check(s == 200 and data == PICTURES["avatar"] + b"avatar-fixture", "no project icon: owner's profile picture")
+before = fixture_hits()
+s, ctype, data = picture("/api/payloads/github/icon", repo="Fixture/Big")
+check(s == 200 and data == PICTURES["avatar"] + b"avatar-fixture" and fixture_hits() == before, "second look-up comes from the saved copy")
+s, _, _ = picture("/api/payloads/github/icon", repo="nobody/x")
+check(s == 404 and os.path.exists(os.path.join(ICONS, "nobody~x.none")), "no picture anywhere: 404, remembered for an hour")
+before = fixture_hits()
+s, _, _ = picture("/api/payloads/github/icon", repo="nobody/x")
+check(s == 404 and fixture_hits() == before, "a remembered miss asks GitHub nothing")
+fixture_mode(rawdown=1)
+s, _, _ = picture("/api/payloads/github/icon", repo="nobody/offline")
+check(s == 404 and not os.path.exists(os.path.join(ICONS, "nobody~offline.none")), "without an answer nothing is remembered")
+fixture_mode()
+for bad in ("../x", "a b/c", "x", "a/..", "a/b%2F..", ""):
+    s, _, _ = picture("/api/payloads/github/icon", repo=bad)
+    check(s == 400, f"invalid repository refused for pictures: {bad}")
+s, _, _ = picture("/api/payloads/icon", name="../payloads.json")
+check(s == 400, "picture of an invalid payload name refused")
+s, _, _ = picture("/api/payloads/icon", name="missing.elf")
+check(s == 404, "picture of a missing payload is 404")
+check(not [n for n in os.listdir(ICONS) if n.startswith(".") or n.endswith(".tmp")], "no temporary picture files left")
 s, j = call("/api/payloads/github/download", post=True, repo="fixture/payloads", tag="v1.1.0", asset="hello.elf")
 check(s == 409 and j.get("conflict"), "download of an existing name asks first")
 s, j = call("/api/payloads/github/download", post=True, repo="fixture/payloads", tag="v1.1.0", asset="nope.elf")
@@ -374,6 +427,26 @@ j = wait_job()
 check(j["state"] == "done", "catalog download replaces after confirmation")
 meta = json.load(open(os.path.join(LIB, ".meta/hello.elf.json")))
 check(meta["source"] == "catalog" and meta["catalog_id"] == "hello" and meta["version"] == "1.2.0", "catalog metadata")
+check(open(os.path.join(LIB, ".meta/hello.elf.icon"), "rb").read() == PICTURES["catalog"], "catalog download kept the catalog icon")
+os.remove(os.path.join(LIB, ".meta/hello.elf.icon"))
+s, ctype, data = picture("/api/payloads/icon", name="hello.elf")
+check(s == 200 and data == PICTURES["catalog"] and os.path.exists(os.path.join(LIB, ".meta/hello.elf.icon")),
+      "a lost picture comes back from the saved catalog")
+own = os.path.join(FIX, "data/test/payload-src/hello.elf")
+original = open(own, "rb").read()  # other tests use this file: put it back after
+open(own, "wb").write(b"\x7fELF own build")
+s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/hello.elf", mode="replace")
+_, lib = call("/api/payloads/library")
+check(s == 200 and not os.path.exists(os.path.join(LIB, ".meta/hello.elf.icon")) and
+      [p["icon"] for p in lib["payloads"] if p["name"] == "hello.elf"] == [False], "a replaced payload loses the old picture")
+s, _, _ = picture("/api/payloads/icon", name="hello.elf")
+check(s == 404, "an imported payload has no picture")
+s, j = call("/api/payloads/delete", post=True, name="hello.elf")
+check(s == 200 and not [n for n in os.listdir(os.path.join(LIB, ".meta")) if n.startswith("hello.elf")],
+      "delete removes details and picture")
+open(own, "wb").write(original)
+call("/api/payloads/catalog/download", post=True, source=0, id="hello", mode="replace")
+check(wait_job()["state"] == "done" and os.path.exists(os.path.join(LIB, ".meta/hello.elf.icon")), "catalog download again, with picture")
 s, j = call("/api/payloads/catalog", source=0)
 hello = [p for p in j["payloads"] if p["id"] == "hello"][0]
 check(hello["installed"] == "hello.elf" and not hello["update"], "catalog shows installed version")

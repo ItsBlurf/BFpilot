@@ -33,7 +33,7 @@ console's browser or from any phone or PC on the same network.
 | Section | What it does |
 | --- | --- |
 | Packages | Finds PKG files on your drives and compares them with what is installed |
-| Payloads | Payload library, downloads from GitHub or a catalog, autoload, running payloads |
+| Payloads | Payload library with icons, downloads from GitHub or a catalog, autoload, running payloads |
 | Storage | Free space, biggest files and folders, installed games and apps |
 | Settings | Temperatures and fan target, text size, fullscreen and how copying works |
 

@@ -1,4 +1,5 @@
 /* Host test for src/payload_catalog.c. */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,7 +71,37 @@ int main(void) {
   char *clean = NULL; size_t cn = 0;
   int kept = bfpilot_catalog_icons_clean(icons, strlen(icons), &clean, &cn);
   CHECK(kept == 1 && clean && strstr(clean, "\"a\"") && !strstr(clean, "svg"));
+  unsigned char *pic = NULL; size_t pn = 0;
+  CHECK(bfpilot_icons_find(clean, cn, "a", &pic, &pn) == 0 && pn == 8 && !strcmp(bfpilot_image_type(pic, pn), "image/png"));
+  free(pic);
+  CHECK(bfpilot_icons_find(clean, cn, "svg", &pic, &pn) == -ENOENT && !pic);
+  CHECK(bfpilot_icons_find(clean, cn, "", &pic, &pn) == -ENOENT);
   free(clean);
+  /* Strict base64 and real picture bytes only. */
+  const char *odd = "{\"icons\":{\"short\":\"data:image/png;base64,iVBORw0KGg\",\"text\":\"data:image/png;base64,aGVsbG8gd29ybGQh\","
+                    "\"mid\":\"data:image/png;base64,iV=ORw0KGgo=\",\"jpg\":\"data:image/jpeg;base64,/9j/4AAQ\"}}";
+  CHECK(bfpilot_icons_find(odd, strlen(odd), "short", &pic, &pn) == -EINVAL);
+  CHECK(bfpilot_icons_find(odd, strlen(odd), "text", &pic, &pn) == -EINVAL);
+  CHECK(bfpilot_icons_find(odd, strlen(odd), "mid", &pic, &pn) == -EINVAL);
+  CHECK(bfpilot_icons_find(odd, strlen(odd), "jpg", &pic, &pn) == 0 && pn == 6 && !strcmp(bfpilot_image_type(pic, pn), "image/jpeg"));
+  free(pic);
+  CHECK(!bfpilot_image_type((const unsigned char *)"<svg>", 5) && !bfpilot_image_type((const unsigned char *)"\x89PN", 4));
+  CHECK(!strcmp(bfpilot_image_type((const unsigned char *)"RIFF\0\0\0\0WEBPVP8 ", 16), "image/webp"));
+  CHECK(!strcmp(bfpilot_image_type((const unsigned char *)"GIF89a..", 8), "image/gif"));
+  /* GitHub project links */
+  char repo[128];
+  CHECK(!bfpilot_github_repo_of("https://github.com/phantomptr/ps5upload/releases", repo, sizeof(repo)) && !strcmp(repo, "phantomptr/ps5upload"));
+  CHECK(!bfpilot_github_repo_of("https://github.com/a-b/c.d_e.git", repo, sizeof(repo)) && !strcmp(repo, "a-b/c.d_e"));
+  CHECK(!bfpilot_github_repo_of("https://GitHub.com/o/r?tab=x", repo, sizeof(repo)) && !strcmp(repo, "o/r"));
+  CHECK(bfpilot_github_repo_of("https://github.com/o", repo, sizeof(repo)) && bfpilot_github_repo_of("https://github.com/../x", repo, sizeof(repo)));
+  CHECK(bfpilot_github_repo_of("https://evil.example/o/r", repo, sizeof(repo)) && bfpilot_github_repo_of("http://github.com/o/r", repo, sizeof(repo)));
+  CHECK(bfpilot_github_repo_of("https://github.com/o/r%2e", repo, sizeof(repo)) && bfpilot_github_repo_of("https://github.com/o//r", repo, sizeof(repo)));
+  const char *withsrc = "[{\"name\":\"A\",\"filename\":\"a.elf\",\"url\":\"https://h/a.elf\",\"source\":\"https://github.com/Own/Proj/releases\"},"
+                        "{\"name\":\"B\",\"filename\":\"b.elf\",\"url\":\"https://h/b.elf\",\"source\":\"https://h/x\",\"source_direct\":\"https://github.com/q/w/releases/download/v1/b.elf\"},"
+                        "{\"name\":\"C\",\"filename\":\"c.elf\",\"url\":\"https://h/c.elf\",\"source\":5}]";
+  CHECK(bfpilot_catalog_parse(withsrc, strlen(withsrc), &c, err, sizeof(err)) == 0 && c.count == 3 &&
+        !strcmp(c.items[0].repo, "Own/Proj") && !strcmp(c.items[1].repo, "q/w") && !c.items[2].repo[0]);
+  bfpilot_catalog_free(&c);
   printf("%s (%d failures)\n", failures ? "payload_catalog FAIL" : "payload_catalog ok", failures);
   return failures != 0;
 }

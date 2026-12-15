@@ -8,6 +8,11 @@
  * GitHub's published SHA-256 digests and API asset downloads.
  * The catalog follows the public payloads_v2.json format (see
  * payload_catalog.h). Everything else is written for BFpilot.
+ *
+ * Pictures: a downloaded payload keeps one in .meta/NAME.icon. A GitHub
+ * project's picture is the icon a catalog shows for it (PLK's mirror names the
+ * project in "source"), else an icon file in the repository, else its owner's
+ * profile picture.
  */
 #include "payloads.h"
 
@@ -58,6 +63,10 @@ static void lib_path(char *out, size_t size, const char *name) {
 
 static void meta_path(char *out, size_t size, const char *name) {
   snprintf(out, size, "%s/%s.json", META_DIR, name);
+}
+
+static void icon_path(char *out, size_t size, const char *name) {
+  snprintf(out, size, "%s/%s.icon", META_DIR, name);
 }
 
 #ifdef BFPILOT_ENABLE_HTTPS
@@ -213,6 +222,9 @@ static int commit_file(const char *tmp, const char *final_name, payload_meta_t *
   jw_free(&b);
   if(rc) return rc;
   if(rename(tmp, path)) { rc = -errno; unlink(staged); return rc; }
+  icon_path(details, sizeof(details), final_name);
+  (void)unlink(details); /* the old picture belongs to the replaced file */
+  meta_path(details, sizeof(details), final_name);
   if(rename(staged, details)) {
     /* The payload is in place; old details would describe the wrong file. */
     bfpilot_log("payloads: details of %s could not be replaced (%d)", final_name, errno);
@@ -252,8 +264,14 @@ static int library_request(const http_request_t *req) {
     count++;
     jw_raw(&b, "{\"name\":");
     jw_str(&b, e->d_name);
-    jw_fmt(&b, ",\"size\":%llu,\"mtime\":%lld,\"favorite\":%s,\"meta\":", (unsigned long long)size,
-           (long long)mtime, fav && favorite_index(fav, e->d_name) >= 0 ? "true" : "false");
+    int picture = 0;
+#ifdef BFPILOT_ENABLE_HTTPS
+    char icon[1024];
+    icon_path(icon, sizeof(icon), e->d_name);
+    picture = !access(icon, F_OK) || !strcmp(m.source, "catalog") || !strcmp(m.source, "github");
+#endif
+    jw_fmt(&b, ",\"size\":%llu,\"mtime\":%lld,\"favorite\":%s,\"icon\":%s,\"meta\":", (unsigned long long)size,
+           (long long)mtime, fav && favorite_index(fav, e->d_name) >= 0 ? "true" : "false", picture ? "true" : "false");
     meta_json(&b, &m);
     jw_raw(&b, "}");
   }
@@ -358,6 +376,8 @@ static int delete_request(const http_request_t *req) {
   }
   meta_path(path, sizeof(path), name);
   (void)unlink(path);
+  icon_path(path, sizeof(path), name);
+  (void)unlink(path);
   favorites_t *fav = calloc(1, sizeof(*fav));
   if(fav) {
     favorites_load(fav);
@@ -447,6 +467,8 @@ static struct {
   int64_t started_at, finished_at;
 } job = {.lock = PTHREAD_MUTEX_INITIALIZER, .state = "idle"};
 
+static void payload_icon_after_download(const char *name, const payload_meta_t *m);
+
 int bfpilot_payload_download_busy(void) {
   pthread_mutex_lock(&job.lock);
   int running = job.running;
@@ -525,6 +547,7 @@ static void *job_thread(void *arg) {
   } else {
     snprintf(msg, sizeof(msg), "Saved %s", final_name);
     bfpilot_log("payloads: saved %s (%s)", final_name, sha);
+    payload_icon_after_download(final_name, &s->meta);
     job_finish("done", msg, final_name);
   }
   free(s);
@@ -1211,6 +1234,28 @@ static int catalog_request(const http_request_t *req) {
   return ex_send_json(req, 200, &b);
 }
 
+/* A catalog's cleaned icons document: the saved copy, fetched first when fetch
+ * is set and the copy is older than a day (or refresh is set). */
+static int icons_doc(const char *icons_url, int fetch, int refresh, char **doc, size_t *size) {
+  char path[512];
+  catalog_cache_path(icons_url, "icons", path, sizeof(path));
+  struct stat st;
+  int fresh = !stat(path, &st) && ex_now() - (int64_t)st.st_mtime < CATALOG_TTL_SEC;
+  if(fetch && (!fresh || refresh)) {
+    char *raw = NULL, *clean = NULL;
+    size_t raw_size = 0, clean_size = 0;
+    bfpilot_https_info_t info;
+    if(!bfpilot_https_get(icons_url, BFPILOT_HTTPS_ANY, BFPILOT_ICONS_MAX_BYTES, "application/json", &raw, &raw_size, &info) &&
+       bfpilot_catalog_icons_clean(raw, raw_size, &clean, &clean_size) >= 0) {
+      (void)ex_mkdirs(CACHE_DIR);
+      (void)ex_write_file_atomic(path, clean, clean_size);
+    }
+    free(raw);
+    free(clean);
+  }
+  return ex_read_file(path, BFPILOT_ICONS_MAX_BYTES, doc, size);
+}
+
 static int icons_request(const http_request_t *req) {
   catalog_source_t src;
   if(source_by_index(req, &src)) return ex_send_error(req, 404, "Unknown catalog");
@@ -1231,24 +1276,9 @@ static int icons_request(const http_request_t *req) {
   snprintf(icons_url, sizeof(icons_url), "%s", cat.icons_url);
   bfpilot_catalog_free(&cat);
   if(!icons_url[0]) return websrv_send(req->fd, 200, "application/json", "{\"icons\":{}}", 12);
-  char path[512], *cached = NULL;
+  char *cached = NULL;
   size_t cached_size = 0;
-  catalog_cache_path(icons_url, "icons", path, sizeof(path));
-  struct stat st;
-  int fresh = !stat(path, &st) && ex_now() - (int64_t)st.st_mtime < CATALOG_TTL_SEC;
-  if(!fresh || ex_arg_int(req, "refresh", 0) == 1) {
-    char *raw = NULL, *clean = NULL;
-    size_t raw_size = 0, clean_size = 0;
-    bfpilot_https_info_t info;
-    if(!bfpilot_https_get(icons_url, BFPILOT_HTTPS_ANY, BFPILOT_ICONS_MAX_BYTES, "application/json", &raw, &raw_size, &info) &&
-       bfpilot_catalog_icons_clean(raw, raw_size, &clean, &clean_size) >= 0) {
-      (void)ex_mkdirs(CACHE_DIR);
-      (void)ex_write_file_atomic(path, clean, clean_size);
-    }
-    free(raw);
-    free(clean);
-  }
-  if(ex_read_file(path, BFPILOT_ICONS_MAX_BYTES, &cached, &cached_size))
+  if(icons_doc(icons_url, 1, ex_arg_int(req, "refresh", 0) == 1, &cached, &cached_size))
     return websrv_send(req->fd, 200, "application/json", "{\"icons\":{}}", 12);
   rc = websrv_send(req->fd, 200, "application/json", cached, cached_size);
   free(cached);
@@ -1295,6 +1325,201 @@ static int catalog_download_request(const http_request_t *req) {
   if(!s) return ex_send_error(req, 404, "That payload is not in the catalog");
   if(is_self_asset(s->wanted)) { free(s); return ex_send_error(req, 400, "BFpilot is not added to its own payload library"); }
   return job_start(req, s);
+}
+
+/* ---------------------------------------------------------------- pictures */
+
+#define ICON_MAX_BYTES (1u << 20)
+#define ICON_TTL_SEC (7 * 24 * 3600)
+#define ICON_MISS_TTL_SEC 3600
+/* Tried in this order; PS5 projects often carry their home screen icon. */
+static const char *const REPO_ICON_FILES[] = {"sce_sys/icon0.png", "icon0.png", "icon.png", "logo.png", NULL};
+static pthread_mutex_t icon_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef int (*item_match_fn)(const bfpilot_catalog_item_t *item, const char *want);
+static int match_id(const bfpilot_catalog_item_t *item, const char *want) { return !strcmp(item->id, want); }
+static int match_repo(const bfpilot_catalog_item_t *item, const char *want) {
+  return item->repo[0] && !strcasecmp(item->repo, want);
+}
+
+static int read_picture(const char *path, unsigned char **pic, size_t *size) {
+  char *data = NULL;
+  size_t n = 0;
+  int rc = ex_read_file(path, ICON_MAX_BYTES, &data, &n);
+  if(!rc && !bfpilot_image_type((const unsigned char *)data, n)) rc = -EINVAL;
+  if(rc) { free(data); return rc; }
+  *pic = (unsigned char *)data;
+  *size = n;
+  return 0;
+}
+
+/* The icon a catalog shows for its first item that matches. Without fetch only
+ * saved copies are used. */
+static int catalog_picture(const char *catalog_url, int fetch, item_match_fn match, const char *want,
+                           unsigned char **pic, size_t *size) {
+  char path[512], error[192];
+  struct stat st;
+  catalog_cache_path(catalog_url, "list", path, sizeof(path));
+  if(!fetch && stat(path, &st)) return -ENOENT;
+  char *doc = NULL;
+  const char *body = NULL;
+  size_t doc_size = 0, body_size = 0;
+  long long fetched_at = 0;
+  int stale = 0;
+  int rc = catalog_load(catalog_url, 0, &doc, &doc_size, &body, &body_size, &fetched_at, &stale, error, sizeof(error));
+  if(rc) return rc;
+  bfpilot_catalog_t cat;
+  char perr[128], key[96] = "", icons_url[1024];
+  rc = bfpilot_catalog_parse(body, body_size, &cat, perr, sizeof(perr));
+  free(doc);
+  if(rc) return rc;
+  bfpilot_catalog_set_base(&cat, catalog_url);
+  for(int i = 0; i < cat.count && !key[0]; i++)
+    if(match(&cat.items[i], want))
+      snprintf(key, sizeof(key), "%s", cat.items[i].icon_key[0] ? cat.items[i].icon_key : cat.items[i].id);
+  snprintf(icons_url, sizeof(icons_url), "%s", cat.icons_url);
+  bfpilot_catalog_free(&cat);
+  if(!key[0] || !icons_url[0]) return -ENOENT;
+  char *icons = NULL;
+  size_t icons_size = 0;
+  rc = icons_doc(icons_url, fetch, 0, &icons, &icons_size);
+  if(!rc) rc = bfpilot_icons_find(icons, icons_size, key, pic, size);
+  free(icons);
+  return rc;
+}
+
+/* A picture from GitHub. *status is the HTTP status, 0 without an answer. */
+static int fetch_picture(const char *url, unsigned char **pic, size_t *size, long *status) {
+  char *data = NULL;
+  size_t n = 0;
+  bfpilot_https_info_t info;
+  int rc = bfpilot_https_get(url, BFPILOT_HTTPS_GITHUB, ICON_MAX_BYTES, "image/png, image/jpeg, image/gif, image/webp",
+                             &data, &n, &info);
+  *status = info.status;
+  if(!rc && !bfpilot_image_type((const unsigned char *)data, n)) rc = -EINVAL;
+  if(rc) { free(data); return rc; }
+  *pic = (unsigned char *)data;
+  *size = n;
+  return 0;
+}
+
+static void repo_icon_file(const char *repo, const char *suffix, char *out, size_t size) {
+  char safe[160];
+  size_t j = 0;
+  /* '~' cannot occur in a repository name, so "a/b_c" and "a_b/c" differ. */
+  for(size_t i = 0; repo[i] && j + 1 < sizeof(safe); i++)
+    safe[j++] = repo[i] == '/' ? '~' : (char)tolower((unsigned char)repo[i]);
+  safe[j] = 0;
+  snprintf(out, size, "%s/github/%s%s", CACHE_DIR, safe, suffix);
+}
+
+/* The project picture of repo, looked up again after a week. A failed lookup
+ * is not repeated for an hour. Call with icon_lock held. */
+static int repo_picture_locked(const char *repo, int fetch, unsigned char **pic, size_t *size) {
+  char path[512], miss[512], url[512];
+  struct stat st;
+  repo_icon_file(repo, ".icon", path, sizeof(path));
+  repo_icon_file(repo, ".none", miss, sizeof(miss));
+  int have = !stat(path, &st), fresh = have && ex_now() - (int64_t)st.st_mtime < ICON_TTL_SEC;
+  if(fresh || (have && !fetch)) return read_picture(path, pic, size);
+  if(!fetch || (!stat(miss, &st) && ex_now() - (int64_t)st.st_mtime < ICON_MISS_TTL_SEC))
+    return have ? read_picture(path, pic, size) : -ENOENT;
+  int rc = -ENOENT, offline = 0;
+  catalog_source_t *sources = malloc(sizeof(catalog_source_t) * CATALOG_MAX_SOURCES);
+  int count = 0;
+  if(sources) {
+    pthread_mutex_lock(&cfg_lock);
+    if(!sources_load(&count)) memcpy(sources, catalog_list, sizeof(catalog_source_t) * (size_t)count);
+    else count = 0;
+    pthread_mutex_unlock(&cfg_lock);
+  }
+  for(int i = 0; rc && i < count; i++) rc = catalog_picture(sources[i].url, 1, match_repo, repo, pic, size);
+  free(sources);
+  for(int i = 0; rc && !offline && REPO_ICON_FILES[i]; i++) {
+    long status = 0;
+    snprintf(url, sizeof(url), "https://raw.githubusercontent.com/%s/HEAD/%s", repo, REPO_ICON_FILES[i]);
+    rc = fetch_picture(url, pic, size, &status);
+    offline = rc && !status; /* the other tries would fail the same way */
+  }
+  if(rc && !offline) {
+    long status = 0;
+    snprintf(url, sizeof(url), "https://github.com/%.*s.png?size=128", (int)strcspn(repo, "/"), repo);
+    rc = fetch_picture(url, pic, size, &status);
+    offline = rc && !status;
+  }
+  (void)ex_mkdirs(CACHE_DIR "/github");
+  if(!rc) {
+    if(ex_write_file_atomic(path, *pic, *size)) bfpilot_log("payloads: could not save the picture of %s", repo);
+    (void)unlink(miss);
+    return 0;
+  }
+  if(!offline) (void)ex_write_file_atomic(miss, "none\n", 5);
+  return have ? read_picture(path, pic, size) : rc;
+}
+
+/* The picture of a library file, from where it came from. */
+static int payload_picture(const payload_meta_t *m, int fetch, unsigned char **pic, size_t *size) {
+  if(!strcmp(m->source, "catalog") && m->catalog_url[0] && m->catalog_id[0])
+    return catalog_picture(m->catalog_url, fetch, match_id, m->catalog_id, pic, size);
+  if(!strcmp(m->source, "github") && m->repo[0]) {
+    pthread_mutex_lock(&icon_lock);
+    int rc = repo_picture_locked(m->repo, fetch, pic, size);
+    pthread_mutex_unlock(&icon_lock);
+    return rc;
+  }
+  return -ENOENT;
+}
+
+static void save_payload_icon(const char *name, const unsigned char *pic, size_t size) {
+  char path[1024];
+  icon_path(path, sizeof(path), name);
+  pthread_mutex_lock(&cfg_lock); /* not for a file that was deleted meanwhile */
+  if(bfpilot_payloads_exists(name) && ex_write_file_atomic(path, pic, size))
+    bfpilot_log("payloads: could not save the picture of %s", name);
+  pthread_mutex_unlock(&cfg_lock);
+}
+
+/* A missing picture never fails the download. */
+static void payload_icon_after_download(const char *name, const payload_meta_t *m) {
+  unsigned char *pic = NULL;
+  size_t size = 0;
+  if(!payload_picture(m, 1, &pic, &size)) save_payload_icon(name, pic, size);
+  free(pic);
+}
+
+static int send_picture(const http_request_t *req, unsigned char *pic, size_t size) {
+  int rc = websrv_send(req->fd, 200, bfpilot_image_type(pic, size), (const char *)pic, size);
+  free(pic);
+  return rc;
+}
+
+static int payload_icon_request(const http_request_t *req) {
+  char name[160], path[1024];
+  if(!ex_arg(req, "name", name, sizeof(name)) || !ex_payload_name(name)) return ex_send_error(req, 400, "Invalid payload");
+  unsigned char *pic = NULL;
+  size_t size = 0;
+  icon_path(path, sizeof(path), name);
+  int rc = bfpilot_payloads_exists(name) ? read_picture(path, &pic, &size) : -ENOENT;
+  if(rc == -ENOENT && bfpilot_payloads_exists(name)) {
+    /* Downloaded before pictures were kept: take it from the saved lists. */
+    payload_meta_t m;
+    if(!meta_load(name, &m) && !(rc = payload_picture(&m, 0, &pic, &size))) save_payload_icon(name, pic, size);
+  }
+  if(rc) return ex_send_error(req, 404, "No picture for this payload");
+  return send_picture(req, pic, size);
+}
+
+static int github_icon_request(const http_request_t *req) {
+  char input[300], repo[128];
+  if(!ex_arg(req, "repo", input, sizeof(input)) || normalize_slug(input, repo, sizeof(repo)))
+    return ex_send_error(req, 400, "Invalid repository");
+  unsigned char *pic = NULL;
+  size_t size = 0;
+  pthread_mutex_lock(&icon_lock);
+  int rc = repo_picture_locked(repo, 1, &pic, &size);
+  pthread_mutex_unlock(&icon_lock);
+  if(rc) return ex_send_error(req, 404, "No picture for this repository");
+  return send_picture(req, pic, size);
 }
 
 /* ---------------------------------------------------------------- updates */
@@ -1411,6 +1636,8 @@ int bfpilot_payloads_route(const http_request_t *req, const char *body, size_t b
   if(!strncmp(p, "/api/payloads/catalogs", 22)) return sources_request(req);
   if(!strcmp(p, "/api/payloads/catalog")) return catalog_request(req);
   if(!strcmp(p, "/api/payloads/catalog/icons")) return icons_request(req);
+  if(!strcmp(p, "/api/payloads/icon")) return payload_icon_request(req);
+  if(!strcmp(p, "/api/payloads/github/icon")) return github_icon_request(req);
   if(post && !strcmp(p, "/api/payloads/catalog/download")) return catalog_download_request(req);
   if(!strcmp(p, "/api/payloads/job")) return job_request(req);
   if(post && !strcmp(p, "/api/payloads/job/cancel")) return job_cancel_request(req);
