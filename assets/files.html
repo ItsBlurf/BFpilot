@@ -32,6 +32,21 @@
     * {
       box-sizing: border-box;
     }
+    /* SMB dialog: title bar and buttons stay visible, only the fields in between scroll.
+       At PS5 size (700 px high) the single long column pushed Save/Cancel off screen. */
+    #smb-form { display:flex; flex-direction:column; max-width:760px; max-height:100%; margin:0 auto;
+      background:#101720; border:1px solid #344655; border-radius:8px; overflow:hidden; }
+    #smb-form .smb-head { display:flex; align-items:center; justify-content:space-between; gap:12px;
+      padding:12px 20px; border-bottom:1px solid #344655; flex:0 0 auto; }
+    #smb-form .smb-head h2 { margin:0; }
+    #smb-form .smb-fields { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap:12px; padding:16px 20px; overflow-y:auto; min-height:0; flex:0 1 auto; }
+    #smb-form .smb-fields p { margin:0; }
+    #smb-form .smb-options { display:grid; gap:8px; align-self:center; }
+    #smb-form .smb-foot { padding:12px 20px; border-top:1px solid #344655; flex:0 0 auto; }
+    #smb-form .smb-foot > div { display:flex; gap:8px; flex-wrap:wrap; }
+    #smb-message { margin:0; overflow-wrap:anywhere; }
+    #smb-message:not(:empty) { margin-bottom:10px; }
+    #smb-form .smb-wide { grid-column:1 / -1; }
     #smb-form label { display:block; }
     #smb-form input:not([type="checkbox"]), #smb-form select,
     #archive-form input:not([type="checkbox"]), #archive-form select {
@@ -563,6 +578,16 @@
     .ps5 .brand { width: 38px; height: 38px; }
     .ps5 .title > strong { font-size: 16px; }
     .ps5 .chk-col input { width: 16px; height: 16px; min-height: 0; }
+    /* The 30px minimum above is meant for text fields and buttons; on check boxes in the
+       dialogs (SMB, archives, chmod) it drew tall thin bars next to their labels. */
+    .ps5 input[type="checkbox"], .ps5 input[type="radio"] {
+      width: 16px;
+      height: 16px;
+      min-height: 0;
+      margin: 0 6px 0 0;
+      vertical-align: middle;
+      flex: 0 0 auto;
+    }
     @media (max-width: 1240px) {
       .ps5 .shell { grid-template-columns: 132px minmax(0, 1fr); }
     }
@@ -1272,24 +1297,33 @@
   <input id="folder-picker" class="hidden" type="file" multiple webkitdirectory directory>
   <iframe id="download-frame" class="hidden" title="File download"></iframe>
   <div id="smb-overlay" role="dialog" aria-modal="true" aria-labelledby="smb-title" hidden style="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:10000;padding:20px;overflow:auto;">
-    <form id="smb-form" style="max-width:520px;margin:20px auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:20px;display:grid;gap:12px;">
-      <h2 id="smb-title">SMB Connections</h2>
-      <label>Saved connection <select id="smb-record"><option value="">New connection</option></select></label>
+    <form id="smb-form">
+      <div class="smb-head">
+        <h2 id="smb-title">SMB Connections</h2>
+        <button type="button" id="smb-close-top" class="danger">Close</button>
+      </div>
+      <div class="smb-fields">
+      <label class="smb-wide">Saved connection <select id="smb-record"><option value="">New connection</option></select></label>
       <label>Name <input id="smb-label" required maxlength="127" autocomplete="off"></label>
       <label>Server <input id="smb-server" required maxlength="255" placeholder="hostname or IP, optional :port" autocomplete="off" spellcheck="false"></label>
       <label>Username <input id="smb-user" maxlength="127" autocomplete="off" spellcheck="false"></label>
       <label>Domain <input id="smb-domain" maxlength="127" autocomplete="off" spellcheck="false"></label>
       <label>Password <input id="smb-password" type="password" maxlength="255" autocomplete="new-password"></label>
-      <label><input id="smb-keep-password" type="checkbox"> Keep saved password when editing</label>
+      <label class="smb-options"><span><input id="smb-keep-password" type="checkbox"> Keep saved password when editing</span></label>
       <label>Protocol <select id="smb-dialect"><option value="0">SMB2 / SMB3 automatic</option><option value="2">SMB2</option><option value="3">SMB3</option></select></label>
+      <div class="smb-options">
       <label><input id="smb-encrypt" type="checkbox"> Require SMB3 encryption</label>
       <label><input id="smb-unsigned" type="checkbox"> Allow unsigned guest / older NAS connections</label>
-      <p class="muted">Saved credentials stay on the PS5. Connections require signing or SMB3 encryption. Choose a saved connection to browse its shared folders.</p>
-      <p id="smb-message" role="status" aria-live="polite"></p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="submit" id="smb-save" class="primary">Save and Browse</button>
-        <button type="button" id="smb-remove" class="danger">Remove</button>
-        <button type="button" id="smb-close">Cancel</button>
+      </div>
+      <p class="muted smb-wide">Saved credentials stay on the PS5. Connections require signing or SMB3 encryption. Choose a saved connection to browse its shared folders.</p>
+      </div>
+      <div class="smb-foot">
+        <p id="smb-message" role="status" aria-live="polite"></p>
+        <div>
+          <button type="submit" id="smb-save" class="primary">Save and Browse</button>
+          <button type="button" id="smb-remove" class="danger">Remove</button>
+          <button type="button" id="smb-close">Cancel</button>
+        </div>
       </div>
     </form>
   </div>
@@ -4807,6 +4841,7 @@
       el('smb-record').addEventListener('change', selectSmbRecord);
       el('smb-form').addEventListener('submit', saveSmbConnection);
       el('smb-close').addEventListener('click', closeSmbConnections);
+      el('smb-close-top').addEventListener('click', closeSmbConnections);
       el('smb-encrypt').addEventListener('change', () => {
         if (el('smb-encrypt').checked) el('smb-unsigned').checked = false;
       });

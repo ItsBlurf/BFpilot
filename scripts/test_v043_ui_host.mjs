@@ -112,6 +112,19 @@ assert(makefile.includes('BUILD_VERSION ?= ' + buildVersion) &&
        version.includes('"bfpilot-' + buildVersion + '"'), 'header and build versions match exactly')
 
 
+/* SMB dialog: the close button and the action buttons sit outside the scrolling fields,
+   so they stay reachable when the form is taller than the screen (PS5: 700 px). */
+const smbForm = html.slice(html.indexOf(`<form id="smb-form"`), html.indexOf(`<div id="results-overlay"`))
+const smbFields = smbForm.indexOf(`class="smb-fields"`)
+const smbFoot = smbForm.indexOf(`class="smb-foot"`)
+assert(smbForm.indexOf(`id="smb-close-top"`) > 0 && smbForm.indexOf(`id="smb-close-top"`) < smbFields,
+  `SMB dialog has a close button in its title bar`)
+assert(smbFoot > smbFields && [`smb-save`, `smb-remove`, `smb-close`].every(id => smbForm.indexOf(`id="${id}"`) > smbFoot),
+  `SMB action buttons are outside the scrolling fields`)
+assert(/#smb-form \{[^}]*max-height:100%/.test(html) && /\.smb-fields \{[^}]*overflow-y:auto/.test(html),
+  `SMB dialog never exceeds the screen height`)
+assert(html.includes(`el('smb-close-top').addEventListener('click', closeSmbConnections)`), `SMB title-bar close button works`)
+
 const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/)
 assert(scriptMatch, 'inline application script found')
 new Function(scriptMatch[1])
