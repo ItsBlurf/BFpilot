@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'assets', 'files.html'), 'utf8').replace(/\r/g, '');
-const LANGS = ['de'];
+const LANGS = ['de', 'fr', 'it'];
 const failures = [];
 const fail = (message) => failures.push(message);
 
@@ -68,7 +68,10 @@ expectText('de', 'mkdir: Permission denied', 'Ordner erstellen: Zugriff verweige
 expectText('de', 'write(/data/a (1): b.bin): No space left on device', 'Schreiben von /data/a (1): b.bin: Kein Speicherplatz mehr frei');
 expectText('de', 'archive merge failed: Permission denied at /data/x; inspect retained staging and merge receipt',
   'Zusammenführen fehlgeschlagen: Zugriff verweigert (/data/x). Zwischenordner und Protokoll bleiben zur Prüfung erhalten.');
+expectText('fr', 'not enough free space for upload: need 10 bytes, available 5 bytes',
+  'Espace libre insuffisant pour le téléversement : 10 octets nécessaires, 5 octets disponibles');
 for (const lang of LANGS) for (const raw of ['/data/homebrew/failed', 'game.pkg', 'HTTP 500', '', '/data/$& {a}/x: y']) expectText(lang, raw, raw);
+expectText('it', 'source changed during copy: /data/$& {a}', 'Origine modificata durante la copia: /data/$& {a}');
 
 // coverage: every literal message the C sources hand to the UI has a translation
 const C_STRING = '"(?:[^"\\\\]|\\\\.)*"';
