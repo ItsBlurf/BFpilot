@@ -267,8 +267,9 @@ static int library_request(const http_request_t *req) {
     int picture = 0;
 #ifdef BFPILOT_ENABLE_HTTPS
     char icon[1024];
+    struct stat icon_st; /* stat, not access(): only functions in required_functions.txt */
     icon_path(icon, sizeof(icon), e->d_name);
-    picture = !access(icon, F_OK) || !strcmp(m.source, "catalog") || !strcmp(m.source, "github");
+    picture = !stat(icon, &icon_st) || !strcmp(m.source, "catalog") || !strcmp(m.source, "github");
 #endif
     jw_fmt(&b, ",\"size\":%llu,\"mtime\":%lld,\"favorite\":%s,\"icon\":%s,\"meta\":", (unsigned long long)size,
            (long long)mtime, fav && favorite_index(fav, e->d_name) >= 0 ? "true" : "false", picture ? "true" : "false");
