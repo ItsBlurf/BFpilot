@@ -41,6 +41,7 @@
 #include "pkg_file.h"
 #include "pkg_install.h"
 #include "search.h"
+#include "space_margin.h"
 #include "text_format.h"
 #include "transfer.h"
 #include "websrv.h"
@@ -66,7 +67,6 @@
 #define BFPILOT_IO_ALIGNMENT 0x4000U
 #define BFPILOT_COPY_PIPELINE_MIN_SIZE (256ULL * 1024ULL * 1024ULL)
 #define BFPILOT_WRITEBACK_SYNC_BYTES (256ULL * 1024ULL * 1024ULL)
-#define BFPILOT_SPACE_MARGIN_BYTES (256ULL * 1024ULL * 1024ULL)
 #define BFPILOT_TEXT_MAX_SIZE (5U * 1024U * 1024U)
 #define BFPILOT_ACTION_FORM_MAX_SIZE (64U * 1024U)
 #define BFPILOT_DOWNLOAD_FORM_MAX_SIZE (4U * 1024U * 1024U)
@@ -5113,10 +5113,7 @@ check_free_space_for_bytes(const char *path, unsigned long long required,
       block != 0 && vfs.f_bavail > ULLONG_MAX / block
           ? ULLONG_MAX
           : (unsigned long long)vfs.f_bavail * block;
-  unsigned long long needed =
-      required > ULLONG_MAX - BFPILOT_SPACE_MARGIN_BYTES
-          ? ULLONG_MAX
-          : required + BFPILOT_SPACE_MARGIN_BYTES;
+  unsigned long long needed = bfpilot_space_needed(required);
 
   if(available_out) *available_out = available;
   if(needed_out) *needed_out = needed;
