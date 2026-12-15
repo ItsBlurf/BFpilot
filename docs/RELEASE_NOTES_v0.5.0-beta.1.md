@@ -16,10 +16,12 @@ Files still opens first, and L2/R2 switches between them.
 
 **Payloads**
 - A payload library with favorites and update checks.
-- Downloads from GitHub releases, the PLK payload catalog or your own catalog, over
+- Downloads from GitHub releases, the ItsPLK payload catalog or your own catalog, over
   HTTPS and checked against the published SHA-256 when there is one.
 - A downloaded payload keeps its icon from the catalog. Each GitHub project shows
   its icon too, or its owner's profile picture when the project has none.
+- The newest GitHub release shows its files under its name. Older releases, and
+  files made only for the PS4 (zftpd ships both), open with one button.
 - Autoload once after each console start, with time to cancel.
 - A list of running payloads, with stop.
 
@@ -37,7 +39,8 @@ Files still opens first, and L2/R2 switches between them.
 - The toolbar stays on one line: with a selection its buttons replace the create
   buttons, and what does not fit waits in **More**. Click the count to clear the
   selection.
-- **Places** folds to a narrow strip on the left, and stays folded on that device.
+- The left panel is now called **Shortcuts / Network** (before: Places). It folds to a
+  narrow strip on the left, and stays folded on that device.
 - An upload asks before it replaces a file.
 - Several items are copied, moved or deleted as one job that continues on the PS5
   when the page is closed.
@@ -63,10 +66,13 @@ Files still opens first, and L2/R2 switches between them.
 - Messages no longer hide under the controller legend.
 - Two downloads or look-ups over HTTPS at the same moment could crash BFpilot. The
   secure connection library is now built with its thread locks.
-- After the cursor clicked a toolbar button, a Places entry or a checkbox, the D-pad
+- After the cursor clicked a toolbar button, a Shortcuts / Network entry or a checkbox, the D-pad
   and Square did nothing in the file list. They now move and select rows again.
 - Extracting an archive that is still on an FTP or WebDAV share or in an NTFS image
   now says to copy it to console storage first, as it already did for SMB.
+- A payload download that failed at once, for example without internet or DNS,
+  showed "Download started" and nothing more. It now shows why it failed. Messages
+  in the corner are larger and stay longer, errors longest.
 
 ## Changed
 
@@ -107,7 +113,7 @@ in `/data/BFpilot` are kept. `SHA256SUMS` below lets you check the download.
 
 ## Credits
 
-Packages and Payloads were inspired by [PLK](https://github.com/itsPLK), Storage by
+Packages and Payloads were inspired by [ItsPLK](https://github.com/itsPLK), Storage by
 [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer), the fan controls by
 [drakmor](https://github.com/drakmor/fan_target). RAR cancellation was contributed by
 [oz5hk](https://github.com/ItsBlurf/BFpilot/pull/15). All authors and licenses:

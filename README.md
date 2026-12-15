@@ -107,7 +107,7 @@ anything private.
 
 BFpilot is [MIT licensed](LICENSE). It builds on and learned from the work of many
 people in the PS5 homebrew community. Packages and Payloads were inspired by
-[PLK](https://github.com/itsPLK), Storage by
+[ItsPLK](https://github.com/itsPLK), Storage by
 [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer), and the fan
 controls by [drakmor](https://github.com/drakmor/fan_target). All authors, sources
 and third-party licenses are listed in [NOTICE.md](NOTICE.md).

@@ -10,7 +10,10 @@ known limitations.
 - Added a payload library, GitHub and catalog downloads over HTTPS, and autoload.
 - Added payload and GitHub project icons, with the owner's profile picture as the
   fallback.
-- Kept the Files toolbar on one line, and made Places fold to the left.
+- Kept the Files toolbar on one line, and made the left panel (now called
+  Shortcuts / Network, before Places) fold away.
+- GitHub releases show the name above the files; older releases and PS4-only
+  files open on request.
 - Added temperatures, a fan target, text sizes, fullscreen and notifications.
 - Added switches to turn features off, and a choice between Copy & paste and Send
   to folder.
@@ -23,6 +26,8 @@ known limitations.
   Places entry or checkbox was clicked.
 - Extracting an archive on an FTP or WebDAV share or NTFS image gives a clear
   message instead of a technical one.
+- A payload download that fails at once (no internet) now says so; messages are
+  larger and stay longer.
 - Reduced memory use, and closed the 7-Zip helper after extraction.
 - Updated the build to SDK 0.50.
 

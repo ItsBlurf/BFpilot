@@ -10,8 +10,8 @@ from ui_harness import URL, VIEWPORTS, session  # noqa: E402
 
 failures = 0
 shots = Path(sys.argv[1]) if len(sys.argv) > 1 else None
-WHO = {"packages": ("PLK", "https://github.com/itsPLK/ps5-pkg-manager/blob/main/DONATE.md"),
-       "payloads": ("PLK", "https://github.com/itsPLK/ps5-payload-manager/blob/main/DONATE.md"),
+WHO = {"packages": ("ItsPLK", "https://github.com/itsPLK/ps5-pkg-manager/blob/main/DONATE.md"),
+       "payloads": ("ItsPLK", "https://github.com/itsPLK/ps5-payload-manager/blob/main/DONATE.md"),
        "storage": ("igorwojda", "https://github.com/igorwojda/ps5-disk-space-analyzer"),
        "settings": ("drakmor", "https://github.com/drakmor/fan_target")}
 
@@ -39,7 +39,9 @@ for view in VIEWPORTS:
                 const nav = n[0].closest('.sx-nav');
                 return { count: n.length, text: n[0].textContent, href: a && a.href, rel: a && a.rel, right: r.right <= innerWidth,
                          seen: !nav || (r.bottom <= innerHeight + scrollY && nav.scrollHeight <= nav.clientHeight + 1) }; }""")
-            check(got["count"] == 1 and got["text"] == f"If you like this feature, consider supporting {name}.", label + " text", got)
+            profile = "github.com/" + href.split("/")[3]
+            check(got["count"] == 1 and got["text"] == f"Like this feature? Support {name}: donation options on {profile}.",
+                  label + " text", got)
             check(got["href"] == (None if view[0].startswith("ps5") else href) and got["rel"] in (None, "noopener noreferrer"), label + " link", got)
             check(got["right"] and (got["seen"] or view[0] == "phone"), label + " is seen", got)
             if shots and (size == "normal" or view[0] == "ps5-720"):

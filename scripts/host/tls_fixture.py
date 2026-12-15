@@ -46,6 +46,9 @@ PAYLOADS = {
     "big.elf": b"\x7fELF" + b"\x00" * (3 << 20),
     "bfpilot.elf": b"\x7fELF" + b"bfpilot" * 10,
 }
+# A repository that ships PS4 and PS5 builds of each file, as zftpd does.
+MANY = [f"zftpd-{console}{kind}-v1.7.1.{ext}" for console in ("ps4", "ps5") for kind in ("", "-zhttp") for ext in ("bin", "elf")]
+PAYLOADS.update({name: b"\x7fELF" + name.encode() * 20 for name in MANY})
 SHA = {k: hashlib.sha256(v).hexdigest() for k, v in PAYLOADS.items()}
 STATE = {"hits": {}, "mode": {}}
 LOCK = threading.Lock()
@@ -167,6 +170,9 @@ class Handler(BaseHTTPRequestHandler):
                         rels.insert(0, release(repo, mode["newtag"], ["hello.elf"],
                                                "2026-12-10T10:00:00Z"))
                     return self.send(200, rels, headers=rl)
+                if repo.lower() == "fixture/manyfiles":
+                    return self.send(200, [release(repo, tag, MANY, f"2026-11-{day}T10:00:00Z")
+                                           for tag, day in (("v1.7.1", 27), ("v1.7.0", 20), ("v1.6.0", 10))], headers=rl)
                 if repo.lower() == "fixture/big":
                     return self.send(200, [release(repo, "v1", ["big.elf"])], headers=rl)
                 if repo.lower() == "fixture/bfpilot":

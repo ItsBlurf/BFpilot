@@ -42,12 +42,15 @@ for view in VIEWPORTS[:3]:
         new Set([...p.querySelectorAll(':scope > .sx-opt > .sx-acts')].map(a => Math.round(a.getBoundingClientRect().right))).size)""")
     check(all(n <= 1 for n in ends), name + " controls line up", ends)
     made = page.evaluate("() => [...document.querySelectorAll('.sx-two .sx-opt')].map(o => [o.querySelector('label').textContent, o.querySelector('.sx-note').textContent, o.querySelector('.sx-note').scrollWidth <= o.querySelector('.sx-main').clientWidth])")
-    check(made == [["Packages", "Inspired by PLK", True], ["Payloads", "Inspired by PLK", True], ["Storage", "Inspired by igorwojda", True],
+    check(made == [["Packages", "Inspired by ItsPLK", True], ["Payloads", "Inspired by ItsPLK", True], ["Storage", "Inspired by igorwojda", True],
                    ["Temperature and fan", "Inspired by drakmor", True]], name + " features name their creators", made)
     out = page.evaluate("""() => [...document.querySelectorAll('.sx-set .sx-opt')].filter(o => {
         const a = o.getBoundingClientRect(), b = o.closest('.sx-panel').getBoundingClientRect(); return a.bottom > b.bottom || a.right > b.right; }).map(o => o.innerText)""")
     check(not out, name + " options stay inside their box", out)
-    check(page.inner_text(".sx-set h3 .sx-thanks") == "If you like this feature, consider supporting drakmor.", name + " thanks in the fan box")
+    check(page.inner_text(".sx-set h3 .sx-thanks") == "Like this feature? Support drakmor: donation options on github.com/drakmor.", name + " thanks in the fan box")
+    about = page.inner_text(".sx-set .sx-col:last-child .sx-panel:last-child")
+    check("Payload Manager" not in about and "GitHub downloads" not in about and "consider supporting me" in about and "paypal.me/nblurf" in about,
+          name + " Console notice: no Payload Manager+, a support line", about)
     if name == "ps5-tv":
         # GitHub-only DNS adds a line when it was used.
         page.evaluate("() => { document.getElementById('sx-gh-dns-last').textContent = 'Last lookup: itsplk.github.io: 185.199.108.153 (1.1.1.1)'; }")

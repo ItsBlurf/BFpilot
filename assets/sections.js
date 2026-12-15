@@ -154,7 +154,7 @@
   .sx-nav button[aria-selected="true"], .sx-chips button[aria-pressed="true"] {
     border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600; }
   .sx-nav .sx-thanks { margin-top: calc(8px * var(--ts)); }
-  .sx-thanks b, .sx-thanks a { color: #a9e2c4; font-weight: 600; }
+  .sx-thanks b, .sx-thanks a, .sx-support b { color: #a9e2c4; font-weight: 600; }
   .sx-page .sx-thanks a:focus-visible { border-radius: 4px; }
   .sx-count { color: var(--muted); font-weight: 400; font-size: var(--sx-sub); }
   .sx-pane { display: flex; flex-direction: column; gap: calc(10px * var(--ts)); min-height: 0; min-width: 0; }
@@ -186,6 +186,9 @@
   .sx-sub.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .sx-acts { display: flex; gap: calc(8px * var(--ts)); flex-wrap: wrap; align-items: center; }
   .sx-row > .sx-acts { justify-content: flex-end; }
+  /* A release with its files: the name above, the files below on the full width. */
+  .sx-row.sx-rel { grid-template-columns: minmax(0, 1fr); }
+  .sx-row.sx-rel > .sx-acts { justify-content: flex-start; }
   .sx-badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 1px calc(10px * var(--ts));
     font-size: var(--sx-sub); font-weight: 400; color: var(--muted); margin-left: calc(8px * var(--ts)); vertical-align: 1px; }
   .sx-badge.ok { color: #a9e2c4; border-color: #426f59; }
@@ -278,17 +281,19 @@
   /* The page frame of one section: title + view list on the left, the open
    * view on the right. views: [[key, label]]; counts are filled in later. */
   /* A thank-you to the creator whose work inspired a feature: their donation page,
-   * or their project when they have none. On the PS5 a link would leave BFpilot. */
+   * or their project when they have none, and where to find their donation
+   * options. On the PS5 a link would leave BFpilot, so the profile is spelled out. */
   const CREATORS = {
-    packages: ['PLK', 'https://github.com/itsPLK/ps5-pkg-manager/blob/main/DONATE.md'],
-    payloads: ['PLK', 'https://github.com/itsPLK/ps5-payload-manager/blob/main/DONATE.md'],
-    storage: ['igorwojda', 'https://github.com/igorwojda/ps5-disk-space-analyzer'],
-    fan: ['drakmor', 'https://github.com/drakmor/fan_target']
+    packages: ['ItsPLK', 'https://github.com/itsPLK/ps5-pkg-manager/blob/main/DONATE.md', 'github.com/itsPLK'],
+    payloads: ['ItsPLK', 'https://github.com/itsPLK/ps5-payload-manager/blob/main/DONATE.md', 'github.com/itsPLK'],
+    storage: ['igorwojda', 'https://github.com/igorwojda/ps5-disk-space-analyzer', 'github.com/igorwojda'],
+    fan: ['drakmor', 'https://github.com/drakmor/fan_target', 'github.com/drakmor']
   };
   function thanks(feature, tag) {
-    const [name, href] = CREATORS[feature], [before, after] = t('If you like this feature, consider supporting {name}.').split('{name}');
+    const [name, href, profile] = CREATORS[feature], [before, after] = t('Like this feature? Support {name}:').split('{name}');
     const who = document.documentElement.classList.contains('ps5') ? h('b', { text: name }) : h('a', { href, target: '_blank', rel: 'noopener noreferrer', text: name });
-    return h(tag, { class: 'sx-note sx-thanks' }, before, who, after);
+    return h(tag, { class: 'sx-note sx-thanks' }, before, who, after, ' ',
+      h('span', { class: 'sx-thanks-where', text: t('donation options on {profile}.', { profile }) }));
   }
   function frame(title, views, currentView, onview, feature) {
     const pane = h('section', { class: 'sx-pane', 'aria-label': title });
@@ -345,16 +350,21 @@
     get('/api/system/processes').then(p => f.count('running', p.processes.filter(x => x.kind === 'started' || x.kind === 'payload').length)).catch(() => {});
   }
 
-  /* Download job status, shared by GitHub and catalog downloads. */
+  /* Download job status, shared by GitHub and catalog downloads. A download
+   * that fails at once (no internet, no DNS) ends before the first look, so
+   * one started here is watched from its start (startedAt) to its result. */
+  let startedAt = 0;
   function jobBox() {
     const box = h('div', { class: 'sx-panel', id: 'sx-job', hidden: true });
     let lastState = '';
     const tick = async () => {
       let j;
-      const alive = viewAlive();
+      const alive = viewAlive(), asked = Date.now();
       try { j = await get('/api/payloads/job'); } catch (e) { return; }
       if (!alive()) return;
       const running = j.state === 'running';
+      if (running) startedAt = 0;
+      else if (startedAt && asked >= startedAt && j.state !== 'idle') { startedAt = 0; lastState = 'running'; }
       // Show a running job, and the result of one this view watched finish.
       if (!running && lastState !== 'running') { lastState = j.state; return; }
       box.hidden = !running;
@@ -386,11 +396,12 @@
   async function startDownload(url, params) {
     try {
       await post(url, params);
+      startedAt = Date.now();
       BF.toast(t('Download started'));
     } catch (err) {
       if (err.status === 409 && err.body && err.body.conflict) {
         const replace = confirm(t('A payload with this name is already in the library. Replace it? Choose Cancel to keep both.'));
-        try { await post(url, Object.assign({}, params, { mode: replace ? 'replace' : 'keep' })); BF.toast(t('Download started')); }
+        try { await post(url, Object.assign({}, params, { mode: replace ? 'replace' : 'keep' })); startedAt = Date.now(); BF.toast(t('Download started')); }
         catch (e) { fail(e); }
       } else fail(err);
     }
@@ -472,24 +483,46 @@
     put(scroll, jobBoxNode, h('div', { class: 'sx-panel' }, repos,
       h('div', { class: 'sx-form', style: 'margin-top:calc(10px * var(--ts))' }, input, add),
       note(t('Release lists are kept for an hour to stay within GitHub\'s limits.'))), list);
+    /* The newest release shows its files under its name; older ones open on
+     * request. Files built only for the PS4 wait behind one button, since
+     * BFpilot runs on a PS5 (repositories such as zftpd ship both). */
     let shown = 8, last = null;
-    function draw() {
+    const opened = new Set(), withPs4 = new Set();
+    const ps4Only = (name) => /(^|[^a-z0-9])ps4([^a-z0-9]|$)/i.test(name) && !/ps5/i.test(name);
+    function draw(focusTag) {
       const d = last;
       const parts = [];
       if (d.stale) parts.push(warn(t('Showing the saved list: {w}', { w: d.warning })));
       if (!d.releases.length) parts.push(empty(t('No releases.')));
-      for (const rel of d.releases.slice(0, shown)) {
-        parts.push(row([rel.name || rel.tag, rel.prerelease ? badge(t('pre-release'), 'warn') : null],
-          [`${rel.tag} · ${rel.published_at ? rel.published_at.slice(0, 10) : ''}`,
-            rel.body ? h('div', { class: 'sx-sub clamp', text: rel.body.slice(0, 400) }) : null],
-          rel.assets.length ? rel.assets.map(a =>
+      d.releases.slice(0, shown).forEach((rel, i) => {
+        const head = [rel.name || rel.tag, rel.prerelease ? badge(t('pre-release'), 'warn') : null];
+        const when = `${rel.tag} · ${rel.published_at ? rel.published_at.slice(0, 10) : ''}`;
+        let card;
+        if (i > 0 && !opened.has(rel.tag)) {
+          card = row(head, [when], [rel.assets.length
+            ? button(t('Show files ({n})', { n: rel.assets.length }), () => { opened.add(rel.tag); draw(rel.tag); })
+            : h('span', { class: 'sx-note', text: t('No payload files') })]);
+        } else {
+          const ps5 = rel.assets.filter(a => !ps4Only(a.name)), ps4 = rel.assets.filter(a => ps4Only(a.name));
+          const all = withPs4.has(rel.tag) || !ps5.length;
+          const files = (all ? ps5.concat(ps4) : ps5).map(a =>
             button(`${a.name} (${size(a.size)})`, () => startDownload('/api/payloads/github/download',
               { repo: pay.repo, tag: rel.tag, asset: a.name }), 'primary',
-              { title: a.checksum ? t('Checked against GitHub\'s SHA-256 after download') : t('GitHub published no checksum for this file') }))
-            : [h('span', { class: 'sx-note', text: t('No payload files') })]));
-      }
+              { title: a.checksum ? t('Checked against GitHub\'s SHA-256 after download') : t('GitHub published no checksum for this file') }));
+          if (!all && ps4.length) files.push(button(t('Show PS4 files ({n})', { n: ps4.length }), () => { withPs4.add(rel.tag); draw(rel.tag); }));
+          if (!rel.assets.length) files.push(h('span', { class: 'sx-note', text: t('No payload files') }));
+          card = row(head, [when, rel.body ? h('div', { class: 'sx-sub clamp', text: rel.body.slice(0, 400) }) : null], files);
+          card.classList.add('sx-rel');
+        }
+        card.dataset.tag = rel.tag;
+        parts.push(card);
+      });
       if (d.releases.length > shown) parts.push(button(t('Show older releases ({n})', { n: d.releases.length - shown }), () => { shown += 20; draw(); }));
       put(list, ...parts);
+      // After opening files, the controller stays on that release.
+      const again = focusTag && [...list.children].find(n => n.dataset && n.dataset.tag === focusTag);
+      const first = again && again.querySelector('.sx-acts button');
+      if (first) first.focus();
     }
     async function loadReleases(force) {
       if (!pay.repo) { put(list, empty(t('Add a repository to start.'))); return; }
@@ -525,7 +558,7 @@
       button(t('Refresh'), () => load(1)),
       button(t('Add a catalog…'), () => { addRow.hidden = !addRow.hidden; if (!addRow.hidden) url.focus(); }), remove]);
     put(scroll, jobBoxNode, addRow, h('div', { class: 'sx-form' }, search), cats, info, grid,
-      note(t('The default list is PLK\'s payload mirror (itsPLK/ps5-payloads-mirror). Files are checked against the listed SHA-256 when there is one.')));
+      note(t('The default list is ItsPLK\'s payload mirror (itsPLK/ps5-payloads-mirror). Files are checked against the listed SHA-256 when there is one.')));
     let data = null, icons = {};
     function drawCats() {
       const counts = {};
@@ -1092,7 +1125,8 @@
     if (about) drawAbout(about);
     put(scroll, h('div', { class: 'sx-set' }, h('div', { class: 'sx-col' }, general, features), h('div', { class: 'sx-col' }, fanBox,
       h('div', { class: 'sx-panel' }, h('h3', { text: t('Console') }), info,
-        note(t('BFpilot is MIT-licensed homebrew. Catalog: PLK\'s payload mirror. GitHub downloads: Payload Manager+ (ItsBlurf). HTTPS: curl, Mbed TLS and Mozilla\'s CA list. Full credits: NOTICE.md.'))))));
+        h('p', { class: 'sx-note sx-support' }, t('BFpilot is MIT-licensed homebrew by ItsBlurf; credits are in NOTICE.md. If you like it, please consider supporting me: '),
+          h('b', { text: 'paypal.me/nblurf' }), '.')))));
     if (prefs) payloadSwitches();
     every(2000, tick);
     every(30000, drawInfo);

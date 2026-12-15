@@ -1007,14 +1007,16 @@
       right: calc(14px * var(--ts));
       bottom: calc(var(--legend-clear, 44px) + 10px);
       z-index: 12;
-      max-width: min(calc(460px * var(--ts)), calc(100% - 28px * var(--ts)));
+      max-width: min(calc(620px * var(--ts)), calc(100% - 28px * var(--ts)));
       opacity: 0;
       pointer-events: none;
       border: 1px solid var(--line);
-      border-radius: 8px;
+      border-radius: 10px;
       background: var(--panel);
       box-shadow: 0 12px 28px var(--shadow);
-      padding: calc(10px * var(--ts)) calc(12px * var(--ts));
+      padding: calc(14px * var(--ts)) calc(18px * var(--ts));
+      font-size: calc(18px * var(--ts));
+      line-height: 1.35;
     }
 
     .toast.show {
@@ -1349,9 +1351,9 @@
   </header>
 
   <main class="shell">
-    <nav class="rail" aria-label="Places">
-      <button id="rail-toggle" class="rail-toggle" type="button" aria-expanded="true" aria-controls="rail-body" title="Hide Places">
-        <span class="rail-title">Places</span>
+    <nav class="rail" aria-label="Shortcuts and network">
+      <button id="rail-toggle" class="rail-toggle" type="button" aria-expanded="true" aria-controls="rail-body" title="Hide Shortcuts / Network">
+        <span class="rail-title">Shortcuts / Network</span>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
       </button>
       <div class="rail-body" id="rail-body">
@@ -2081,10 +2083,12 @@
       box.textContent = message;
       box.className = 'toast show ' + (kind || '');
       clearTimeout(box._timer);
+      // Long messages and errors stay long enough to read on a TV.
+      const ms = Math.min(10000, Math.max(kind === 'err' ? 6000 : 3500, String(message).length * 70));
       box._timer = setTimeout(() => {
         box.className = 'toast';
         box.textContent = '';
-      }, 3200);
+      }, ms);
     }
 
     function sortEntries(entries) {
@@ -6311,7 +6315,7 @@
       const placesOpen = () => !document.documentElement.classList.contains('places-closed');
       const showPlacesState = () => {
         railToggle.setAttribute('aria-expanded', String(placesOpen()));
-        railToggle.title = placesOpen() ? formatText('Hide Places') : formatText('Show Places');
+        railToggle.title = placesOpen() ? formatText('Hide Shortcuts / Network') : formatText('Show Shortcuts / Network');
       };
       showPlacesState();
       let placesTimer = 0;
