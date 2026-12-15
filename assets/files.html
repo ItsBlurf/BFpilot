@@ -130,7 +130,7 @@
       margin: 0 auto;
       padding: 10px 14px;
       display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
+      grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto;
       gap: 12px;
       align-items: center;
     }
@@ -482,9 +482,17 @@
     .file-head,
     .file-row {
       display: grid;
-      grid-template-columns: 28px 42px minmax(0, 1fr) 74px 82px 112px 74px;
+      grid-template-columns: 28px 42px minmax(0, 1fr) 74px 82px 112px 96px;
       gap: 8px;
       align-items: center;
+    }
+
+    /* Translated column titles ("Berechtigungen") must not widen the list. */
+    .file-head > * {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .sort-head {
@@ -653,6 +661,7 @@
       align-self: start;
       padding: 12px;
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 9px;
     }
 
@@ -710,8 +719,28 @@
     .target-buttons,
     .target-actions {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 8px;
+    }
+
+    /* Longer translated labels must wrap instead of widening the panel. */
+    .target > *,
+    .transfer-section > *,
+    .target-buttons > *,
+    .target-actions > * {
+      min-width: 0;
+    }
+
+    .target-buttons button,
+    .target-actions button {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.2;
+    }
+
+    .target-path {
+      width: 100%;
+      box-sizing: border-box;
     }
 
     .target-grid {
@@ -901,7 +930,8 @@
       .brand { grid-row: 1; grid-column: 1; }
       .title { grid-row: 1; grid-column: 2; }
 
-      #job-results { grid-row: 2; grid-column: 3 / -1; }
+      #job-results { grid-row: 2; grid-column: 3; }
+      .lang-picker { grid-row: 2; grid-column: 4; }
 
       #view-logs {
         grid-row: 1;
@@ -1124,6 +1154,61 @@
     .btn-cross { color: #60a5fa; }
     .btn-square { color: #f472b6; }
     .btn-circle { color: #f87171; }
+    .lang-picker {
+      position: relative;
+    }
+
+    .lang-picker summary {
+      min-height: 34px;
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--panel-2);
+      color: var(--ink);
+      padding: 0 11px;
+      cursor: pointer;
+      list-style: none;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+
+    .lang-picker summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .lang-picker[open] summary {
+      border-color: var(--deep-2);
+    }
+
+    .lang-menu {
+      position: absolute;
+      top: 38px;
+      right: 0;
+      z-index: 8;
+      width: 190px;
+      display: grid;
+      gap: 5px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: #0b1118;
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.6);
+      padding: 7px;
+    }
+
+    .lang-menu button {
+      width: 100%;
+      justify-content: flex-start;
+      text-align: left;
+    }
+
+    .lang-menu button.active {
+      border-color: var(--deep-2);
+      background: var(--mint);
+      color: var(--deep);
+      font-weight: 700;
+    }
+
   </style>
 </head>
 <body>
@@ -1138,6 +1223,13 @@
         </div>
       </div>
       <div class="status" id="status"><span class="dot"></span><span>Connecting</span></div>
+      <details class="lang-picker" id="lang-picker">
+        <summary id="lang-picker-label">Language</summary>
+        <div class="lang-menu">
+          <button type="button" data-lang="de">Deutsch</button>
+          <button type="button" data-lang="en">English</button>
+        </div>
+      </details>
       <button id="job-results" type="button" title="View latest operation results">Results</button>
       <button id="view-logs" class="button" title="View System Logs">Logs</button>
       <button id="terminate-top" class="danger" title="Terminate Payload">Exit</button>
@@ -1521,7 +1613,981 @@
 
   <script>
     // English labels; interpolate parameters without touching file names/content.
+    const I18N = {
+      "File Manager": {"de":"Dateimanager"},
+      "Storage: loading": {"de":"Speicher: wird geladen"},
+      "Storage: waiting for data": {"de":"Speicher: warte auf Daten"},
+      "Connecting": {"de":"Verbinde"},
+      "Ready": {"de":"Bereit"},
+      "Offline": {"de":"Offline"},
+      "View System Logs": {"de":"Systemprotokolle ansehen"},
+      "Logs": {"de":"Protokolle"},
+      "Terminate Payload": {"de":"Payload beenden"},
+      "Exit": {"de":"Beenden"},
+      "Exiting...": {"de":"Beende..."},
+      "Language": {"de":"Sprache"},
+      "Add Shortcut": {"de":"Verknüpfung hinzufügen"},
+      "Remove Shortcut": {"de":"Verknüpfung entfernen"},
+      "Customize Shortcut": {"de":"Verknüpfung anpassen"},
+      "Root": {"de":"Stammverzeichnis"},
+      "Homebrew": {"de":"Homebrew"},
+      "Mounts": {"de":"Mount Punkte"},
+      "User": {"de":"Benutzer Verzeichnis"},
+      "Data": {"de":"Data Verzeichnis"},
+      "Up": {"de":"Hoch"},
+      "Go": {"de":"Gehe"},
+      "Refresh": {"de":"Aktualisieren"},
+      "Search indexed paths": {"de":"Indizierte Pfade durchsuchen"},
+      "Search": {"de":"Suchen"},
+      "Index All": {"de":"Alles indizieren"},
+      "Cancel": {"de":"Abbrechen"},
+      "Clear": {"de":"Leeren"},
+      "Index not built — press Index All": {"de":"Index nicht erstellt — \"Alles indizieren\" drücken"},
+      "Search status unavailable": {"de":"Suchstatus nicht verfügbar"},
+      "New Folder": {"de":"Neuer Ordner"},
+      "New Text File": {"de":"Neue Textdatei"},
+      "Upload Files": {"de":"Dateien hochladen"},
+      "No selection": {"de":"Keine Auswahl"},
+      "Open the selected folder": {"de":"Ausgewählten Ordner öffnen"},
+      "Rename": {"de":"Umbenennen"},
+      "Download": {"de":"Herunterladen"},
+      "Edit": {"de":"Bearbeiten"},
+      "View": {"de":"Ansehen"},
+      "Send selected .elf/.bin/.js to elfldr on port 9021": {"de":"Ausgewählte .elf/.bin/.js an elfldr auf Port 9021 senden"},
+      "Load payload": {"de":"Payload laden"},
+      "Install selected PS4/PS5 PKG files": {"de":"Ausgewählte PS4/PS5-PKG-Dateien installieren"},
+      "Install PKG": {"de":"PKG installieren"},
+      "Extract": {"de":"Entpacken"},
+      "Delete": {"de":"Löschen"},
+      "More": {"de":"Mehr"},
+      "Upload Folder": {"de":"Ordner hochladen"},
+      "Set permissions on selected paths": {"de":"Berechtigungen für ausgewählte Pfade setzen"},
+      "Change Permissions": {"de":"Berechtigungen ändern"},
+      "Drop files or folders here to upload into the current folder": {"de":"Dateien oder Ordner hier ablegen, um sie in den aktuellen Ordner hochzuladen"},
+      "Kind": {"de":"Art"},
+      "Network": {"de":"Netzwerk"},
+      "Scroll": {"de":"Scrollen"},
+      "places: ": {"de":"Orte: "},
+      "SMB connections: ": {"de":"SMB-Verbindungen: "},
+      "shortcut: ": {"de":"Verknüpfung: "},
+      "archive status: ": {"de":"Archivstatus: "},
+      "search status: ": {"de":"Suchstatus: "},
+      "search index: ": {"de":"Suchindex: "},
+      "search cancel: ": {"de":"Suche abbrechen: "},
+      "search: ": {"de":"Suche: "},
+      "mkdir: ": {"de":"Ordner erstellen: "},
+      "create text: ": {"de":"Textdatei erstellen: "},
+      "rename: ": {"de":"Umbenennen: "},
+      "download: ": {"de":"Download: "},
+      "PKG status: ": {"de":"PKG-Status: "},
+      "install PKG: ": {"de":"PKG installieren: "},
+      "delete: ": {"de":"Löschen: "},
+      "upload: ": {"de":"Upload: "},
+      "PKG Info: ": {"de":"PKG-Info: "},
+      "chmod ": {"de":"chmod "},
+      "save: ": {"de":"Speichern: "},
+      "cancel: ": {"de":"Abbrechen: "},
+      "Places": {"de":"Orte"},
+      "Open": {"de":"Öffnen"},
+      "Name": {"de":"Name"},
+      "Path": {"de":"Pfad"},
+      "Type": {"de":"Typ"},
+      "Size": {"de":"Größe"},
+      "Modified": {"de":"Geändert"},
+      "Permissions": {"de":"Berechtigungen"},
+      "Loading": {"de":"Lädt"},
+      "Transfer": {"de":"Übertragung"},
+      "Direct destination": {"de":"Direktes Ziel"},
+      "Copy to Target": {"de":"Hierher kopieren"},
+      "Move to Target": {"de":"Hierher verschieben"},
+      "Use Current": {"de":"Aktuell"},
+      "Open Target": {"de":"Öffnen"},
+      "Select items, choose a destination, then copy or move directly.": {"de":"Elemente auswählen, Ziel wählen, dann direkt kopieren oder verschieben."},
+      "Clipboard workflow": {"de":"Zwischenablage-Workflow"},
+      "Copy": {"de":"Kopieren"},
+      "Move": {"de":"Verschieben"},
+      "Clipboard empty": {"de":"Zwischenablage leer"},
+      "Select items in the file list.": {"de":"Wähle Elemente in der Dateiliste aus."},
+      "Paste Here": {"de":"Hier einfügen"},
+      "Working": {"de":"Arbeitet"},
+      "Done": {"de":"Fertig"},
+      "Starting": {"de":"Startet"},
+      "Waiting for status...": {"de":"Warte auf Status..."},
+      "Preparing": {"de":"Bereitet vor"},
+      "extract": {"de":"entpacken"},
+      "install PKG": {"de":"PKG installieren"},
+      "Waiting for archive status": {"de":"Warte auf Archivstatus"},
+      "Waiting for archive status...": {"de":"Warte auf Archivstatus..."},
+      "Diagnostics & Logs": {"de":"Diagnose & Logs"},
+      "Close": {"de":"Schließen"},
+      "PS5 Error History (/system_data/priv/error/history/)": {"de":"PS5-Fehlerverlauf (/system_data/priv/error/history/)"},
+      "PS5 VSH Log (/system_data/priv/vshlog/vshlog.0.txt)": {"de":"PS5-VSH-Protokoll (/system_data/priv/vshlog/vshlog.0.txt)"},
+      "Archive Extractor Log (archive-worker.log)": {"de":"Archiv-Extraktor-Protokoll (archive-worker.log)"},
+      "PKG Installer Log (pkg-installer.log)": {"de":"PKG-Installer-Protokoll (pkg-installer.log)"},
+      "Search Crawler Log (search_crawl.log)": {"de":"Suchindex-Protokoll (search_crawl.log)"},
+      "No PS5 error logs found.": {"de":"Keine PS5-Fehlerprotokolle gefunden."},
+      "No logs found.": {"de":"Keine Protokolle gefunden."},
+      "Edit File": {"de":"Datei bearbeiten"},
+      "Save": {"de":"Speichern"},
+      "Saving...": {"de":"Speichert..."},
+      "Loading...": {"de":"Lädt..."},
+      "Loading: ": {"de":"Lädt: "},
+      "Editing: ": {"de":"Bearbeite: "},
+      "Saved successfully": {"de":"Erfolgreich gespeichert"},
+      "Discard unsaved changes?": {"de":"Nicht gespeicherte Änderungen verwerfen?"},
+      "View Image": {"de":"Bild ansehen"},
+      "Zoom In": {"de":"Vergrößern"},
+      "Zoom Out": {"de":"Verkleinern"},
+      "Rotate ↻": {"de":"Drehen ↻"},
+      "Reset": {"de":"Zurücksetzen"},
+      "File": {"de":"Datei"},
+      "Folder": {"de":"Ordner"},
+      "Files": {"de":"Dateien"},
+      "Folders": {"de":"Ordner"},
+      "File size": {"de":"Dateigröße"},
+      "Location": {"de":"Ort"},
+      "Items": {"de":"Elemente"},
+      "Unknown": {"de":"Unbekannt"},
+      "Search results": {"de":"Suchergebnisse"},
+      "Select a file or folder to see size and modified date.": {"de":"Wähle eine Datei oder einen Ordner aus, um Größe und Änderungsdatum zu sehen."},
+      "Calculating full folder size...": {"de":"Berechne vollständige Ordnergröße..."},
+      "Could not calculate folder size: ": {"de":"Ordnergröße konnte nicht berechnet werden: "},
+      "Folder contents are not included in the total.": {"de":"Ordnerinhalte sind in der Summe nicht enthalten."},
+      "Folder name": {"de":"Ordnername"},
+      "Text file name": {"de":"Name der Textdatei"},
+      "New name": {"de":"Neuer Name"},
+      "Shortcut path": {"de":"Pfad der Verknüpfung"},
+      "Shortcut label": {"de":"Bezeichnung der Verknüpfung"},
+      "Shortcut name": {"de":"Name der Verknüpfung"},
+      "Archive password (leave blank if none)": {"de":"Archivpasswort (leer lassen, falls keines)"},
+      "Select files or folders first": {"de":"Zuerst Dateien oder Ordner auswählen"},
+      "Select one item": {"de":"Ein Element auswählen"},
+      "Select one folder to open": {"de":"Einen Ordner zum Öffnen auswählen"},
+      "Select files or folders": {"de":"Dateien oder Ordner auswählen"},
+      "Select an .elf / .bin / .js payload": {"de":"Einen .elf-/.bin-/.js-Payload auswählen"},
+      "Select a single payload to load": {"de":"Nur einen Payload zum Laden auswählen"},
+      "Select one editable text file under 5MB or an image": {"de":"Eine bearbeitbare Textdatei unter 5 MB oder ein Bild auswählen"},
+      "Select one or more .pkg files": {"de":"Eine oder mehrere .pkg-Dateien auswählen"},
+      "Target must be an absolute path": {"de":"Ziel muss ein absoluter Pfad sein"},
+      "Cannot transfer a folder into itself": {"de":"Ordner kann nicht in sich selbst übertragen werden"},
+      "Cannot paste a folder into itself": {"de":"Ordner kann nicht in sich selbst eingefügt werden"},
+      "Clipboard is empty": {"de":"Zwischenablage ist leer"},
+      "Some selected items were not transferred": {"de":"Einige ausgewählte Elemente wurden nicht übertragen"},
+      "Some clipboard items were not pasted": {"de":"Einige Elemente aus der Zwischenablage wurden nicht eingefügt"},
+      "Moved": {"de":"Verschoben"},
+      "Copied": {"de":"Kopiert"},
+      " to ": {"de":" nach "},
+      "Folder created": {"de":"Ordner erstellt"},
+      "Text file created": {"de":"Textdatei erstellt"},
+      "Renamed": {"de":"Umbenannt"},
+      "Uploaded ": {"de":"Hochgeladen: "},
+      "Upload cancelled after ": {"de":"Hochladen abgebrochen nach "},
+      " file(s)": {"de":" Datei(en)"},
+      " uploaded": {"de":" hochgeladen"},
+      " failed": {"de":" fehlgeschlagen"},
+      "Dropped item contained no readable files": {"de":"Abgelegtes Element enthielt keine lesbaren Dateien"},
+      "Folder picking is not available in this browser": {"de":"Ordnerauswahl ist in diesem Browser nicht verfügbar"},
+      "Folder picker returned no files; try the drop area": {"de":"Ordnerauswahl lieferte keine Dateien; Ablagebereich verwenden"},
+      "Archive extracted": {"de":"Archiv entpackt"},
+      "PKG installer started": {"de":"PKG-Installer gestartet"},
+      "PKG queue accepted by AppInst; watch PS5 notifications": {"de":"PKG-Warteschlange von AppInst akzeptiert; PS5-Benachrichtigungen beachten"},
+      "Search indexing all storage": {"de":"Suche indiziert gesamten Speicher"},
+      "Finish or cancel the active task first": {"de":"Erst die laufende Aufgabe beenden oder abbrechen"},
+      "Sent to elfldr: ": {"de":"An elfldr gesendet: "},
+      "Launch failed": {"de":"Start fehlgeschlagen"},
+      "Launch failed: ": {"de":"Start fehlgeschlagen: "},
+      "Shortcut saved": {"de":"Verknüpfung gespeichert"},
+      "Shortcut removed": {"de":"Verknüpfung entfernt"},
+      "Shortcut updated": {"de":"Verknüpfung aktualisiert"},
+      "Open a custom shortcut first": {"de":"Zuerst eine eigene Verknüpfung öffnen"},
+      "Remove shortcut \"": {"de":"Verknüpfung entfernen „"},
+      "\"?": {"de":"“?"},
+      "Failed to load file: ": {"de":"Datei konnte nicht geladen werden: "},
+      "Cancelling archive...": {"de":"Archiv wird abgebrochen..."},
+      "Cancelling upload...": {"de":"Hochladen wird abgebrochen..."},
+      "\" already exists in the target directory. ": {"de":"“ existiert bereits im Zielverzeichnis. "},
+      "?": {"de":"?"},
+      "Merge": {"de":"Zusammenführen"},
+      "Overwrite": {"de":"Überschreiben"},
+      "Load payload via elfldr (port 9021)?\n\n": {"de":"Payload über elfldr laden (Port 9021)?\n\n"},
+      "Delete ": {"de":"Löschen: "},
+      " item(s)?": {"de":" Element(e)?"},
+      "Install ": {"de":"Installieren: "},
+      " package(s)?\n\n": {"de":" Paket(e)?\n\n"},
+      " selected": {"de":" ausgewählt"},
+      " visible": {"de":" sichtbar"},
+      " items": {"de":" Elemente"},
+      " item": {"de":" Element"},
+      " files": {"de":" Dateien"},
+      " PKGs": {"de":" PKGs"},
+      "Move ": {"de":"Verschieben "},
+      "Copy ": {"de":"Kopieren "},
+      " more": {"de":" weitere"},
+      " ready. Open a destination and choose Paste Here.": {"de":" bereit. Ziel öffnen und „Hier einfügen“ wählen."},
+      "Error loading error history: ": {"de":"Fehler beim Laden des Fehlerverlaufs: "},
+      "Error loading log: ": {"de":"Fehler beim Laden des Protokolls: "},
+      "Lost job status: ": {"de":"Aufgabenstatus verloren: "},
+      "PKG installation": {"de":"PKG-Installation"},
+      " submitted": {"de":" übermittelt"},
+      "ETA ": {"de":"Restzeit: "},
+      "cancelling": {"de":"wird abgebrochen"},
+      "Job prepared": {"de":"Auftrag vorbereitet"},
+      "starting integrated extractor": {"de":"integrierter Extraktor startet"},
+      "Indexing system": {"de":"Indiziere System"},
+      "Indexing detected mounts": {"de":"Indiziere erkannte Laufwerke"},
+      " seen": {"de":" gesehen"},
+      " indexed": {"de":" indiziert"},
+      "ShadowMountPlus scans this destination. Writing directly into a scanned ": {"de":"ShadowMountPlus durchsucht dieses Ziel. Direktes Schreiben in einen durchsuchten "},
+      "location while ShadowMountPlus is running can cause a kernel panic.\n\n": {"de":"Ort, während ShadowMountPlus läuft, kann einen Kernel-Panic auslösen.\n\n"},
+      "BFpilot stages replacements before finalizing, but the safest option is ": {"de":"BFpilot legt Ersetzungen vor dem Abschluss zwischen, aber am sichersten ist es, "},
+      "to stop ShadowMountPlus or use an unscanned staging folder on the same disk.\n\n": {"de":"ShadowMountPlus zu beenden oder einen nicht durchsuchten Zwischenordner auf demselben Datenträger zu verwenden.\n\n"},
+      "Continue with ": {"de":"Fortfahren mit "},
+      " bytes)": {"de":" Bytes)"},
+      " usable free of ": {"de":" nutzbar frei von "},
+      "% used": {"de":"% belegt"},
+      " reserved": {"de":" reserviert"},
+      "USB Drive ": {"de":"USB-Laufwerk "},
+      "Go to ": {"de":"Gehe zu "},
+      "New connection": {"de":"Neue Verbindung"},
+      " copied": {"de":" kopiert"},
+      " files completed; discovering remaining items": {"de":" Dateien abgeschlossen; restliche Elemente werden ermittelt"},
+      " (avg ": {"de":" (Ø "},
+      "Cancelling...": {"de":"Wird abgebrochen..."},
+      " processed by decoder": {"de":" vom Decoder verarbeitet"},
+      " output": {"de":" Ausgabe"},
+      "write ": {"de":"schreibe "},
+      "Size so far": {"de":"Bisherige Größe"},
+      "Files found": {"de":"Gefundene Dateien"},
+      "Calculating folder size in the background. You can keep browsing.": {"de":"Ordnergröße wird im Hintergrund berechnet. Du kannst weiter navigieren."},
+      "SMB server ACL": {"de":"SMB-Server-ACL"},
+      "Full remote folder size calculated.": {"de":"Vollständige Größe des Remote-Ordners berechnet."},
+      "Full folder size calculated without following symbolic links or crossing mounts.": {"de":"Vollständige Ordnergröße berechnet, ohne symbolischen Links zu folgen oder Mounts zu überschreiten."},
+      "Open this connection to browse its shared folders.": {"de":"Öffne diese Verbindung, um ihre freigegebenen Ordner zu durchsuchen."},
+      "Select": {"de":"Auswählen"},
+      "DIR": {"de":"ORD"},
+      "FILE": {"de":"DATEI"},
+      "SMB ACL": {"de":"SMB-ACL"},
+      "Click to edit permissions": {"de":"Klicken, um Berechtigungen zu bearbeiten"},
+      "roots ": {"de":"Speicherorte "},
+      " root fails": {"de":" Speicherorte fehlgeschlagen"},
+      "query ": {"de":"Abfrage "},
+      " matches | ": {"de":" Treffer | "},
+      " | stale": {"de":" | veraltet"},
+      "{kind} conflict: \"{name}\" already exists in the target directory. {action}?": {"de":"{kind}-Konflikt: \"{name}\" existiert bereits im Zielverzeichnis. {action}?"},
+      "Download status changed before completion; queue stopped": {"de":"Download-Status hat sich vor Abschluss geändert; Warteschlange gestoppt"},
+      "create text file": {"de":"Textdatei erstellen"},
+      ". Allow multiple downloads in your browser and retry.": {"de":". Erlaube mehrere Downloads in deinem Browser und versuche es erneut."},
+      "Download queue cancelled": {"de":"Download-Warteschlange abgebrochen"},
+      " downloads sent to browser": {"de":" Downloads an den Browser gesendet"},
+      "Download sent to browser": {"de":"Download an den Browser gesendet"},
+      "PKG install: ": {"de":"PKG-Installation: "},
+      "Extraction results": {"de":"Extraktionsergebnisse"},
+      "Completed": {"de":"Abgeschlossen"},
+      "Failed": {"de":"Fehlgeschlagen"},
+      "In progress": {"de":"In Bearbeitung"},
+      "Not attempted": {"de":"Nicht versucht"},
+      "{done} completed, {failed} failed, {pending} not attempted": {"de":"{done} abgeschlossen, {failed} fehlgeschlagen, {pending} nicht versucht"},
+      "Recovery stopped; inspect retained staging and logs before retrying.": {"de":"Wiederherstellung gestoppt; prüfe den behaltenen Zwischenordner und die Logs vor einem neuen Versuch."},
+      "Cancelled": {"de":"Abgebrochen"},
+      "Archive queue changed; review current results.": {"de":"Archiv-Warteschlange hat sich geändert; prüfe die aktuellen Ergebnisse."},
+      "Archive {index} of {count}": {"de":"Archiv {index} von {count}"},
+      "Choose a local destination under /data or a USB/ext mount.": {"de":"Wähle ein lokales Ziel unter /data oder einen USB-/ext-Mount."},
+      "Matching destinations require merge and replace.": {"de":"Gleichnamige Ziele erfordern Zusammenführen und Ersetzen."},
+      "Starting extraction...": {"de":"Extraktion wird gestartet..."},
+      "Select up to 2048 supported archive files": {"de":"Wähle bis zu 2048 unterstützte Archivdateien"},
+      "Copy archives to local storage before extracting.": {"de":"Kopiere Archive vor dem Entpacken auf den lokalen Speicher."},
+      "Extract archives": {"de":"Archive entpacken"},
+      "{count} archives selected": {"de":"{count} Archive ausgewählt"},
+      "1 archive selected": {"de":"1 Archiv ausgewählt"},
+      "network error": {"de":"Netzwerkfehler"},
+      " downloads | ": {"de":" Downloads | "},
+      "Loading ": {"de":"Lade "},
+      "Package": {"de":"Paket"},
+      "Loading fields...": {"de":"Felder werden geladen..."},
+      "Invalid package": {"de":"Ungültiges Paket"},
+      "No extra fields": {"de":"Keine weiteren Felder"},
+      "Could not load package details: ": {"de":"Paketdetails konnten nicht geladen werden: "},
+      " items selected": {"de":" Elemente ausgewählt"},
+      "Bad mode (use 0755, 0777, 0644, 0444...)": {"de":"Ungültiger Modus (nutze 0755, 0777, 0644, 0444...)"},
+      "Applying...": {"de":"Wird angewendet..."},
+      "Apply Permissions": {"de":"Berechtigungen anwenden"},
+      " ok": {"de":" ok"},
+      "Live log buffer is empty.": {"de":"Live-Log-Puffer ist leer."},
+      "Error reading live logs: ": {"de":"Fehler beim Lesen der Live-Logs: "},
+      "Unknown Time": {"de":"Unbekannte Zeit"},
+      "Unknown Code": {"de":"Unbekannter Code"},
+      "Failed to parse error history.": {"de":"Fehlerverlauf konnte nicht gelesen werden."},
+      "Cleared.": {"de":"Geleert."},
+      "Remove this saved SMB connection?": {"de":"Diese gespeicherte SMB-Verbindung entfernen?"},
+      " / port 5905": {"de":" / Port 5905"},
+      "Terminate BFpilot now?\n\nThis will safely exit the payload and return to the PS5 home screen.": {"de":"BFpilot jetzt beenden?\n\nDadurch wird der Payload sicher beendet und du kehrst zum PS5-Startbildschirm zurück."},
+      "Results": {"de":"Ergebnisse"},
+      "SMB Connections": {"de":"SMB-Verbindungen"},
+      "Index not built": {"de":"Index nicht erstellt"},
+      "Combined TAR": {"de":"Kombiniertes TAR"},
+      "Individual items": {"de":"Einzelne Elemente"},
+      "PKG Info": {"de":"PKG-Info"},
+      "Saved connection": {"de":"Gespeicherte Verbindung"},
+      "Server": {"de":"Server"},
+      "Username": {"de":"Benutzername"},
+      "Domain": {"de":"Domäne"},
+      "Password": {"de":"Passwort"},
+      "Keep saved password when editing": {"de":"Gespeichertes Passwort beim Bearbeiten behalten"},
+      "Protocol": {"de":"Protokoll"},
+      "SMB2 / SMB3 automatic": {"de":"SMB2 / SMB3 automatisch"},
+      "Require SMB3 encryption": {"de":"SMB3-Verschlüsselung erforderlich"},
+      "Allow unsigned guest / older NAS connections": {"de":"Unsignierte Gast-/ältere NAS-Verbindungen erlauben"},
+      "Saved credentials stay on the PS5. Connections require signing or SMB3 encryption. Choose a saved connection to browse its shared folders.": {"de":"Gespeicherte Zugangsdaten bleiben auf der PS5. Verbindungen erfordern Signierung oder SMB3-Verschlüsselung. Wähle eine gespeicherte Verbindung, um ihre freigegebenen Ordner zu durchsuchen."},
+      "Save and Browse": {"de":"Speichern und durchsuchen"},
+      "Remove": {"de":"Entfernen"},
+      "Latest retained operation status. Package submissions are separate from completed Sony installations.": {"de":"Zuletzt gespeicherter Vorgangsstatus. PKG-Übermittlungen sind getrennt von abgeschlossenen Sony-Installationen."},
+      "File operations": {"de":"Dateioperationen"},
+      "Archives": {"de":"Archive"},
+      "Packages": {"de":"Pakete"},
+      "Archive details": {"de":"Archivdetails"},
+      "Destination mode": {"de":"Zielmodus"},
+      "Separate folder for each archive": {"de":"Eigener Ordner pro Archiv"},
+      "Current folder": {"de":"Aktueller Ordner"},
+      "One custom folder": {"de":"Ein benutzerdefinierter Ordner"},
+      "Destination folder": {"de":"Zielordner"},
+      "Merge existing folders and replace matching files": {"de":"Vorhandene Ordner zusammenführen und gleichnamige Dateien ersetzen"},
+      "Unrelated files stay. Type conflicts stop before publication. Cancellation during merging keeps completed replacements.": {"de":"Andere Dateien bleiben erhalten. Bei Typkonflikten wird vor dem Übernehmen abgebrochen. Ein Abbruch während des Zusammenführens behält bereits erfolgte Ersetzungen."},
+      "Clean partial decoded output after failure": {"de":"Teilweise entpackte Ausgabe nach Fehler bereinigen"},
+      "Partial merge receipts are retained for inspection. A failed archive does not stop later archives; cancellation does.": {"de":"Teilweise Zusammenführungsbelege bleiben zur Prüfung erhalten. Ein fehlgeschlagenes Archiv stoppt spätere Archive nicht; ein Abbruch schon."},
+      "Start extraction": {"de":"Extraktion starten"},
+      "Cancel extraction": {"de":"Extraktion abbrechen"},
+      "Live Real-Time Logs (In-Memory Buffer)": {"de":"Live-Echtzeit-Logs (Arbeitsspeicher-Puffer)"},
+      "BFpilot Disk Log (/data/BFpilot/log.txt)": {"de":"BFpilot-Datenträger-Log (/data/BFpilot/log.txt)"},
+      "BFpilot Boot Log (boot.log)": {"de":"BFpilot-Boot-Log (boot.log)"},
+      "Package Information": {"de":"Paketinformationen"},
+      "Game": {"de":"Spiel"},
+      "Title ID": {"de":"Titel-ID"},
+      "App Version": {"de":"App-Version"},
+      "Min Firmware": {"de":"Min. Firmware"},
+      "Content ID": {"de":"Content-ID"},
+      "Show All Package Headers / SFO Fields": {"de":"Alle Paket-Header / SFO-Felder anzeigen"},
+      "Download PKG": {"de":"PKG herunterladen"},
+      "Install to PS5": {"de":"Auf PS5 installieren"},
+      "File Permissions (chmod)": {"de":"Dateiberechtigungen (chmod)"},
+      "Scope": {"de":"Bereich"},
+      "Read (4)": {"de":"Lesen (4)"},
+      "Write (2)": {"de":"Schreiben (2)"},
+      "Exec (1)": {"de":"Ausführen (1)"},
+      "Owner": {"de":"Besitzer"},
+      "Group": {"de":"Gruppe"},
+      "Others": {"de":"Andere"},
+      "Octal Mode:": {"de":"Oktalmodus:"},
+      "0777 Full": {"de":"0777 Voll"},
+      "0755 Exec": {"de":"0755 Ausführbar"},
+      "0644 File": {"de":"0644 Datei"},
+      "0444 R/O": {"de":"0444 Nur Lesen"},
+      "Apply recursively to all subdirectories & files": {"de":"Rekursiv auf alle Unterordner & Dateien anwenden"},
+      "View latest operation results": {"de":"Letzte Vorgangsergebnisse anzeigen"},
+      "Download settings": {"de":"Download-Einstellungen"},
+      "Download mode": {"de":"Download-Modus"},
+      "Individual items may require your browser to allow multiple downloads. Folders download as TAR.": {"de":"Einzelne Elemente erfordern evtl., dass dein Browser mehrere Downloads erlaubt. Ordner werden als TAR heruntergeladen."},
+      "View PKG metadata and icon": {"de":"PKG-Metadaten und Symbol anzeigen"},
+      "Select all visible items": {"de":"Alle sichtbaren Elemente auswählen"},
+      "Transfer target and file clipboard": {"de":"Übertragungsziel und Datei-Zwischenablage"},
+      "Direct transfer target": {"de":"Direktes Übertragungsziel"},
+      "File download": {"de":"Datei-Download"},
+      "hostname or IP, optional :port": {"de":"Hostname oder IP, optional :Port"},
+      "Filter logs...": {"de":"Logs filtern..."},
+      "Owner read": {"de":"Besitzer lesen"},
+      "Owner write": {"de":"Besitzer schreiben"},
+      "Owner execute": {"de":"Besitzer ausführen"},
+      "Group read": {"de":"Gruppe lesen"},
+      "Group write": {"de":"Gruppe schreiben"},
+      "Group execute": {"de":"Gruppe ausführen"},
+      "Others read": {"de":"Andere lesen"},
+      "Others write": {"de":"Andere schreiben"},
+      "Others execute": {"de":"Andere ausführen"},
+      "Open the highlighted row (R1)": {"de":"Markierte Zeile öffnen (R1)"},
+      "Toggle Selection (Square / Space)": {"de":"Auswahl umschalten (Quadrat / Leertaste)"},
+      "extract: ": {"de":"Entpacken: "},
+      "copy: ": {"de":"Kopieren: "},
+      "move: ": {"de":"Verschieben: "},
+      "Operation": {"de":"Vorgang"},
+      "State": {"de":"Zustand"},
+      "Progress": {"de":"Fortschritt"},
+      "Source": {"de":"Quelle"},
+      "Destination": {"de":"Ziel"},
+      "Error": {"de":"Fehler"},
+      "Status": {"de":"Status"},
+      "Unavailable": {"de":"Nicht verfügbar"},
+      "No retained file operation": {"de":"Kein Dateivorgang gespeichert"},
+      "No retained archive batch": {"de":"Kein Entpacken gespeichert"},
+      "Total archives": {"de":"Archive gesamt"},
+      "Queue": {"de":"Warteschlange"},
+      "Cancelling": {"de":"Wird abgebrochen"},
+      "Running": {"de":"Läuft"},
+      "Failed or cancelled": {"de":"Fehlgeschlagen oder abgebrochen"},
+    };
+
+    /* Messages sent by the PS5 side (always English on the wire, code compares them).
+       {path} {abs} {a} {b} {n} stay as they are, {reason} is translated again. */
+    const SERVER_TEXT = {
+      "{reason}; inspect retained staging and merge receipt": {"de":"{reason}. Zwischenordner und Protokoll bleiben zur Prüfung erhalten."},
+      "{reason}; partial merge receipt and staging retained for inspection": {"de":"{reason}. Zwischenordner und Protokoll bleiben zur Prüfung erhalten."},
+      "archive: cancelled": {"de":"Entpacken abgebrochen"},
+      "src == dst": {"de":"Quelle und Ziel sind identisch"},
+      "alloc": {"de":"Nicht genug Arbeitsspeicher"},
+      "pthread_create": {"de":"Vorgang konnte nicht gestartet werden"},
+      "Permission denied": {"de":"Zugriff verweigert"},
+      "Operation not permitted": {"de":"Vorgang nicht erlaubt"},
+      "No such file or directory": {"de":"Datei oder Ordner nicht gefunden"},
+      "File exists": {"de":"Datei existiert bereits"},
+      "Input/output error": {"de":"Lese-/Schreibfehler des Laufwerks"},
+      "No space left on device": {"de":"Kein Speicherplatz mehr frei"},
+      "Read-only file system": {"de":"Laufwerk ist schreibgeschützt"},
+      "Device busy": {"de":"Gerät ist beschäftigt"},
+      "Device or resource busy": {"de":"Gerät ist beschäftigt"},
+      "Device not configured": {"de":"Gerät nicht verfügbar"},
+      "Not a directory": {"de":"Kein Ordner"},
+      "Is a directory": {"de":"Ist ein Ordner"},
+      "Directory not empty": {"de":"Ordner ist nicht leer"},
+      "Invalid argument": {"de":"Ungültige Angabe"},
+      "File too large": {"de":"Datei ist zu groß"},
+      "File name too long": {"de":"Dateiname ist zu lang"},
+      "Cross-device link": {"de":"Nicht über Laufwerksgrenzen hinweg möglich"},
+      "Too many open files": {"de":"Zu viele offene Dateien"},
+      "Too many levels of symbolic links": {"de":"Zu viele verschachtelte symbolische Links"},
+      "Cannot allocate memory": {"de":"Nicht genug Arbeitsspeicher"},
+      "Operation timed out": {"de":"Zeitüberschreitung"},
+      "Connection refused": {"de":"Verbindung abgelehnt"},
+      "Connection reset by peer": {"de":"Verbindung von der Gegenseite getrennt"},
+      "Host is down": {"de":"Gerät im Netzwerk nicht erreichbar"},
+      "No route to host": {"de":"Gerät im Netzwerk nicht erreichbar"},
+      "Network is unreachable": {"de":"Netzwerk nicht erreichbar"},
+      "Broken pipe": {"de":"Verbindung unterbrochen"},
+      "Socket is not connected": {"de":"Keine Verbindung"},
+      "Software caused connection abort": {"de":"Verbindung abgebrochen"},
+      "Interrupted system call": {"de":"Vorgang unterbrochen"},
+      "Resource temporarily unavailable": {"de":"Vorübergehend nicht verfügbar"},
+      "Operation not supported": {"de":"Wird nicht unterstützt"},
+      "Operation canceled": {"de":"Vorgang abgebrochen"},
+      "Bad address": {"de":"Ungültige Speicheradresse"},
+      "Bad file descriptor": {"de":"Datei ist nicht mehr geöffnet"},
+      "Stale NFS file handle": {"de":"Datei auf dem Server nicht mehr gültig"},
+      "Authentication error": {"de":"Anmeldung fehlgeschlagen"},
+      "Value too large to be stored in data type": {"de":"Wert ist zu groß"},
+      "Protocol error": {"de":"Protokollfehler"},
+      "Protocol not supported": {"de":"Protokoll wird nicht unterstützt"},
+      "Disc quota exceeded": {"de":"Speicherkontingent überschritten"},
+      "No error: 0": {"de":"Kein Fehler"},
+      "out of memory": {"de":"Nicht genug Arbeitsspeicher"},
+      "not a regular file": {"de":"Keine normale Datei"},
+      "unsafe path": {"de":"Unzulässiger Pfad"},
+      "missing path": {"de":"Pfad fehlt"},
+      "bad path": {"de":"Ungültiger Pfad"},
+      "path not found": {"de":"Pfad nicht gefunden"},
+      "missing or unsafe path": {"de":"Pfad fehlt oder ist unzulässig"},
+      "missing path or mode": {"de":"Pfad oder Modus fehlt"},
+      "file not found": {"de":"Datei nicht gefunden"},
+      "folder not found": {"de":"Ordner nicht gefunden"},
+      "source not found": {"de":"Quelle nicht gefunden"},
+      "failed": {"de":"fehlgeschlagen"},
+      "bad mode (use octal like 444 or 755)": {"de":"Ungültiger Modus (oktal angeben, z. B. 444 oder 755)"},
+      "chmod ok but stat failed": {"de":"Berechtigungen geändert, aber Datei danach nicht lesbar"},
+      "could not open the browser ({a})": {"de":"Browser konnte nicht geöffnet werden ({a})"},
+      "elfldr not reachable on 127.0.0.1:9021": {"de":"ELF-Loader nicht erreichbar (127.0.0.1:9021)"},
+      "not a loadable payload": {"de":"Keine ladbare Payload"},
+      "another SMB payload load is running": {"de":"Es wird bereits eine Payload über SMB geladen"},
+      "payload source changed while reading; retry from a stable file": {"de":"Die Payload wurde beim Lesen verändert. Versuche es mit einer unveränderten Datei erneut."},
+      "could not format launch response": {"de":"Antwort zum Starten konnte nicht erstellt werden"},
+      "validating package queue": {"de":"Paketliste wird geprüft"},
+      "waiting for AppInst to accept this package": {"de":"Warten, bis die PS5 dieses Paket annimmt"},
+      "waiting for direct AppInst submission": {"de":"Warten auf die Übergabe an die PS5"},
+      "AppInst accepted this package": {"de":"Die PS5 hat dieses Paket angenommen"},
+      "AppInst accepted the queue; monitor PS5 notifications": {"de":"Die PS5 hat alle Pakete angenommen. Achte auf die PS5-Benachrichtigungen."},
+      "package submission failed or is unconfirmed; check PS5 notifications before retrying": {"de":"Paket nicht angenommen oder nicht bestätigt. Prüfe die PS5-Benachrichtigungen, bevor du es erneut versuchst."},
+      "package submissions failed or are unconfirmed; check PS5 notifications before retrying": {"de":"Kein Paket angenommen oder bestätigt. Prüfe die PS5-Benachrichtigungen, bevor du es erneut versuchst."},
+      "some packages were accepted; others failed or are unconfirmed; check PS5 notifications before retrying": {"de":"Nur ein Teil der Pakete wurde angenommen. Prüfe die PS5-Benachrichtigungen, bevor du es erneut versuchst."},
+      "select between 1 and {n} PKG files": {"de":"Wähle zwischen 1 und {n} PKG-Dateien aus"},
+      "another PKG queue is being submitted": {"de":"Es werden gerade schon Pakete übergeben"},
+      "selection {n} is not a valid .pkg path": {"de":"Auswahl {n} ist kein gültiger .pkg-Pfad"},
+      "selection {n} duplicates an earlier PKG": {"de":"Auswahl {n} ist doppelt"},
+      "NPXS system packages are not supported; use the PS5 Debug Settings package installer": {"de":"NPXS-Systempakete werden nicht unterstützt. Nutze dafür den Paket-Installer in den PS5-Debug-Einstellungen."},
+      "package queue size overflow": {"de":"Die Pakete sind zusammen zu groß"},
+      "could not start PKG worker ({a})": {"de":"PKG-Installation konnte nicht gestartet werden ({a})"},
+      "could not start integrated PKG worker": {"de":"PKG-Installation konnte nicht gestartet werden"},
+      "invalid PKG status file": {"de":"Statusdatei der PKG-Installation ist beschädigt"},
+      "invalid PKG {path}: {reason}": {"de":"Ungültiges PKG {path}: {reason}"},
+      "cannot validate SMB PKG: {reason}": {"de":"PKG auf dem SMB-Server konnte nicht geprüft werden: {reason}"},
+      "missing PKG install confirmation header": {"de":"Bestätigung für die PKG-Installation fehlt"},
+      "PKG submission is still running": {"de":"Pakete werden noch übergeben"},
+      "PKG request is too large": {"de":"Zu viele Pakete auf einmal"},
+      "PKG install failed": {"de":"PKG-Installation fehlgeschlagen"},
+      "unsafe SMB package path": {"de":"Unzulässiger SMB-Pfad des Pakets"},
+      "could not read package information": {"de":"Paketinformationen konnten nicht gelesen werden"},
+      "package icon not found": {"de":"Paketsymbol nicht gefunden"},
+      "source changed during download: {path}": {"de":"Quelle wurde beim Download verändert: {path}"},
+      "source changed during transfer: {path}": {"de":"Quelle wurde bei der Übertragung verändert: {path}"},
+      "source changed before removal: {path}": {"de":"Quelle wurde vor dem Löschen verändert: {path}"},
+      "source changed before move cleanup: {path}": {"de":"Quelle wurde vor dem Aufräumen verändert: {path}"},
+      "source changed before copy: {path}": {"de":"Quelle wurde vor dem Kopieren verändert: {path}"},
+      "source changed during copy: {path}": {"de":"Quelle wurde beim Kopieren verändert: {path}"},
+      "unsupported source type: {path}": {"de":"Dieser Dateityp wird nicht unterstützt: {path}"},
+      "Moved by server rename": {"de":"Auf dem Server verschoben"},
+      "Moved by atomic rename": {"de":"Direkt verschoben"},
+      "Publishing complete output": {"de":"Fertige Daten werden übernommen"},
+      "Verifying moved source before cleanup": {"de":"Quelle wird vor dem Aufräumen geprüft"},
+      "Finalizing destination": {"de":"Ziel wird fertiggestellt"},
+      "Scanning folder": {"de":"Ordner wird durchsucht"},
+      "upload is too large": {"de":"Upload ist zu groß"},
+      "another file-manager job is running": {"de":"Es läuft bereits ein anderer Vorgang"},
+      "another file-manager job is already running": {"de":"Es läuft bereits ein anderer Vorgang"},
+      "file-manager job is still running": {"de":"Es läuft noch ein Vorgang"},
+      "Media tile installation is still running": {"de":"Die Kachel wird noch installiert"},
+      "upload cancelled": {"de":"Upload abgebrochen"},
+      "short upload": {"de":"Upload unvollständig"},
+      "upload destination changed during transfer": {"de":"Ziel wurde beim Upload verändert"},
+      "upload failed": {"de":"Upload fehlgeschlagen"},
+      "upload path too long": {"de":"Pfad für den Upload ist zu lang"},
+      "upload target creation failed": {"de":"Zielordner für den Upload konnte nicht angelegt werden"},
+      "upload statvfs failed": {"de":"Freier Platz konnte nicht ermittelt werden"},
+      "upload private staging failed": {"de":"Zwischenordner für den Upload konnte nicht angelegt werden"},
+      "upload staging open failed": {"de":"Zwischendatei für den Upload konnte nicht geöffnet werden"},
+      "upload buffer allocation failed": {"de":"Nicht genug Arbeitsspeicher für den Upload"},
+      "bad upload target": {"de":"Ungültiges Ziel für den Upload"},
+      "bad relative path": {"de":"Ungültiger Unterpfad"},
+      "not enough free space for upload": {"de":"Nicht genug freier Platz für den Upload"},
+      "not enough free space for upload: need {a} bytes, available {b} bytes": {"de":"Nicht genug freier Platz für den Upload: {a} Bytes nötig, {b} Bytes frei"},
+      "search root is not a directory": {"de":"Suchort ist kein Ordner"},
+      "visited-set out of memory": {"de":"Nicht genug Arbeitsspeicher für die Suche"},
+      "too many fatal FS errors under root": {"de":"Zu viele Laufwerksfehler beim Indizieren"},
+      "no searchable roots found": {"de":"Keine durchsuchbaren Laufwerke gefunden"},
+      "cancelled (partial index kept)": {"de":"Abgebrochen (bisheriger Index bleibt erhalten)"},
+      "indexed with {n} root failure(s)": {"de":"Indiziert, {n} Speicherort(e) nicht lesbar"},
+      "no entries indexed": {"de":"Nichts gefunden zum Indizieren"},
+      "not indexed": {"de":"Nicht indiziert"},
+      "search root is not allowed": {"de":"Dieser Suchort ist nicht erlaubt"},
+      "search rebuild is already running": {"de":"Der Suchindex wird bereits erstellt"},
+      "could not start search rebuild": {"de":"Suchindex konnte nicht gestartet werden"},
+      "missing search query": {"de":"Suchbegriff fehlt"},
+      "search index is empty; rebuild first": {"de":"Suchindex ist leer. Wähle zuerst „Alles indizieren“."},
+      "filesystem changed": {"de":"Dateien haben sich geändert"},
+      "download was not started within 120 seconds": {"de":"Download wurde nicht innerhalb von 120 Sekunden gestartet"},
+      "read({path}): {reason}": {"de":"Lesen von {path}: {reason}"},
+      "write({path}): {reason}": {"de":"Schreiben von {path}: {reason}"},
+      "open({path}): {reason}": {"de":"Öffnen von {path}: {reason}"},
+      "close({path}): {reason}": {"de":"Schließen von {path}: {reason}"},
+      "fsync({path}): {reason}": {"de":"Abschließen von {path}: {reason}"},
+      "fstat({path}): {reason}": {"de":"Prüfen von {path}: {reason}"},
+      "stat({path}): {reason}": {"de":"Prüfen von {path}: {reason}"},
+      "lstat({path}): {reason}": {"de":"Prüfen von {path}: {reason}"},
+      "mkdir({path}): {reason}": {"de":"Anlegen von {path}: {reason}"},
+      "unlink({path}): {reason}": {"de":"Löschen von {path}: {reason}"},
+      "rmdir({path}): {reason}": {"de":"Löschen von {path}: {reason}"},
+      "chmod({path}): {reason}": {"de":"Berechtigungen von {path}: {reason}"},
+      "opendir({path}): {reason}": {"de":"Öffnen von {path}: {reason}"},
+      "rename({path}): {reason}": {"de":"Umbenennen von {path}: {reason}"},
+      "preallocate({path}): {reason}": {"de":"Platz reservieren für {path}: {reason}"},
+      "delete({path}): {reason}": {"de":"Löschen von {path}: {reason}"},
+      "source became shorter during copy": {"de":"Quelle wurde beim Kopieren kürzer"},
+      "no space or short write": {"de":"Kein Platz mehr oder unvollständig geschrieben"},
+      "source type is not supported": {"de":"Dieser Dateityp wird nicht unterstützt"},
+      "target exists and is not a folder": {"de":"Ziel existiert und ist kein Ordner"},
+      "mkdir target: {reason}": {"de":"Zielordner anlegen: {reason}"},
+      "target path too long": {"de":"Zielpfad ist zu lang"},
+      "destination already exists": {"de":"Ziel existiert bereits"},
+      "source and destination types conflict": {"de":"Quelle und Ziel passen nicht zusammen (Datei und Ordner)"},
+      "source and destination are the same": {"de":"Quelle und Ziel sind identisch"},
+      "refusing to place a folder inside itself": {"de":"Ein Ordner kann nicht in sich selbst kopiert werden"},
+      "private staging: {reason}": {"de":"Zwischenordner: {reason}"},
+      "post-move cleanup: {reason}": {"de":"Aufräumen nach dem Verschieben: {reason}"},
+      "delete scan: {reason}": {"de":"Prüfung vor dem Löschen: {reason}"},
+      "cannot read SMB connections; preserve the existing configuration for inspection": {"de":"SMB-Verbindungen konnten nicht gelesen werden. Die vorhandene Konfiguration bleibt unverändert."},
+      "cannot read saved SMB connections": {"de":"Gespeicherte SMB-Verbindungen konnten nicht gelesen werden"},
+      "remote folder size requires async=1": {"de":"Ordnergröße auf dem Server kann so nicht berechnet werden"},
+      "size request expired": {"de":"Größenberechnung ist abgelaufen"},
+      "previous size request is cancelling": {"de":"Vorherige Größenberechnung wird noch beendet"},
+      "folder size is unavailable during a transfer": {"de":"Ordnergröße ist während einer Übertragung nicht verfügbar"},
+      "bad shortcut path": {"de":"Ungültiger Pfad der Verknüpfung"},
+      "shortcut target is not a folder": {"de":"Ziel der Verknüpfung ist kein Ordner"},
+      "shortcut limit reached": {"de":"Maximale Zahl an Verknüpfungen erreicht"},
+      "shortcut not found": {"de":"Verknüpfung nicht gefunden"},
+      "missing shortcut label": {"de":"Name der Verknüpfung fehlt"},
+      "bad src/dst": {"de":"Ungültige Quelle oder ungültiges Ziel"},
+      "worker stack": {"de":"Vorgang konnte nicht gestartet werden"},
+      "could not start job": {"de":"Vorgang konnte nicht gestartet werden"},
+      "refusing to delete root path": {"de":"Dieser Hauptordner darf nicht gelöscht werden"},
+      "directory delete needs recursive=1": {"de":"Ordner kann so nicht gelöscht werden"},
+      "use Move for transfers between filesystems": {"de":"Nutze „Verschieben“, um auf ein anderes Laufwerk zu wechseln"},
+      "too many selected paths": {"de":"Zu viele Elemente ausgewählt"},
+      "download request is too large": {"de":"Zu viele Elemente für einen Download"},
+      "invalid download selection": {"de":"Ungültige Auswahl für den Download"},
+      "waiting for browser": {"de":"Warten auf den Browser"},
+      "download response overflow": {"de":"Antwort für den Download ist zu groß"},
+      "cancelled before download started": {"de":"Vor dem Start des Downloads abgebrochen"},
+      "download requires GET": {"de":"Ungültige Download-Anfrage"},
+      "missing download id": {"de":"Ungültige Download-Anfrage"},
+      "download request not found or already used": {"de":"Download nicht gefunden oder schon benutzt"},
+      "preparing download": {"de":"Download wird vorbereitet"},
+      "download cancelled": {"de":"Download abgebrochen"},
+      "cancelled": {"de":"Abgebrochen"},
+      "action request is too large": {"de":"Anfrage ist zu groß"},
+      "no such action endpoint": {"de":"Diese Funktion gibt es nicht"},
+      "no such endpoint": {"de":"Diese Funktion gibt es nicht"},
+      "no such search endpoint": {"de":"Diese Suchfunktion gibt es nicht"},
+      "missing search endpoint": {"de":"Diese Suchfunktion gibt es nicht"},
+      "file type is not editable": {"de":"Dieser Dateityp kann nicht bearbeitet werden"},
+      "text file is too large": {"de":"Textdatei ist zu groß"},
+      "text file is too large after newline conversion": {"de":"Textdatei ist nach dem Anpassen der Zeilenenden zu groß"},
+      "text create request is too large": {"de":"Textdatei ist zu groß"},
+      "file changed while it was read": {"de":"Datei wurde beim Lesen verändert"},
+      "file is not valid UTF-8": {"de":"Datei ist kein gültiger UTF-8-Text"},
+      "text file is not valid UTF-8": {"de":"Datei ist kein gültiger UTF-8-Text"},
+      "bad text file path or unsupported extension": {"de":"Ungültiger Pfad oder nicht unterstützte Dateiendung"},
+      "text create failed": {"de":"Textdatei konnte nicht erstellt werden"},
+      "text create parent open failed": {"de":"Ordner für die Textdatei konnte nicht geöffnet werden"},
+      "file already exists": {"de":"Datei existiert bereits"},
+      "bad text save request": {"de":"Ungültige Anfrage zum Speichern"},
+      "text request read failed": {"de":"Text wurde nicht vollständig übertragen"},
+      "file changed since it was opened": {"de":"Datei wurde seit dem Öffnen verändert"},
+      "file changed since it was opened; reload before saving": {"de":"Datei wurde seit dem Öffnen verändert. Lade sie vor dem Speichern neu."},
+      "file changed during save; reload before saving": {"de":"Datei wurde beim Speichern verändert. Lade sie vor dem Speichern neu."},
+      "text save failed": {"de":"Speichern fehlgeschlagen"},
+      "starting integrated archive extractor": {"de":"Entpacken wird gestartet"},
+      "invalid archive status file": {"de":"Statusdatei des Entpackers ist beschädigt"},
+      "archive extraction is already running": {"de":"Es wird bereits ein Archiv entpackt"},
+      "archive prepare body is too large or invalid": {"de":"Ungültige Anfrage zum Entpacken"},
+      "copy the archive to local storage before extracting": {"de":"Kopiere das Archiv vor dem Entpacken auf die PS5 oder ein USB-Laufwerk"},
+      "copy archives to local storage before extracting": {"de":"Kopiere die Archive vor dem Entpacken auf die PS5 oder ein USB-Laufwerk"},
+      "extract to local storage, then copy the completed folder to SMB": {"de":"Entpacke zuerst auf die PS5 und kopiere den fertigen Ordner dann auf den SMB-Server"},
+      "bad archive request fields {a}": {"de":"Ungültige Angaben zum Entpacken ({a})"},
+      "archive source is not a file": {"de":"Das Archiv ist keine Datei"},
+      "archive source is not a regular local file": {"de":"Das Archiv ist keine normale lokale Datei"},
+      "archive destination already exists": {"de":"Zielordner existiert bereits"},
+      "archive extraction started": {"de":"Entpacken gestartet"},
+      "integrated archive support is disabled": {"de":"Entpacken ist in dieser Version nicht enthalten"},
+      "invalid archive batch fields": {"de":"Ungültige Angaben zum Entpacken"},
+      "archive batch paths must be within local allowed roots": {"de":"Archive und Ziele müssen auf der PS5 oder einem USB-Laufwerk liegen"},
+      "archive batch contains duplicate destinations": {"de":"Mehrere Archive haben dasselbe Ziel"},
+      "archive batch cancellation could not be journaled; current extraction asked to stop": {"de":"Abbruch konnte nicht gespeichert werden, das laufende Entpacken wird trotzdem beendet"},
+      "failed to read log buffer": {"de":"Protokoll konnte nicht gelesen werden"},
+      "not found": {"de":"Nicht gefunden"},
+      "method not allowed": {"de":"Nicht erlaubt"},
+      "bad request": {"de":"Ungültige Anfrage"},
+      "forbidden": {"de":"Nicht erlaubt"},
+      "invalid or overlong URL path": {"de":"Ungültiger oder zu langer Pfad"},
+      "URL path too long": {"de":"Pfad ist zu lang"},
+      "failed to preallocate archive output: {reason}": {"de":"Platz zum Entpacken konnte nicht reserviert werden: {reason}"},
+      "failed to inspect destination free space": {"de":"Freier Platz am Ziel konnte nicht ermittelt werden"},
+      "not enough free space for {n} extraction: need {a} bytes, available {b} bytes": {"de":"Nicht genug freier Platz zum Entpacken ({n}): {a} Bytes nötig, {b} Bytes frei"},
+      "failed to checkpoint extracted file": {"de":"Entpackte Datei konnte nicht gesichert werden"},
+      "failed to read {path}": {"de":"Lesen fehlgeschlagen: {path}"},
+      "archive job path is outside allowed roots": {"de":"Pfad liegt außerhalb der erlaubten Ordner"},
+      "archive job is missing source or destination": {"de":"Archiv oder Ziel fehlt"},
+      "fatal extraction error": {"de":"Schwerer Fehler beim Entpacken"},
+      "checksum or password error": {"de":"Falsches Passwort oder beschädigtes Archiv"},
+      "archive lock error": {"de":"Archiv ist gesperrt"},
+      "write error": {"de":"Schreibfehler"},
+      "open error": {"de":"Datei konnte nicht geöffnet werden"},
+      "read error": {"de":"Lesefehler"},
+      "bad command or config": {"de":"Ungültige Einstellung"},
+      "file create error": {"de":"Datei konnte nicht angelegt werden"},
+      "no files extracted": {"de":"Keine Dateien entpackt"},
+      "bad password": {"de":"Falsches Passwort"},
+      "bad archive": {"de":"Archiv ist beschädigt"},
+      "user break": {"de":"Vom Benutzer abgebrochen"},
+      "unknown error": {"de":"Unbekannter Fehler"},
+      "bad RAR password or checksum error": {"de":"Falsches RAR-Passwort oder beschädigtes Archiv"},
+      "RAR password required or archive checksum error": {"de":"RAR-Passwort nötig oder Archiv beschädigt"},
+      "RAR extraction aborted; check password and multipart volumes": {"de":"RAR-Entpacken abgebrochen. Prüfe Passwort und alle Teilarchive."},
+      "RAR password required or next multipart volume is missing": {"de":"RAR-Passwort nötig oder das nächste Teilarchiv fehlt"},
+      "RAR open/read error; check that every multipart volume is present next to the .rar": {"de":"RAR-Lesefehler. Prüfe, ob alle Teilarchive neben der .rar-Datei liegen."},
+      "failed to stat zip archive: {path}": {"de":"ZIP-Archiv nicht lesbar: {path}"},
+      "failed to stat volume: {path}": {"de":"Teilarchiv nicht lesbar: {path}"},
+      "failed to open volume: {path}": {"de":"Teilarchiv konnte nicht geöffnet werden: {path}"},
+      "failed to read zip end of central directory": {"de":"ZIP-Archiv ist beschädigt"},
+      "zip end of central directory not found": {"de":"ZIP-Archiv ist beschädigt oder unvollständig"},
+      "zip64 locator missing": {"de":"ZIP-Archiv ist beschädigt"},
+      "zip64 end of central directory missing": {"de":"ZIP-Archiv ist beschädigt"},
+      "bad zip central directory size": {"de":"ZIP-Archiv ist beschädigt"},
+      "zip central directory is truncated": {"de":"ZIP-Archiv ist unvollständig"},
+      "zip central directory is outside archive": {"de":"ZIP-Archiv ist beschädigt"},
+      "bad zip central directory entry": {"de":"ZIP-Archiv ist beschädigt"},
+      "zip member path length is unsupported": {"de":"Ein Pfad im ZIP-Archiv ist zu lang"},
+      "zip central directory entry is truncated": {"de":"ZIP-Archiv ist unvollständig"},
+      "failed to read zip file name": {"de":"ZIP-Archiv konnte nicht gelesen werden"},
+      "failed to read zip extra data": {"de":"ZIP-Archiv konnte nicht gelesen werden"},
+      "bad or missing zip64 extra data": {"de":"ZIP-Archiv ist beschädigt"},
+      "unsafe zip member path: {path}": {"de":"Unzulässiger Pfad im ZIP-Archiv: {path}"},
+      "bad zip local file header signature": {"de":"ZIP-Archiv ist beschädigt"},
+      "zip local file header is outside archive": {"de":"ZIP-Archiv ist beschädigt"},
+      "failed to seek stored zip data": {"de":"ZIP-Archiv konnte nicht gelesen werden"},
+      "failed to read stored zip data": {"de":"ZIP-Archiv konnte nicht gelesen werden"},
+      "failed to write extracted zip file": {"de":"Entpackte Datei konnte nicht geschrieben werden"},
+      "stored zip size mismatch": {"de":"ZIP-Archiv ist beschädigt"},
+      "zip checksum or password error": {"de":"Falsches Passwort oder beschädigtes ZIP-Archiv"},
+      "zip deflate init failed": {"de":"ZIP-Entpacker konnte nicht gestartet werden"},
+      "failed to seek deflated zip data": {"de":"ZIP-Archiv konnte nicht gelesen werden"},
+      "failed to read deflated zip data": {"de":"ZIP-Archiv konnte nicht gelesen werden"},
+      "deflated zip size exceeds header": {"de":"ZIP-Archiv ist beschädigt"},
+      "zip deflate or password error": {"de":"Falsches Passwort oder beschädigtes ZIP-Archiv"},
+      "zip deflate ended unexpectedly": {"de":"ZIP-Archiv ist unvollständig"},
+      "deflated zip size mismatch": {"de":"ZIP-Archiv ist beschädigt"},
+      "failed to create zip directory: {path}": {"de":"Ordner konnte nicht angelegt werden: {path}"},
+      "zip AES encryption is not supported yet": {"de":"AES-verschlüsselte ZIP-Archive werden hier nicht unterstützt"},
+      "zip entry needs a password": {"de":"Dieses ZIP-Archiv braucht ein Passwort"},
+      "unsupported zip compression method {n}": {"de":"ZIP-Kompressionsart {n} wird nicht unterstützt"},
+      "zip entry data is outside archive": {"de":"ZIP-Archiv ist beschädigt"},
+      "bad encrypted zip entry": {"de":"Verschlüsselter Eintrag im ZIP-Archiv ist beschädigt"},
+      "failed to read encrypted zip header": {"de":"ZIP-Archiv konnte nicht gelesen werden"},
+      "bad zip password": {"de":"Falsches ZIP-Passwort"},
+      "encrypted zip entry data is outside archive": {"de":"ZIP-Archiv ist beschädigt"},
+      "failed to create zip output directory": {"de":"Zielordner konnte nicht angelegt werden"},
+      "failed to create zip output file": {"de":"Zieldatei konnte nicht angelegt werden"},
+      "failed to close zip output file": {"de":"Zieldatei konnte nicht fertig geschrieben werden"},
+      "failed to create zip destination": {"de":"Zielordner konnte nicht angelegt werden"},
+      "zip has too many entries": {"de":"ZIP-Archiv enthält zu viele Dateien"},
+      "zip uncompressed size is too large": {"de":"ZIP-Archiv ist entpackt zu groß"},
+      "7z has too many entries: {n}": {"de":"7z-Archiv enthält zu viele Dateien: {n}"},
+      "7z has {n} entries without known sizes": {"de":"7z-Archiv enthält {n} Einträge ohne Größenangabe"},
+      "7z expansion ratio too high: {a} bytes from {b} bytes": {"de":"7z-Archiv ist verdächtig stark komprimiert: {a} Bytes aus {b} Bytes"},
+      "unsupported archive type": {"de":"Dieses Archivformat wird nicht unterstützt"},
+      "invalid active archive marker": {"de":"Gespeicherter Stand des Entpackens ist beschädigt"},
+      "truncated active archive marker": {"de":"Gespeicherter Stand des Entpackens ist beschädigt"},
+      "invalid active archive field": {"de":"Gespeicherter Stand des Entpackens ist beschädigt"},
+      "invalid active archive identity": {"de":"Gespeicherter Stand des Entpackens ist beschädigt"},
+      "unknown active archive field": {"de":"Gespeicherter Stand des Entpackens ist beschädigt"},
+      "duplicate active archive field": {"de":"Gespeicherter Stand des Entpackens ist beschädigt"},
+      "active archive paths or identity are invalid": {"de":"Gespeicherter Stand des Entpackens ist beschädigt"},
+      "cannot verify active archive staging identity": {"de":"Zwischenordner konnte nicht geprüft werden"},
+      "active archive staging identity changed; retained for inspection": {"de":"Zwischenordner wurde verändert und bleibt zur Prüfung erhalten"},
+      "active archive configuration changed; retained for inspection": {"de":"Einstellungen wurden verändert, Daten bleiben zur Prüfung erhalten"},
+      "checking and syncing extracted files": {"de":"Entpackte Dateien werden geprüft und gesichert"},
+      "archive finalization: {reason}": {"de":"Abschluss des Entpackens: {reason}"},
+      "archive extraction failed": {"de":"Entpacken fehlgeschlagen"},
+      "partial extraction cleaned": {"de":"Unvollständige Daten wurden entfernt"},
+      "partial extraction cleanup failed": {"de":"Unvollständige Daten konnten nicht entfernt werden"},
+      "renaming staging directory": {"de":"Ordner wird fertiggestellt"},
+      "destination appeared before finalize": {"de":"Das Ziel wurde in der Zwischenzeit angelegt"},
+      "failed to finalize extraction": {"de":"Entpacken konnte nicht abgeschlossen werden"},
+      "merge requires a stable request identity": {"de":"Zusammenführen ist mit dieser Anfrage nicht möglich"},
+      "publishing merged archive: {reason}": {"de":"Archiv wird übernommen: {reason}"},
+      "checking complete staged output before merge": {"de":"Entpackte Daten werden vor dem Zusammenführen geprüft"},
+      "merge stopped; complete published entries retained, unattempted originals preserved": {"de":"Zusammenführen abgebrochen. Fertige Dateien bleiben, alle anderen sind unverändert."},
+      "archive merge cancelled: {reason}": {"de":"Zusammenführen abgebrochen: {reason}"},
+      "archive merge failed: {reason}": {"de":"Zusammenführen fehlgeschlagen: {reason}"},
+      "source archive is not a regular file": {"de":"Das Archiv ist keine normale Datei"},
+      "failed to create destination parent": {"de":"Übergeordneter Zielordner konnte nicht angelegt werden"},
+      "failed to select private staging on destination filesystem": {"de":"Zwischenordner am Ziel konnte nicht angelegt werden"},
+      "failed to create staging directory": {"de":"Zwischenordner konnte nicht angelegt werden"},
+      "staging path already exists": {"de":"Zwischenordner existiert bereits"},
+      "previous archive job interrupted": {"de":"Vorheriges Entpacken wurde unterbrochen"},
+      "previous archive job was interrupted; inspect logs and any staging folder recorded in the previous status before cleanup": {"de":"Vorheriges Entpacken wurde unterbrochen. Prüfe Protokolle und Zwischenordner, bevor du aufräumst."},
+      "published archive could not be verified and synced": {"de":"Entpackte Daten konnten nicht geprüft werden"},
+      "completed archive staging directory is missing; retained for inspection": {"de":"Der Ordner mit den entpackten Daten fehlt"},
+      "published archive helper result could not be verified: {reason}": {"de":"Ergebnis des Entpackens konnte nicht geprüft werden: {reason}"},
+      "archive service unavailable: {reason}": {"de":"Entpacker nicht verfügbar: {reason}"},
+      "archive service connection uncertain; retain private stage ({reason})": {"de":"Verbindung zum Entpacker unterbrochen, Zwischenordner bleibt erhalten ({reason})"},
+      "Archive contains an unsafe path": {"de":"Das Archiv enthält einen unzulässigen Pfad"},
+      "Archive extraction failed": {"de":"Entpacken fehlgeschlagen"},
+      "Archive password is incorrect": {"de":"Falsches Archiv-Passwort"},
+      "Archive password is required": {"de":"Dieses Archiv braucht ein Passwort"},
+      "Cannot create extracted file": {"de":"Entpackte Datei konnte nicht angelegt werden"},
+      "Cannot create extraction directory": {"de":"Zielordner konnte nicht angelegt werden"},
+      "Cannot initialize archive codecs": {"de":"Entpacker konnte nicht gestartet werden"},
+      "Not enough free space for extraction": {"de":"Nicht genug freier Platz zum Entpacken"},
+      "Path or password is not valid UTF-8": {"de":"Pfad oder Passwort enthält ungültige Zeichen"},
+      "queued": {"de":"wartet"},
+      "starting": {"de":"startet"},
+      "submitting": {"de":"wird übergeben"},
+      "accepted": {"de":"angenommen"},
+      "completed_with_errors": {"de":"mit Fehlern beendet"},
+      "error": {"de":"Fehler"},
+      "idle": {"de":"nichts aktiv"},
+      "running": {"de":"läuft"},
+      "done": {"de":"fertig"},
+      "interrupted": {"de":"unterbrochen"},
+      "cancelling": {"de":"wird abgebrochen"},
+      "system": {"de":"System"},
+      "multi-root": {"de":"alle Laufwerke"},
+      "indexing": {"de":"wird indiziert"},
+      "stale": {"de":"veraltet"},
+      "truncated": {"de":"unvollständig"},
+      "{reason} at {abs}": {"de":"{reason} ({abs})"},
+    };
+
+    const LANG_STORAGE_KEY = 'bfpilot:lang:v1';
+    const SUPPORTED_LANGS = ['en', 'de'];
+
+    function readSavedLang() {
+      try {
+        const saved = localStorage.getItem(LANG_STORAGE_KEY);
+        return SUPPORTED_LANGS.indexOf(saved) >= 0 ? saved : '';
+      } catch (err) {
+        return '';
+      }
+    }
+
+    let CUR_LANG = readSavedLang() || 'en';
+
+    function T(s) {
+      if (CUR_LANG === 'en' || typeof s !== 'string') return s;
+      const entry = I18N[s];
+      return entry && entry[CUR_LANG] ? entry[CUR_LANG] : s;
+    }
+
+    const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+    let serverPatterns = null;
+    function getServerPatterns() {
+      if (!serverPatterns) {
+        serverPatterns = Object.keys(SERVER_TEXT).filter((key) => key.includes('{')).map((key) => {
+          const names = [];
+          const source = key.split(/(\{[a-z]+\})/).map((part) => {
+            if (!/^\{[a-z]+\}$/.test(part)) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            names.push(part.slice(1, -1));
+            return part === '{abs}' ? '(\\/[\\s\\S]*)' : part === '{path}' ? '([\\s\\S]+)' : '([\\s\\S]+?)';
+          }).join('');
+          return { key, names, regex: new RegExp('^' + source + '$') };
+        });
+      }
+      return serverPatterns;
+    }
+
+    /* Translates a message from the PS5 side: whole text, known prefix ("mkdir: ..."), or
+       a pattern with values in it. Unknown parts stay as they are. */
+    function translateMessage(text, depth) {
+      if (CUR_LANG === 'en' || typeof text !== 'string' || !text || depth > 4) return text;
+      if (has(I18N, text)) return T(text);
+      if (has(SERVER_TEXT, text)) return SERVER_TEXT[text][CUR_LANG] || text;
+      const next = (depth || 0) + 1;
+      const match = /^([^:\n]{2,24}: )([\s\S]*)$/.exec(text);
+      if (match && has(I18N, match[1])) return T(match[1]) + translateMessage(match[2], next);
+      for (const pattern of getServerPatterns()) {
+        const found = pattern.regex.exec(text);
+        if (!found) continue;
+        return SERVER_TEXT[pattern.key][CUR_LANG].replace(/\{([a-z]+)\}/g, (whole, name) => {
+          const value = found[pattern.names.indexOf(name) + 1];
+          return name === 'reason' ? translateMessage(value, next) : value;
+        });
+      }
+      return text;
+    }
+
+    /* Which dictionary key does this value stand for? Only values we translated ourselves are
+       managed: if the app changes the value later (status text, titles ...), that change stays. */
+    function managedSource(elm, current, srcKey, outKey, known) {
+      const data = elm.dataset;
+      if (!data) return '';
+      if (data[srcKey] === undefined) {
+        data[srcKey] = current && known(current) ? current : '';
+      } else if (data[srcKey] && current !== data[srcKey] && current !== data[outKey]) {
+        data[srcKey] = current && known(current) ? current : '';
+      }
+      return data[srcKey];
+    }
+
+    function applyI18n(root) {
+      const scope = root || document.body;
+      const knownText = (text) => Boolean(I18N[text]);
+      const targets = [];
+      const stack = [scope];
+      while (stack.length) {
+        const current = stack.pop();
+        /* Never translate file/folder names shown in the list. */
+        if (current.classList && current.classList.contains('virtual-scroller')) continue;
+        const children = current.children ? Array.from(current.children) : [];
+        if (!children.length) {
+          const text = (current.textContent || '').trim();
+          if (managedSource(current, text, 'i18nSrc', 'i18nOut', knownText)) targets.push(current);
+        } else {
+          for (const child of children) stack.push(child);
+        }
+        if (current.hasAttribute) {
+          for (const [attr, srcKey, outKey] of [
+            ['placeholder', 'i18nPh', 'i18nPhOut'],
+            ['title', 'i18nTitle', 'i18nTitleOut'],
+            ['aria-label', 'i18nAria', 'i18nAriaOut']
+          ]) {
+            if (!current.hasAttribute(attr)) continue;
+            const source = managedSource(current, current.getAttribute(attr), srcKey, outKey, knownText);
+            if (source) {
+              const out = T(source);
+              current.setAttribute(attr, out);
+              current.dataset[outKey] = out;
+            }
+          }
+        }
+      }
+      targets.forEach((elm) => {
+        const out = T(elm.dataset.i18nSrc);
+        elm.textContent = out;
+        elm.dataset.i18nOut = out;
+      });
+      /* Text that sits next to child elements (labels around inputs, key hints). */
+      const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+      const textNodes = [];
+      while (walker.nextNode()) textNodes.push(walker.currentNode);
+      textNodes.forEach((node) => {
+        const parent = node.parentElement;
+        if (!parent || !parent.children.length) return;
+        if (/^(SCRIPT|STYLE|TEXTAREA|OPTION)$/.test(parent.tagName)) return;
+        if (parent.closest('.virtual-scroller')) return;
+        const trimmed = node.textContent.trim();
+        if (node.i18nSrc === undefined) {
+          node.i18nSrc = trimmed && I18N[trimmed] ? trimmed : '';
+        } else if (node.i18nSrc && trimmed !== node.i18nSrc && trimmed !== node.i18nOut) {
+          node.i18nSrc = trimmed && I18N[trimmed] ? trimmed : '';
+        }
+        if (!node.i18nSrc) return;
+        const lead = node.textContent.match(/^\s*/)[0];
+        const trail = node.textContent.match(/\s*$/)[0];
+        node.i18nOut = T(node.i18nSrc);
+        node.textContent = lead + node.i18nOut + trail;
+      });
+      const htmlTag = document.documentElement;
+      if (htmlTag) htmlTag.lang = CUR_LANG;
+    }
+
+    /* Re-translate content that the UI renders later (lists, dialogs, toasts). */
+    let i18nObserver = null;
+    let i18nTimer = 0;
+    function startI18nObserver() {
+      if (i18nObserver || typeof MutationObserver === 'undefined') return;
+      const options = { childList: true, subtree: true };
+      i18nObserver = new MutationObserver(() => {
+        if (CUR_LANG === 'en' || i18nTimer) return;
+        i18nTimer = setTimeout(() => {
+          i18nTimer = 0;
+          i18nObserver.disconnect();
+          try { applyI18n(document.body); } finally { i18nObserver.observe(document.body, options); }
+        }, 120);
+      });
+      i18nObserver.observe(document.body, options);
+    }
+
+    function markLangMenu(choice) {
+      document.querySelectorAll('.lang-menu button').forEach((button) => {
+        button.classList.toggle('active', button.dataset.lang === choice);
+      });
+    }
+
+    function setLang(choice) {
+      if (SUPPORTED_LANGS.indexOf(choice) < 0) choice = 'en';
+      try { localStorage.setItem(LANG_STORAGE_KEY, choice); } catch (err) {}
+      CUR_LANG = choice;
+      applyI18n(document.body);
+      /* texts the app sets itself are re-rendered, not translated in place */
+      const statusBox = el('status');
+      if (statusBox && statusBox.dataset.state) {
+        statusBox.querySelector('span:last-child').textContent =
+          formatText(statusBox.dataset.state === 'ready' ? 'Ready' : 'Offline');
+      }
+      const buildBox = el('build');
+      if (buildBox && buildBox.dataset.tag) buildBox.textContent = buildBox.dataset.tag + formatText(' / port 5905');
+      if (typeof renderPlaces === 'function') renderPlaces();
+      if (typeof drawList === 'function' && state.entries) drawList();
+      if (typeof updateSelection === 'function') updateSelection();
+      if (typeof refreshSearchStatus === 'function') refreshSearchStatus(true);
+      markLangMenu(CUR_LANG);
+    }
+
     function formatText(value, parameters) {
+      if (typeof value === 'string') value = T(value);
       if (!parameters || typeof value !== 'string') return value;
       return value.replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (match, key) =>
         Object.prototype.hasOwnProperty.call(parameters, key) ? String(parameters[key]) : match);
@@ -1531,11 +2597,11 @@
       focusedIndex: 0,
       entries: [],
       places: [
-        { label: formatText('Root'), path: '/', kind: 'root' },
-        { label: formatText('Homebrew'), path: '/data/homebrew', kind: 'homebrew' },
-        { label: formatText('Mounts'), path: '/mnt', kind: 'mounts' },
-        { label: formatText('User'), path: '/user', kind: 'user' },
-        { label: formatText('Data'), path: '/data', kind: 'internal' }
+        { label: 'Root', path: '/', kind: 'root' },
+        { label: 'Homebrew', path: '/data/homebrew', kind: 'homebrew' },
+        { label: 'Mounts', path: '/mnt', kind: 'mounts' },
+        { label: 'User', path: '/user', kind: 'user' },
+        { label: 'Data', path: '/data', kind: 'internal' }
       ],
       selected: new Set(),
       detailToken: 0,
@@ -1779,7 +2845,7 @@
 
     function toast(message, kind) {
       const box = el('toast');
-      box.textContent = message;
+      box.textContent = translateMessage(message);
       box.className = 'toast show ' + (kind || '');
       clearTimeout(box._timer);
       box._timer = setTimeout(() => {
@@ -2010,7 +3076,7 @@
       } else {
         button.textContent = path;
       }
-      button.title = (place.label ? place.label + ' | ' : '') + path;
+      button.title = (place.label ? formatText(place.label) + ' | ' : '') + path;
       button.addEventListener('click', () => {
         el('target-path').value = path;
       });
@@ -2061,11 +3127,11 @@
         });
       } catch (err) {
         state.places = [
-          { label: formatText('Root'), path: '/', kind: 'root' },
-          { label: formatText('Homebrew'), path: '/data/homebrew', kind: 'homebrew' },
-          { label: formatText('Mounts'), path: '/mnt', kind: 'mounts' },
-          { label: formatText('User'), path: '/user', kind: 'user' },
-          { label: formatText('Data'), path: '/data', kind: 'internal' }
+          { label: 'Root', path: '/', kind: 'root' },
+          { label: 'Homebrew', path: '/data/homebrew', kind: 'homebrew' },
+          { label: 'Mounts', path: '/mnt', kind: 'mounts' },
+          { label: 'User', path: '/user', kind: 'user' },
+          { label: 'Data', path: '/data', kind: 'internal' }
         ];
         if (!quiet) toast('places: ' + err.message, 'err');
       }
@@ -2122,7 +3188,7 @@
         closeSmbConnections();
         await refreshPlaces(false);
         await openPath('/smb/' + saved.id);
-      } catch (err) { el('smb-message').textContent = err.message; }
+      } catch (err) { el('smb-message').textContent = translateMessage(err.message); }
       finally { fields.password = ''; el('smb-save').disabled = false; }
     }
 
@@ -2255,7 +3321,7 @@
         parts.push(shortSize(copied) + ' / ' + shortSize(total));
         parts.push(pct.toFixed(1) + '%');
       } else if (job.busy) {
-        parts.push(job.current || formatText('Preparing'));
+        parts.push(translateMessage(job.current) || formatText('Preparing'));
       }
 
       if (known && totalFiles > 0) {
@@ -2278,8 +3344,8 @@
       if (failedFiles > 0) parts.push(failedFiles + formatText(' failed'));
       if (job.cancelling) parts.push(formatText('Cancelling...'));
 
-      if (job.current && (total > 0 || !known)) parts.push(displayFsText(job.current));
-      if (!parts.length) return job.error || formatText('Done');
+      if (job.current && (total > 0 || !known)) parts.push(translateMessage(displayFsText(job.current)));
+      if (!parts.length) return translateMessage(job.error) || formatText('Done');
       return parts.join(' | ');
     }
 
@@ -2368,8 +3434,8 @@
       if (job.filesDone || job.totalFiles) {
         parts.push(Number(job.filesDone || 0) + ' / ' + Number(job.totalFiles || 0) + formatText(' files'));
       }
-      if (job.current) parts.push(displayFsText(job.current));
-      if (job.error) parts.push(displayFsText(job.error));
+      if (job.current) parts.push(translateMessage(displayFsText(job.current)));
+      if (job.error) parts.push(translateMessage(displayFsText(job.error)));
       return parts.join(' | ');
     }
 
@@ -2531,7 +3597,7 @@
           [formatText('Path'), displayFsText(path)]
         ];
         renderDetail(displayFsText(entry.name), rows,
-          formatText('Could not calculate folder size: ') + err.message);
+          formatText('Could not calculate folder size: ') + translateMessage(err.message));
       }
     }
 
@@ -2970,18 +4036,18 @@
       }
       const parts = [Number(status.entries || 0).toLocaleString() +
         (status.running ? formatText(' seen') : formatText(' indexed'))];
-      parts.push(system ? 'system' : 'multi-root');
-      if (status.running) parts.push('indexing');
+      parts.push(translateMessage(system ? 'system' : 'multi-root'));
+      if (status.running) parts.push(translateMessage('indexing'));
       if (status.rootsSucceeded || status.rootsTried) {
         parts.push(formatText('roots ') + Number(status.rootsSucceeded || 0) + '/' +
           Number(status.rootsTried || status.rootsSucceeded || 0));
       }
       if (status.rootsFailed > 0) parts.push(status.rootsFailed + formatText(' root fails'));
-      if (status.stale) parts.push('stale');
-      if (status.truncated) parts.push('truncated');
+      if (status.stale) parts.push(translateMessage('stale'));
+      if (status.truncated) parts.push(translateMessage('truncated'));
       if (status.elapsedMs > 0) parts.push((Number(status.elapsedMs) / 1000).toFixed(1) + 's');
       if (status.lastQueryMs > 0) parts.push(formatText('query ') + Number(status.lastQueryMs).toFixed(0) + 'ms');
-      if (status.error) parts.push(status.error);
+      if (status.error) parts.push(translateMessage(status.error));
       return parts.join(' | ');
     }
 
@@ -3418,7 +4484,7 @@
         }
         pollJob();
         const done = await waitDownloadIdle(data.id);
-        if (done.error && !state.downloadQueue.cancelled) throw new Error(done.error + (individual ? formatText('. Allow multiple downloads in your browser and retry.') : ''));
+        if (done.error && !state.downloadQueue.cancelled) throw new Error(translateMessage(done.error) + (individual ? formatText('. Allow multiple downloads in your browser and retry.') : ''));
        }
        toast(state.downloadQueue.cancelled ? formatText('Download queue cancelled') :
          individual ? groups.length + formatText(' downloads sent to browser') : formatText('Download sent to browser'), 'ok');
@@ -3431,7 +4497,7 @@
     }
 
     function pkgProgressText(status) {
-      const parts = [formatText(status.message || status.state || 'PKG installation')];
+      const parts = [translateMessage(status.message || status.state || 'PKG installation')];
       const count = Number(status.packageCount || 0);
       if (count > 0) {
         parts.push(Number(status.submitted || 0) + '/' + count + formatText(' submitted'));
@@ -3468,7 +4534,7 @@
           if (failed || accepted) {
             clearInterval(state.pkgTimer);
             state.pkgTimer = 0;
-            toast(failed ? (formatText('PKG install: ') + formatText(status.message || status.resultHex || 'failed')) :
+            toast(failed ? (formatText('PKG install: ') + translateMessage(status.message || status.resultHex || 'failed')) :
               formatText('PKG queue accepted by AppInst; watch PS5 notifications'),
               failed ? 'err' : 'ok');
             state.jobHideTimer = setTimeout(() => {
@@ -3541,7 +4607,7 @@
       for (const [label, value] of lines) {
         if (value === undefined || value === null || value === '') continue;
         const p = document.createElement('p'), strong = document.createElement('strong');
-        strong.textContent = label + ': '; p.append(strong, document.createTextNode(String(value)));box.append(p);
+        strong.textContent = formatText(label) + ': '; p.append(strong, document.createTextNode(translateMessage(String(value))));box.append(p);
       }
     }
     function showOperationResults() {
@@ -3626,7 +4692,7 @@
           row.append(source, target, result);
           el('archive-results').append(row);
         });
-      } catch (err) { el('archive-message').textContent = err.message; }
+      } catch (err) { el('archive-message').textContent = translateMessage(err.message); }
     }
     function renderArchiveBatch(batch) {
       const active = ['prepared', 'running', 'recovering'].includes(batch.state);
@@ -3676,7 +4742,7 @@
             if (!quiet) toast(text, batch.failed || batch.state === 'error' ? 'err' : 'ok');
           }
         } catch (err) {
-          if (epoch === archivePollEpoch) el('job-text').textContent = formatText('Waiting for archive status...') + ' ' + err.message;
+          if (epoch === archivePollEpoch) el('job-text').textContent = formatText('Waiting for archive status...') + ' ' + translateMessage(err.message);
         } finally { inFlight = false; }
       }
       state.archiveTimer = setInterval(tick, 1000);
@@ -3737,7 +4803,7 @@
         el('archive-password').value = '';
         el('archive-form').hidden = true;
         pollArchiveBatch(accepted.id);
-      } catch (err) { el('archive-message').textContent = err.message; }
+      } catch (err) { el('archive-message').textContent = translateMessage(err.message); }
       finally { el('archive-start').disabled = false; }
     }
     async function extractSelected() {
@@ -3753,7 +4819,7 @@
       archiveSelection = entries.map(entry => ({ name: entry.name, path: entryPath(entry) }));
       archiveReturnFocus = document.activeElement;
       el('archive-title').textContent = formatText('Extract archives');
-      el('archive-selection').textContent = formatText('{count} archives selected', { count: entries.length }) + ': ' +
+      el('archive-selection').textContent = formatText(entries.length === 1 ? '1 archive selected' : '{count} archives selected', { count: entries.length }) + ': ' +
         entries.slice(0, 6).map(entry => displayFsText(entry.name)).join(', ') + (entries.length > 6 ? '…' : '');
       el('archive-destination').value = cleanPath(el('target-path').value || '/data');
       el('archive-mode').value = 'separate'; el('archive-merge').checked = false;
@@ -3995,7 +5061,7 @@
             clearInterval(state.jobTimer);
             state.jobTimer = 0;
             box.classList.remove('show');
-            toast(formatText('Lost job status: ') + err.message, 'err');
+            toast(formatText('Lost job status: ') + translateMessage(err.message), 'err');
           }
         }
       }, 500);
@@ -4188,7 +5254,7 @@
         .catch(err => {
           toast('PKG Info: ' + err.message, 'err');
           el('pkg-modal-title').textContent = baseName(path);
-          el('pkg-modal-fields').textContent = formatText('Could not load package details: ') + err.message;
+          el('pkg-modal-fields').textContent = formatText('Could not load package details: ') + translateMessage(err.message);
         });
     }
 
@@ -4319,7 +5385,7 @@
           el('editor-textarea').focus();
         })
         .catch(err => {
-          toast(formatText('Failed to load file: ') + err.message, 'err');
+          toast(formatText('Failed to load file: ') + translateMessage(err.message), 'err');
           el('editor-overlay').style.display = 'none';
         });
     }
@@ -4540,6 +5606,16 @@
     }
 
     async function boot() {
+      applyI18n(document.body);
+      startI18nObserver();
+      document.querySelectorAll('.lang-menu button').forEach((button) => {
+        button.addEventListener('click', () => {
+          setLang(button.dataset.lang);
+          const picker = el('lang-picker');
+          if (picker) picker.open = false;
+        });
+      });
+      markLangMenu(CUR_LANG);
       document.addEventListener('visibilitychange', () => {
         lastPadButtons = {};
         if (!document.hidden) reconcileArchiveView();
@@ -4572,7 +5648,7 @@
             lc.textContent = t || formatText('Live log buffer is empty.');
             if (autoScroll) lc.scrollTop = lc.scrollHeight;
           } catch (err) {
-            lc.textContent = formatText('Error reading live logs: ') + err.message;
+            lc.textContent = formatText('Error reading live logs: ') + translateMessage(err.message);
           }
           return;
         }
@@ -4626,7 +5702,7 @@
             }
             lc.textContent = combinedText || formatText('Failed to parse error history.');
           } catch (err) {
-            lc.textContent = formatText('Error loading error history: ') + err.message;
+            lc.textContent = formatText('Error loading error history: ') + translateMessage(err.message);
           }
           return;
         }
@@ -4651,7 +5727,7 @@
           lc.textContent = t || formatText('No logs found.');
           if (autoScroll) lc.scrollTop = lc.scrollHeight;
         } catch (err) {
-          lc.textContent = `Error loading log: ` + err.message;
+          lc.textContent = translateMessage('Error loading log: ' + err.message);
         }
       }
 
@@ -4830,7 +5906,7 @@
           closeSmbConnections();
           await refreshPlaces(false);
           if (state.path === '/smb/' + id || state.path.startsWith('/smb/' + id + '/')) await openPath('/smb');
-        } catch (err) { el('smb-message').textContent = err.message; }
+        } catch (err) { el('smb-message').textContent = translateMessage(err.message); }
       });
       el('load-payload').addEventListener('click', loadPayloadSelected);
       el('install-pkg').addEventListener('click', () => installSelectedPkgs());
@@ -4874,7 +5950,7 @@
       el('archive-stop').addEventListener('click', async () => {
         el('archive-stop').disabled = true;
         try { await api('/api/fs/job/cancel'); }
-        catch (err) { el('archive-message').textContent = err.message; el('archive-stop').disabled = false; }
+        catch (err) { el('archive-message').textContent = translateMessage(err.message); el('archive-stop').disabled = false; }
       });
       el('job-results').addEventListener('click', showOperationResults);
       el('results-close').addEventListener('click', closeOperationResults);
@@ -5114,9 +6190,12 @@
       api('/api/status').then((info) => {
         const status = el('status');
         status.classList.add('ready');
+        status.dataset.state = 'ready';
         status.querySelector('span:last-child').textContent = formatText('Ready');
+        el('build').dataset.tag = info.tag || 'bfpilot';
         el('build').textContent = (info.tag || 'bfpilot') + formatText(' / port 5905');
       }).catch(() => {
+        el('status').dataset.state = 'offline';
         el('status').querySelector('span:last-child').textContent = formatText('Offline');
       });
 
