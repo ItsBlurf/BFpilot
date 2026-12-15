@@ -192,6 +192,13 @@ pkg_worker(void *argument) {
 
   for(size_t i = 0; i < job->count; i++) {
     memset(&last_submit, 0, sizeof(last_submit));
+    /* Name the package being worked on, AppInst may take a while. */
+    (void)write_status("submitting", job->items[i].path,
+                       "waiting for AppInst to accept this package",
+                       job->items[i].info.content_id,
+                       job->items[i].info.title_id, job->count,
+                       submitted_count, failed_count, job->total_bytes,
+                       (unsigned int)((i * 100U) / job->count), NULL, 0);
     char validation_error[256];
     bfpilot_pkg_file_info_t current;
     if(bfpilot_pkg_file_validate(job->items[i].path, &current,

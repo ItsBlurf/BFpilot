@@ -7,6 +7,9 @@
  * process, acquires the firmware-appropriate identity before Initialize, and
  * performs only serialized InstallByPackage calls. It is a build input, never
  * a separately distributed payload.
+ *
+ * The call into AppInst can block for a long time. It runs on its own thread so
+ * that PING and STOP are still answered and a stuck worker can be replaced.
  */
 
 #include <arpa/inet.h>
@@ -32,7 +35,7 @@
 #include "firmware.h"
 
 #define PKG_WORKER_PORT 9041
-#define PKG_WORKER_PROTOCOL "BFPKG/2"
+#define PKG_WORKER_PROTOCOL "BFPKG/3"
 #define PKG_PATH_CAPACITY 1040
 #define INIT_TIMEOUT_SECONDS 10
 #define INIT_TIMEOUT_SENTINEL (-0xDEAD)
@@ -247,6 +250,58 @@ install_uri(char *text, char content_id[48]) {
   return install_metadata(uri, cid, name, content_id);
 }
 
+/* One install at a time; g_install_busy guards g_install_request. */
+static atomic_int g_install_busy;
+static char g_install_request[PKG_PATH_CAPACITY + 32];
+
+static void
+run_install(int client) {
+  char response[160];
+  int init_rc = wait_for_appinst_initialize(INIT_TIMEOUT_SECONDS);
+  if(init_rc != 0) {
+    snprintf(response, sizeof(response), "ERR INIT 0x%08X", (unsigned)init_rc);
+  } else {
+    char content_id[48] = {0};
+    int rc = !strncmp(g_install_request, "INSTALLURL ", 11)
+        ? install_uri(g_install_request + 11, content_id)
+        : install_package(g_install_request + 8, content_id);
+    if(rc == 0) {
+      snprintf(response, sizeof(response), "OK INSTALL %.47s", content_id);
+    } else {
+      snprintf(response, sizeof(response), "ERR INSTALL 0x%08X", (unsigned)rc);
+    }
+  }
+  /* Free the slot first: the client may send its next command right away. */
+  atomic_store(&g_install_busy, 0);
+  (void)send_all(client, response);
+  close(client);
+}
+
+static void *
+install_thread(void *argument) {
+  run_install((int)(intptr_t)argument);
+  return NULL;
+}
+
+/* Takes ownership of the client socket. */
+static void
+start_install(int client, const char *request) {
+  int expected = 0;
+  if(!atomic_compare_exchange_strong(&g_install_busy, &expected, 1)) {
+    (void)send_all(client, "ERR BUSY");
+    close(client);
+    return;
+  }
+  snprintf(g_install_request, sizeof(g_install_request), "%s", request);
+  pthread_t thread;
+  if(pthread_create(&thread, NULL, install_thread,
+                    (void *)(intptr_t)client) == 0) {
+    (void)pthread_detach(thread);
+  } else {
+    run_install(client);
+  }
+}
+
 int
 main(void) {
   signal(SIGPIPE, SIG_IGN);
@@ -301,29 +356,15 @@ main(void) {
       if(!strcmp(request, "PING")) {
         int init_rc = appinst_init_status();
         snprintf(response, sizeof(response),
-                 "READY %s fw=%d init=0x%08X identity=%d",
-                 PKG_WORKER_PROTOCOL, major, (unsigned)init_rc, identity_rc);
+                 "READY %s fw=%d init=0x%08X identity=%d busy=%d",
+                 PKG_WORKER_PROTOCOL, major, (unsigned)init_rc, identity_rc,
+                 atomic_load(&g_install_busy));
       } else if(!strcmp(request, "STOP")) {
         snprintf(response, sizeof(response), "OK STOP");
         stop = 1;
       } else if(!strncmp(request, "INSTALL ", 8) || !strncmp(request, "INSTALLURL ", 11)) {
-        int init_rc = wait_for_appinst_initialize(INIT_TIMEOUT_SECONDS);
-        if(init_rc != 0) {
-          snprintf(response, sizeof(response), "ERR INIT 0x%08X",
-                   (unsigned)init_rc);
-        } else {
-          char content_id[48] = {0};
-          int rc = !strncmp(request, "INSTALLURL ", 11)
-              ? install_uri(request + 11, content_id)
-              : install_package(request + 8, content_id);
-          if(rc == 0) {
-            snprintf(response, sizeof(response), "OK INSTALL %.47s",
-                     content_id);
-          } else {
-            snprintf(response, sizeof(response), "ERR INSTALL 0x%08X",
-                     (unsigned)rc);
-          }
-        }
+        start_install(client, request);
+        continue;
       } else {
         snprintf(response, sizeof(response), "ERR PROTOCOL");
       }

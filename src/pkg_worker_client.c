@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "appinst_direct.h"
@@ -22,8 +23,21 @@
 #include "smb.h"
 
 #define PKG_WORKER_PORT 9041
-#define PKG_WORKER_PROTOCOL "BFPKG/2"
+#define PKG_WORKER_PROTOCOL 3
 #define PKG_WORKER_INIT_PENDING (-0xDEAD)
+
+/* PING and STOP are answered at once, even while AppInst is busy. */
+#ifndef PKG_WORKER_CONTROL_TIMEOUT_SECONDS
+#define PKG_WORKER_CONTROL_TIMEOUT_SECONDS 3
+#endif
+/* How long AppInst may take to accept one package. */
+#ifndef PKG_WORKER_INSTALL_TIMEOUT_SECONDS
+#define PKG_WORKER_INSTALL_TIMEOUT_SECONDS 60
+#endif
+/* Extra time an overdue package gets before the next one replaces the worker. */
+#ifndef PKG_WORKER_BUSY_GRACE_SECONDS
+#define PKG_WORKER_BUSY_GRACE_SECONDS 60
+#endif
 
 #define INCASSET(name, file)                                                   \
   __asm__(".section .rodata\n"                                                 \
@@ -51,12 +65,13 @@ result_init(bfpilot_appinst_result_t *result) {
 }
 
 static int
-worker_request(const char *request, char *response, size_t response_size) {
+worker_request(const char *request, char *response, size_t response_size,
+               int timeout_seconds) {
   if(!request || !response || response_size < 2) return -EINVAL;
   response[0] = 0;
   int sock = socket(AF_INET, SOCK_STREAM, 0);
   if(sock < 0) return -errno;
-  struct timeval timeout = {.tv_sec = 20, .tv_usec = 0};
+  struct timeval timeout = {.tv_sec = timeout_seconds, .tv_usec = 0};
   (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   (void)setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
   struct sockaddr_in address;
@@ -94,7 +109,9 @@ worker_request(const char *request, char *response, size_t response_size) {
                             response_size - used - 1, 0);
     if(received < 0 && errno == EINTR) continue;
     if(received < 0) {
-      int rc = -errno;
+      /* No answer in time is not -EAGAIN: that means "still initializing"
+       * and made every later package wait for up to half an hour. */
+      int rc = errno == EAGAIN || errno == EWOULDBLOCK ? -EBUSY : -errno;
       close(sock);
       return rc;
     }
@@ -109,19 +126,22 @@ worker_request(const char *request, char *response, size_t response_size) {
 static int
 worker_ping(bfpilot_appinst_result_t *result) {
   char response[192];
-  int rc = worker_request("PING", response, sizeof(response));
+  int rc = worker_request("PING", response, sizeof(response),
+                          PKG_WORKER_CONTROL_TIMEOUT_SECONDS);
   if(rc != 0) return rc;
+  int protocol = 0;
   int major = 0;
   unsigned int init = 0;
   int identity = -1;
-  if(sscanf(response, "READY " PKG_WORKER_PROTOCOL
-                     " fw=%d init=0x%x identity=%d",
-            &major, &init, &identity) != 3) {
-    if (sscanf(response, "READY BFPKG/1 fw=%d init=0x%x identity=%d", &major, &init, &identity) == 3)
-      return -EPROTONOSUPPORT;
+  int busy = 0;
+  int fields = sscanf(response,
+                      "READY BFPKG/%d fw=%d init=0x%x identity=%d busy=%d",
+                      &protocol, &major, &init, &identity, &busy);
+  if(fields < 4) {
     bfpilot_log("pkg worker: unexpected handshake: %s", response);
     return -EPROTO;
   }
+  if(protocol != PKG_WORKER_PROTOCOL || fields != 5) return -EPROTONOSUPPORT;
   result->firmware_major = major;
   result->init_result = (int32_t)init;
   result->authid_result = identity;
@@ -129,7 +149,7 @@ worker_ping(bfpilot_appinst_result_t *result) {
   if(identity != 0) return -ENOTSUP;
   if((int32_t)init == PKG_WORKER_INIT_PENDING) return -EAGAIN;
   if((int32_t)init != 0) return (int32_t)init;
-  return 0;
+  return busy ? -EBUSY : 0;
 }
 
 static int
@@ -167,10 +187,28 @@ bfpilot_pkg_worker_stop(void) {
   if (worker_is_absent(ping)) return 0;
   if (ping == -EPROTO) return ping;
   char response[64];
-  int rc = worker_request("STOP", response, sizeof(response));
+  int rc = worker_request("STOP", response, sizeof(response),
+                          PKG_WORKER_CONTROL_TIMEOUT_SECONDS);
   if(worker_is_absent(rc)) return 0;
   if(rc != 0) return rc;
   return !strncmp(response, "OK STOP", 7) ? 0 : -EPROTO;
+}
+
+static time_t
+monotonic_seconds(void) {
+  struct timespec now;
+  return clock_gettime(CLOCK_MONOTONIC, &now) == 0 ? now.tv_sec : time(NULL);
+}
+
+static int
+wait_worker_idle(bfpilot_appinst_result_t *result) {
+  time_t deadline = monotonic_seconds() + PKG_WORKER_BUSY_GRACE_SECONDS;
+  int rc;
+  do {
+    usleep(250000);
+    rc = worker_ping(result);
+  } while(rc == -EBUSY && monotonic_seconds() < deadline);
+  return rc;
 }
 
 static int
@@ -181,6 +219,14 @@ ensure_worker(bfpilot_appinst_result_t *result) {
   if(rc == -EAGAIN) {
     rc = wait_worker_ready(result, 100);
     if(rc == 0) return 0;
+  }
+
+  if(rc == -EBUSY) {
+    /* An earlier package is overdue. If it never returns, the worker is
+       replaced below so that it cannot block the rest of the queue. */
+    rc = wait_worker_idle(result);
+    if(rc == 0) return 0;
+    if(rc == -EBUSY) bfpilot_log("pkg worker: still busy, replacing it");
   }
 
   if(worker_is_absent(rc)) return launch_worker(result);
@@ -244,7 +290,8 @@ bfpilot_appinst_install_pkg(const char *path, const char *content_name,
       rc = -ENAMETOOLONG;
       if (source_uri[0]) (void)bfpilot_pkg_source_drop(source_uri);
     } else {
-      rc = worker_request(request, response, sizeof(response));
+      rc = worker_request(request, response, sizeof(response),
+                          PKG_WORKER_INSTALL_TIMEOUT_SECONDS);
       if(rc == 0 && !strncmp(response, "OK INSTALL", 10) &&
          (response[10] == 0 || response[10] == ' ')) {
         const char *content_id = response + 10;

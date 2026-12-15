@@ -35,6 +35,10 @@ The worker accepts commands on loopback port 9041. Initialization waits up to
 failed or outdated BFpilot worker can be stopped before its replacement starts;
 an unknown service on that port is left alone.
 
+AppInst gets 60 seconds to accept a package. After that the package is reported
+as unconfirmed. The next package waits up to 60 more seconds for the overdue
+call and then replaces the worker, so one stuck package cannot block the queue.
+
 The tile-registration code temporarily changes process credentials and checks
 their restoration afterward. The separate package worker avoids changing the
 file manager's credentials. Missing loader or kernel support produces an error
