@@ -12,7 +12,7 @@ TV, phone or computer on the same local network.
 
 ![BFpilot Files with a folder and a text file selected](docs/images/files.png)
 
-<sub>The pictures show sample data.</sub>
+<sub>Files with all four optional features enabled. Screenshots use sample data.</sub>
 
 ## Lightweight at idle
 
