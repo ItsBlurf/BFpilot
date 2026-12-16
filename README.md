@@ -8,8 +8,7 @@ TV, phone or computer on the same local network.
 [Documentation](#documentation) ·
 [Report a problem](https://github.com/ItsBlurf/BFpilot/issues/new/choose)
 
-> **0.5.0 Beta 1 is a pre-release.** It is tested on firmware 11.60 only. The last
-> stable version is [0.4.4](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.4.4).
+**0.5.0 Beta 1** · Tested on PS5 firmware 11.6 · [Stable version 0.4.4](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.4.4)
 
 ![BFpilot Files with a folder and a text file selected](docs/images/files.png)
 
@@ -17,28 +16,11 @@ TV, phone or computer on the same local network.
 
 ## Quick start
 
-1. Download `bfpilot.elf` from the **Assets** of your chosen [release](https://github.com/ItsBlurf/BFpilot/releases).
-   The copy in the repository root is older.
-2. Start your PS5 ELF loader and send the downloaded file to port `9021`.
-3. Open **BFpilot** under **Media** on your PS5, or enter `http://YOUR_PS5_IP:5905/`
-   in a browser on the same network. Replace `YOUR_PS5_IP` with the console’s local address.
+Download `bfpilot.elf` from the **Assets** of your chosen [release](https://github.com/ItsBlurf/BFpilot/releases).
+The copy in the repository root is older.
 
-<details>
-<summary>Send the release from a PC with Python 3</summary>
-
-From the repository folder, replace `YOUR_PS5_IP` and the file path below.
-
-```sh
-python3 payload_sender.py YOUR_PS5_IP 9021 /path/to/your/download/bfpilot.elf
-```
-
-</details>
-
-To update, finish any active jobs, exit BFpilot, send the new file and reload the
-page. Your saved settings and GitHub list are kept.
-
-> **Use a trusted network.** BFpilot has no password. Anyone who can reach it can
-> manage files on your PS5. Keep port `5905` off the public internet.
+Once BFpilot is running, open it under **Media** on your PS5 or visit
+`http://YOUR_PS5_IP:5905/` in a browser on the same network.
 
 ## Working with files
 
@@ -83,9 +65,6 @@ Changes take effect immediately. Files can still open PKGs and payloads directly
 | Storage | Shows free space, large files and folders, installed games and apps. |
 | Temperature and fan | Shows temperatures and fan speed. Changing the fan target is a separate action. |
 
-**Payloads → GitHub** starts with [ItsBlurf/PoorDS4](https://github.com/ItsBlurf/PoorDS4)
-as its only project. You can add others or remove it. The payload catalog is separate.
-
 ## Controller
 
 | Button | Action |
@@ -98,7 +77,7 @@ as its only project. You can add others or remove it. The payload catalog is sep
 
 ## Compatibility
 
-- Tested on firmware **11.60**. Reports from other firmware versions are welcome.
+- BFpilot is designed to work across PS5 firmware versions. Reports from other versions are welcome.
 - Archives on a network share must be copied to the PS5 before extracting.
 - Check PS5 notifications for package installation progress. Keep a network
   source online until installation finishes.

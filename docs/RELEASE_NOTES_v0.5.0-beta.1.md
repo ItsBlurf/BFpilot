@@ -1,6 +1,6 @@
 # BFpilot 0.5.0 Beta 1
 
-**Pre-release · PS5 firmware 11.60** · [Stable version 0.4.4](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.4.4)
+**Pre-release · Tested on PS5 firmware 11.6** · [Stable version 0.4.4](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.4.4)
 
 BFpilot opens straight into **Files**. A fresh installation shows just **Files**
 and **Settings**. Existing users keep their saved choices.
@@ -16,9 +16,6 @@ and **Settings**. Existing users keep their saved choices.
 - **Five languages.** English is the default. Select Deutsch, Français, Italiano
   or العربية in Settings. Arabic uses a right-to-left layout. The browser remembers
   your choice. File names stay unchanged. Some messages still appear in English.
-- **A shorter GitHub list.** A new list starts with just
-  [ItsBlurf/PoorDS4](https://github.com/ItsBlurf/PoorDS4). Saved lists are kept,
-  including an empty list. The payload catalog is separate.
 
 ## What’s new since 0.4.9
 
@@ -111,7 +108,7 @@ start at once. See the
 - Check PS5 notifications for installation progress after a PKG is accepted.
 
 **Testing welcome.** Physical NTFS USB drives, package queues, fan control,
-uninstalling titles and firmware versions other than 11.60 need more testing.
+uninstalling titles and firmware versions other than 11.6 need more testing.
 [Report a problem](https://github.com/ItsBlurf/BFpilot/issues/new/choose) with
 your firmware, BFpilot version and steps to reproduce it.
 
