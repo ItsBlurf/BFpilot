@@ -16,14 +16,17 @@ TV, phone or computer on the same local network.
 
 ## Lightweight at idle
 
-**Under 10 MB of RAM at idle**, even with all four optional features enabled.
-The main BFpilot process measured **7.7 MB** in a PS5 test on firmware 11.6.
-BFpilot releases the search index from RAM when it’s idle and closes the 7-Zip
-helper 30 seconds after extraction. Active jobs can use more memory.
+In my recent PS5 tests, BFpilot showed **9 MB of RAM or less at idle** in
+Settings. It frees the search index from memory when it’s no longer in use
+and closes the 7-Zip helper 30 seconds after extraction. Active jobs can use more.
 
-For perspective, even if separate tools like WFM, PLDMGR and PKGMGR use over
-50 MB together, that’s still a small amount on a PS5. I wanted BFpilot to
-stay light simply because it often sits open between jobs.
+I built BFpilot mainly for my own PS5 and decided to share it. I often leave
+it open between jobs, so I wanted to keep it light.
+
+If you already use WFM, PLDMGR, PKGMGR or similar payloads, keep the setup
+that works for you. Even if those tools use over 50 MB of RAM together,
+that’s a small amount on a PS5 and unlikely to affect everyday use.
+You can run BFpilot alongside them and enable just the features you need.
 
 ## Quick start
 
