@@ -14,8 +14,9 @@ and **Settings**. Existing users keep their saved choices.
   select **Paste Here**. To choose a folder first, select **Destination** under
   **Settings → Copy and move**. **Both** shows both sets of controls.
 - **Five languages.** English is the default. Select Deutsch, Français, Italiano
-  or العربية in Settings. Arabic uses a right-to-left layout. The browser remembers
-  your choice. File names stay unchanged. Some messages still appear in English.
+  or العربية in Settings. In Arabic, L2 moves left and R2 moves right across
+  the mirrored tabs. The browser remembers your choice. File names stay unchanged.
+  Some messages still appear in English.
 
 ## What’s new since 0.4.9
 
@@ -56,7 +57,22 @@ and **Settings**. Existing users keep their saved choices.
 - Temperatures, and a fan target that BFpilot can set again when a game resets it.
 - Feature switches take effect immediately.
 - Three text sizes, fullscreen on the PS5, and a notification when a long job ends.
-- **GitHub-only DNS**, off by default, for consoles whose DNS is `127.0.0.1`.
+- **GitHub-only DNS** is off by default. With PS5 DNS set to `127.0.0.1` and
+  no local DNS service running, most website names won’t resolve. Enable this
+  option to let BFpilot look up supported GitHub and built-in catalog addresses
+  through `1.1.1.1` or `8.8.8.8` when the console lookup fails. Other sites
+  still use the console’s DNS. This is not a network filter.
+
+## Lightweight at idle
+
+The main BFpilot process used **7.7 MB of RAM** in an idle PS5 test with all
+four features enabled. To stay under **10 MB** at rest, it frees the idle search
+index and closes the 7-Zip helper 30 seconds after extraction. Active jobs can
+use more.
+
+Even if WFM, PLDMGR and PKGMGR together use over 50 MB, that’s still a small
+amount on a PS5. I optimized BFpilot so it can stay open between jobs with
+very little memory in use.
 
 ## Reliability fixes
 
@@ -85,7 +101,6 @@ and **Settings**. Existing users keep their saved choices.
 
 ## Changed
 
-- Lower idle memory use. The 7-Zip helper closes 30 seconds after the last extraction.
 - Faster copies from FTP and WebDAV.
 - System functions missing from some firmware versions are optional. Older
   browser compatibility has been checked on a PC only.

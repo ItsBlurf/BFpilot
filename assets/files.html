@@ -5999,6 +5999,7 @@
     }
 
     function stepSection(delta) {
+      if (document.documentElement.dir === 'rtl') delta = -delta;
       const shown = SECTIONS.filter(sectionShown), i = shown.indexOf(currentSection);
       showSection(shown[(i + delta + shown.length) % shown.length]);
     }

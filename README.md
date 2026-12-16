@@ -14,6 +14,17 @@ TV, phone or computer on the same local network.
 
 <sub>The pictures show sample data.</sub>
 
+## Lightweight at idle
+
+**Under 10 MB of RAM at idle**, even with all four optional features enabled.
+The main BFpilot process measured **7.7 MB** in a PS5 test on firmware 11.6.
+BFpilot releases the search index from RAM when it’s idle and closes the 7-Zip
+helper 30 seconds after extraction. Active jobs can use more memory.
+
+For perspective, even if separate tools like WFM, PLDMGR and PKGMGR use over
+50 MB together, that’s still a small amount on a PS5. I wanted BFpilot to
+stay light simply because it often sits open between jobs.
+
 ## Quick start
 
 Download `bfpilot.elf` from the **Assets** of your chosen [release](https://github.com/ItsBlurf/BFpilot/releases).
@@ -72,7 +83,7 @@ Changes take effect immediately. Files can still open PKGs and payloads directly
 | D-pad | Move through items and controls |
 | R1 | Open the highlighted item, or press the focused button |
 | Square | Select or clear the highlighted file |
-| L2 / R2 | Switch between visible sections |
+| L2 / R2 | Move left or right through visible sections, including in Arabic |
 | X | Normal browser click |
 
 ## Compatibility
@@ -88,10 +99,15 @@ of important files.
 
 ### Downloads and DNS
 
-Local file management works without internet access. If the console uses `127.0.0.1`
-for DNS, check that its DNS service is running. The optional **GitHub-only DNS**
-setting uses `1.1.1.1` or `8.8.8.8` for supported GitHub and catalog addresses
-when the console lookup fails. It starts off.
+Setting PS5 DNS to `127.0.0.1` tells the console to ask itself for website
+addresses. Without a local DNS service such as nanoDNS, most names won’t resolve.
+You can still open BFpilot by IP address and manage local files.
+
+Turn on **Settings → GitHub-only DNS** if you want GitHub downloads to work
+with that setup. When the console’s lookup fails, BFpilot asks `1.1.1.1` or
+`8.8.8.8` only about supported GitHub addresses and the built-in catalog.
+Other sites still depend on the PS5’s normal DNS. This option starts off,
+leaves system settings unchanged and does not filter network traffic.
 
 ## Documentation
 

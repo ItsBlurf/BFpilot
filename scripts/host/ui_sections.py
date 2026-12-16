@@ -140,6 +140,22 @@ for vp in VIEWPORTS:
             check(f"{vname} F8 (R2 key) to files", selected(page) == "files", selected(page))
             page.keyboard.press("F7"); time.sleep(0.8)
             check(f"{vname} F7 (L2 key) back to settings", selected(page) == "settings", selected(page))
+            # The tabs are mirrored in Arabic. Both input paths follow their visible direction.
+            page.click('#sx-language [data-key="ar"]')
+            page.wait_for_selector('html[dir="rtl"] #sx-language [data-key="ar"][aria-pressed="true"]')
+            for trigger, expected in (("r2", "storage"), ("l2", "settings"), ("F7", "files"),
+                                      ("F8", "settings")):
+                if trigger in PAD:
+                    page.evaluate("button => window.__pad.press(button)", PAD[trigger])
+                else:
+                    page.keyboard.press(trigger)
+                page.wait_for_timeout(400)
+                check(f"{vname} Arabic {trigger} to {expected}", selected(page) == expected, selected(page))
+            page.click('#sx-language [data-key="en"]')
+            page.wait_for_selector('html[dir="ltr"] #sx-language [data-key="en"][aria-pressed="true"]')
+            page.keyboard.press("F8")
+            page.wait_for_timeout(400)
+            check(f"{vname} English R2 restored", selected(page) == "files", selected(page))
             page.click('#sections [data-section="storage"]')
             page.wait_for_selector('.sx-nav [data-view="titles"]')
             page.focus('.sx-nav [data-view="overview"]')
