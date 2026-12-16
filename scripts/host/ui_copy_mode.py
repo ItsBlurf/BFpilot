@@ -1,4 +1,4 @@
-"""Copy and move in Files: Copy & paste, Send to folder or both, chosen in Settings.
+"""Copy and move in Files: Clipboard, Destination or both, chosen in Settings.
 
 Usage: python scripts/host/ui_copy_mode.py [SCREENSHOT_FOLDER]   (against ui-env)
 """
@@ -75,7 +75,7 @@ for view in VIEWPORTS:
     page.wait_for_selector("#sx-on-fan")
     page.wait_for_timeout(300)
     lines = page.evaluate("() => [...document.querySelectorAll('.sx-set .sx-chips button')].map(b => { const r = document.createRange(); r.selectNodeContents(b); return r.getClientRects().length; })")
-    check(lines == [1] * 10, view[0] + " choices stay on one line", lines)
+    check(lines == [1] * 11, view[0] + " choices stay on one line", lines)
     check(not errors, view[0] + " no page errors", errors)
     browser.close()
     pw.stop()
@@ -113,22 +113,22 @@ try:
     pick(page, "one")
     page.click("#copy")
     check(page.is_enabled("#clear-clipboard"), "something waits to be pasted")
-    settings("Send to folder")
-    check(call("api/settings/prefs")["copy_mode"] == "folder" and shown(page) == WANT["folder"], "Send to folder works at once")
+    settings("Destination")
+    check(call("api/settings/prefs")["copy_mode"] == "folder" and shown(page) == WANT["folder"], "Destination works at once")
     check(page.is_disabled("#clear-clipboard"), "nothing waits out of sight")
     page.fill("#target-path", T + "/b")
     if page.is_disabled("#copy-target"):
         pick(page, "one")
     page.click("#copy-target")
     check(idle(page, ["one"], T + "/b"), "copied to the folder", names(T + "/b"))
-    settings("Copy & paste")
-    check(call("api/settings/prefs")["copy_mode"] == "paste" and shown(page) == WANT["paste"], "Copy & paste works at once")
+    settings("Clipboard")
+    check(call("api/settings/prefs")["copy_mode"] == "paste" and shown(page) == WANT["paste"], "Clipboard works at once")
     go(T + "/a")
     pick(page, "two")
     page.click("#move")
     go(T + "/b")
     page.click("#paste")
-    check(idle(page, ["one", "two"], T + "/b") and names(T + "/a") == ["one", "three"], "moved by Copy & paste", names(T + "/b"))
+    check(idle(page, ["one", "two"], T + "/b") and names(T + "/a") == ["one", "three"], "moved by Clipboard", names(T + "/b"))
     # The server refuses: the old choice comes back.
     page.route("**/api/settings/prefs?*", lambda r: r.fulfill(status=500, content_type="application/json", body='{"ok":false,"error":"no"}'))
     page.route("**/api/settings/prefs", lambda r: r.fulfill(status=500, content_type="application/json", body='{"ok":false,"error":"no"}') if r.request.method == "POST" else r.continue_())
@@ -138,7 +138,7 @@ try:
     page.click('.sx-chips button:text-is("Both")')
     page.wait_for_timeout(400)
     picked = page.evaluate("() => document.querySelector('[aria-label=\"Copy and move\"] [aria-pressed=\"true\"]').innerText")
-    check(picked == "Copy & paste" and page.evaluate("() => window.BFCopy") == "paste", "a refused change goes back", picked)
+    check(picked == "Clipboard" and page.evaluate("() => window.BFCopy") == "paste", "a refused change goes back", picked)
     check(not [e for e in errors if "500" not in str(e)], "no page errors", errors)
 finally:
     browser.close()

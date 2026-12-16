@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a fake PS5 file tree for BFpilot's host (Linux) test server.
 
-Usage: make_fixture.py ROOT
+Usage: make_fixture.py ROOT [--all-features]
 Creates ROOT/{data,user,mnt,system_data}. run_host.sh mounts them over the
 real paths in a private mount namespace. Tests only; nothing here is shipped.
 """
@@ -101,6 +101,10 @@ def main():
     for d in ("data/BFpilot", "data/test", "data/pkg", "user", "system_data/priv/appmeta",
               "mnt/usb0/pkg/games", "mnt/usb1", "mnt/ext1/user", "mnt/disc"):
         os.makedirs(os.path.join(root, d), exist_ok=True)
+    # Most integration tests exercise controls that a new user opts into.
+    if "--all-features" in sys.argv[2:]:
+        with open(os.path.join(root, "data/BFpilot/settings.json"), "x") as settings:
+            json.dump(dict(packages=True, payloads=True, storage=True, fan=True, copy_mode="both"), settings)
     # Installed titles on internal storage and the M.2 drive.
     installed(root, "user", "PPSA00001", "Fixture Racer", "01.000.000", 64 << 20,
               patch=8 << 20, addons=("SKINPACK0001", "MAPPACK00002"))

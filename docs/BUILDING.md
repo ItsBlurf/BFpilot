@@ -26,13 +26,13 @@ turns on Mbed TLS's thread locks (BFpilot can run several HTTPS requests at once
 and writes only to the new folder:
 
 ```sh
-bash scripts/build_net_curl.sh ps5 curl-8.23.0.tar.xz <new-folder> --tls mbedtls-3.6.8.tar.bz2
+bash scripts/build_net_curl.sh ps5 curl-8.23.0.tar.xz ../bfpilot-curl-ps5 --tls mbedtls-3.6.8.tar.bz2
 ```
 
 Then build with the resulting `install` folder:
 
 ```sh
-make release BFPILOT_NET_CURL_PREFIX=<new-folder>/install BFPILOT_NTFS_IMAGE=1
+make release BFPILOT_NET_CURL_PREFIX="$PWD/../bfpilot-curl-ps5/install" BFPILOT_NTFS_IMAGE=1
 ```
 
 `make release` stops when one of these parts is missing, and checks that the payload
@@ -54,13 +54,22 @@ The tests run on Linux or WSL and need no console:
 | Command | What it checks |
 | --- | --- |
 | `bash scripts/run_unit_tests.sh` | Memory, packed files and JSON parts |
-| `node scripts/test_*_host.mjs` (one at a time) | Page and source checks |
+| `for test in scripts/*host.mjs; do node "$test" || exit 1; done` | Page, source and translation checks |
+| `bash scripts/test_scan_errors.sh` | Simulated storage errors and index recovery |
 | `bash scripts/host/build_host.sh` | Builds the server for Linux with a simulated PS5 |
 | `bash scripts/host/run_extras_suite.sh` | Runs that server and tests its API (root, own temporary folder) |
-| `python scripts/host/ui_*.py` | Browser tests against that server (needs Playwright) |
+| `python scripts/host/ui_language.py` | Language switching, right-to-left layout and dialog sizing in Chrome |
 
 `build_host.sh` needs a curl folder built with `build_net_curl.sh host … --tls …`;
-pass its `install` folder as `BFPILOT_HOST_TLS_PREFIX`.
+pass its `install` folder as `BFPILOT_HOST_TLS_PREFIX`. The API suite needs
+Linux namespaces and mount privileges. It starts and stops its own test server.
+
+`make_fixture.py ROOT` creates a fresh test installation. Use a new, empty
+folder for `ROOT`. The four optional features start off and Files uses Clipboard.
+Pass `--all-features` for tests that need all sections and both copy modes.
+Browser checks need Playwright, Chrome and axe-core. Set `BFPILOT_AXE` to
+your local `axe.min.js`. The language and Storage warning tests use local
+fixtures. Other browser tests expect a running PC test server.
 
 The `ps5-*` Make targets run against a real console. Those that write only do so
 with `BF_ALLOW_PS5_WRITE=1`.

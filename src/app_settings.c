@@ -47,9 +47,9 @@ static int one_of(const char *const *list, const char *value) {
 static void prefs_load(prefs_t *p) {
   p->notify_jobs = 1;
   p->fullscreen = 0;
-  for(int i = 0; i < BFPILOT_FEATURES; i++) p->features[i] = 1;
+  for(int i = 0; i < BFPILOT_FEATURES; i++) p->features[i] = 0;
   snprintf(p->text_size, sizeof(p->text_size), "normal");
-  snprintf(p->copy_mode, sizeof(p->copy_mode), "both");
+  snprintf(p->copy_mode, sizeof(p->copy_mode), "paste");
   char *text = NULL;
   size_t size = 0;
   if(ex_read_file(SETTINGS_PATH, 4096, &text, &size)) return;
@@ -59,7 +59,7 @@ static void prefs_load(prefs_t *p) {
     p->notify_jobs = jl_get_bool(&d, jl_root(&d), "notify_jobs", 1);
     p->fullscreen = jl_get_bool(&d, jl_root(&d), "fullscreen", 0);
     for(int i = 0; i < BFPILOT_FEATURES; i++)
-      p->features[i] = jl_get_bool(&d, jl_root(&d), bfpilot_feature_names[i], 1);
+      p->features[i] = jl_get_bool(&d, jl_root(&d), bfpilot_feature_names[i], 0);
     if(!jl_get_string(&d, jl_root(&d), "text_size", value, sizeof(value)) && one_of(text_sizes, value))
       snprintf(p->text_size, sizeof(p->text_size), "%s", value);
     if(!jl_get_string(&d, jl_root(&d), "copy_mode", value, sizeof(value)) && one_of(copy_modes, value))

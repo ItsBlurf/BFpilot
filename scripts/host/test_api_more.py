@@ -428,8 +428,9 @@ def prefs(**change):
 
 SAVED = os.path.join(FIX, "data/BFpilot/settings.json")
 ON = {"packages": True, "payloads": True, "storage": True, "fan": True}
-DEFAULTS = {"notify_jobs": True, "fullscreen": False, "text_size": "normal", "copy_mode": "both", **ON}
-check(prefs() == DEFAULTS, "settings start with the defaults")
+ENABLED = {"notify_jobs": True, "fullscreen": False, "text_size": "normal", "copy_mode": "both", **ON}
+DEFAULTS = {**ENABLED, "copy_mode": "paste", **dict.fromkeys(ON, False)}
+check(prefs() == ENABLED, "explicit feature choices are loaded")
 check(prefs(text_size="xlarge") == 200 and prefs(notify_jobs=0) == 200 and prefs(fullscreen=1) == 200, "settings are saved one at a time")
 check(prefs() == {"notify_jobs": False, "fullscreen": True, "text_size": "xlarge", "copy_mode": "both", **ON}, "one setting does not undo the other")
 check([prefs(text_size="huge"), prefs(other=1), prefs(copy_mode="x"), prefs(copy_mode="paste", text_size="huge")] == [400] * 4, "unknown settings are refused")
@@ -438,6 +439,8 @@ check(b"window.BFCopy = 'folder';" in urllib.request.urlopen(BASE + "/features.j
 check(call("/api/settings/prefs", post=True, action="", text_size="normal")[0] == 403, "settings need the action header")
 open(SAVED, "w").write("{broken")
 check(prefs() == DEFAULTS, "a damaged settings file means the defaults")
+with open(SAVED, "w") as settings:
+    json.dump(ENABLED, settings)
 
 
 # ---- PS5 notifications for long jobs

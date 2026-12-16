@@ -310,8 +310,9 @@ os.remove(os.path.join(LIB, ".meta/odd.elf.json"))
 
 # ---- GitHub repositories
 s, j = call("/api/payloads/github/repos")
-check(s == 200 and "itsPLK/ps5-payload-manager" in j["repos"] and not any("BFpilot" in r for r in j["repos"]),
-      "default repository list (without BFpilot)")
+check(s == 200 and j["repos"] == ["ItsBlurf/PoorDS4"], "only PoorDS4 is included on first use")
+s, j = call("/api/payloads/github/repos/remove", post=True, repo="ItsBlurf/PoorDS4")
+check(s == 200 and call("/api/payloads/github/repos")[1]["repos"] == [], "an empty saved list stays empty")
 for raw, ok in (("https://github.com/fixture/payloads.git/", True), ("fixture/big", True),
                 ("github.com/fixture/bfpilot/releases/tag/v9", True), ("bad", False),
                 ("a/b/c?x", True), ("../etc", False), ("x/..", False)):

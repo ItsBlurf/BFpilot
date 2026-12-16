@@ -13,7 +13,7 @@ echo "Extras logs in $work"
 mkdir "$work/fake"
 other=$(mktemp /dev/shm/bf-other.XXXXXX)
 trap 'rm -f -- "$other"' EXIT
-python3 "$repo/scripts/host/make_fixture.py" "$work/fix" >/dev/null
+python3 "$repo/scripts/host/make_fixture.py" "$work/fix" --all-features >/dev/null
 # A package that lives on another drive but shows up in this folder.
 cp "$work/fix/data/pkg/Fixture Data Game.pkg" "$other"
 touch "$work/fix/data/pkg/Other Drive.pkg"

@@ -103,14 +103,21 @@ def write_settings(text):
 
 
 # ---- settings files: an old one, a damaged one, one that turns things off
-for text, label in (('{"notify_jobs":false,"fullscreen":false,"text_size":"large"}', "an old settings file"),
+for text, label in ((None, "a new installation"), ('{"notify_jobs":false,"fullscreen":false,"text_size":"large"}', "an old settings file"),
                     ('{"packages":fal', "a damaged settings file"), ('{"packages":"no","fan":3}', "wrong kinds of values")):
-    write_settings(text)
+    if text is None:
+        if os.path.exists(SETTINGS):
+            os.unlink(SETTINGS)
+    else:
+        write_settings(text)
     start()
     _, p = call("/api/settings/prefs")
-    check(all(p[n] is True for n in NAMES) and "[]" in script(), f"{label}: everything is on")
-    check(call("/api/packages/list")[0] == 200, f"{label}: Packages answers")
-write_settings('{"notify_jobs":false,"text_size":"large","payloads":false,"fan":false}')
+    check(all(p[n] is False for n in NAMES) and p["copy_mode"] == "paste", f"{label}: Files only and Clipboard")
+    check(script().strip() == "window.BFOff = ['packages','payloads','storage','fan',];\nwindow.BFCopy = 'paste';", f"{label}: first paint")
+    check(call("/api/packages/list")[0] == 403 and call("/api/payloads/library")[0] == 403
+          and call("/api/storage/titles")[0] == 403 and not call("/api/settings/system")[1]["fan"]["on"],
+          f"{label}: all four features are off")
+write_settings('{"notify_jobs":false,"text_size":"large","payloads":false,"fan":false,"storage":true,"packages":true,"copy_mode":"both"}')
 start()
 check(script().strip() == "window.BFOff = ['payloads','fan',];\nwindow.BFCopy = 'both';", "the page is told what is off")
 _, p = call("/api/settings/prefs")

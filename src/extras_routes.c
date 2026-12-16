@@ -25,7 +25,7 @@ static int prefix(const char *path, const char *p) { return !strncmp(path, p, st
 
 /* ---- features the user can turn off ---- */
 
-static struct { atomic_int on, requests; } features[BFPILOT_FEATURES] = {{1, 0}, {1, 0}, {1, 0}, {1, 0}};
+static struct { atomic_int on, requests; } features[BFPILOT_FEATURES];
 static const char *const feature_titles[BFPILOT_FEATURES] = {"Packages", "Payloads", "Storage", "Temperature and fan"};
 
 int bfpilot_feature_on(int feature) { return atomic_load(&features[feature].on); }

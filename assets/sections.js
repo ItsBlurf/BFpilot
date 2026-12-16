@@ -150,7 +150,7 @@
   .sx-page [hidden] { display: none !important; }
   .sx-scroll > * + * { margin-top: calc(12px * var(--ts)); }
   .sx-nav h2 { margin: calc(2px * var(--ts)) 0 calc(8px * var(--ts)); font-size: calc(var(--sx-name) + 4px * var(--ts)); }
-  .sx-nav button { display: flex; justify-content: space-between; align-items: center; gap: calc(8px * var(--ts)); text-align: left; width: 100%; }
+  .sx-nav button { display: flex; justify-content: space-between; align-items: center; gap: calc(8px * var(--ts)); text-align: start; width: 100%; }
   .sx-nav button[aria-selected="true"], .sx-chips button[aria-pressed="true"] {
     border-color: #426f59; background: #183126; color: #c6e8d6; font-weight: 600; }
   .sx-nav .sx-thanks { margin-top: calc(8px * var(--ts)); }
@@ -166,6 +166,7 @@
     box-shadow: 0 8px 22px var(--shadow); min-width: 0; }
   .sx-panel h3 { margin: 0 0 calc(10px * var(--ts)); font-size: var(--sx-name); }
   .sx-chips { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ts)); }
+  #sx-language button { padding: 0 calc(7px * var(--ts)); }
   .sx-chips .sx-chip-pic { width: calc(22px * var(--ts)); height: calc(22px * var(--ts)); border-radius: 5px; object-fit: cover;
     vertical-align: middle; margin: calc(-3px * var(--ts)) calc(8px * var(--ts)) 0 calc(-4px * var(--ts)); background: var(--soft); }
   .ps5 .sx-chips .sx-chip-pic { width: calc(26px * var(--ts)); height: calc(26px * var(--ts)); }
@@ -252,6 +253,10 @@
   .sx-cache button { position: absolute; right: 0; top: 50%; margin: calc(var(--sx-ctl) / -2) 0 0; }
   .w-mid .sx-cache { padding: 0; }
   .w-mid .sx-cache button { display: block; position: static; margin: calc(6px * var(--ts)) 0 0; }
+  [dir="rtl"]:not(.w-mid) .sx-cache { padding-right: 0; padding-left: calc(80px * var(--ts)); }
+  [dir="rtl"] .sx-cache button { right: auto; left: 0; }
+  [dir="rtl"] .sx-set h3 .sx-note { margin-left: 0; margin-right: calc(12px * var(--ts)); }
+  [dir="rtl"] .sx-chips .sx-count { margin-left: 0; margin-right: calc(8px * var(--ts)); }
   .sx-step { display: flex; }
   .sx-step button { width: var(--sx-ctl); padding: 0; font-size: calc(var(--sx-name) + 2px * var(--ts)); }
   .sx-step button:first-child { border-radius: 6px 0 0 6px; }
@@ -263,7 +268,7 @@
   .sx-page input.sx-switch::before { content: ""; position: absolute; left: calc(3px * var(--ts)); top: 50%; width: calc(22px * var(--ts)); height: calc(22px * var(--ts));
     margin-top: calc(-11px * var(--ts)); border-radius: 50%; background: var(--muted); transition: transform .12s; }
   .sx-page input:disabled { opacity: .5; cursor: default; }
-  .sx-set .off .sx-opt .sx-main, .sx-set .off .sx-facts dd { opacity: .55; }
+  .sx-set .off .sx-name, .sx-set .off .sx-facts dd { color: var(--muted); }
   .sx-page input.sx-switch:checked { background: #1f4a37; border-color: #426f59; }
   .sx-page input.sx-switch:checked::before { background: #c6e8d6; transform: translateX(calc(24px * var(--ts))); }
   .old-focus .sx-page :focus { outline: none; border-color: var(--deep-2); box-shadow: 0 0 0 3px var(--focus); }
@@ -1036,7 +1041,7 @@
       window.BFText.set(size);
       return document.documentElement.classList.contains('ps5') && post('/api/settings/prefs', { text_size: size });
     });
-    const copying = choice(t('Copy and move'), [['paste', t('Copy & paste')], ['folder', t('Send to folder')], ['both', t('Both')]], () => window.BFCopy, async (mode) => {
+    const copying = choice(t('Copy and move'), [['paste', t('Clipboard')], ['folder', t('Destination')], ['both', t('Both')]], () => window.BFCopy, async (mode) => {
       const old = window.BFCopy;
       BF.setCopyMode(mode);
       try { await post('/api/settings/prefs', { copy_mode: mode }); } catch (e) { BF.setCopyMode(old); throw e; }
@@ -1053,7 +1058,7 @@
       drawInfo();
     }), 'sx-on-' + name);
     const features = prefs && h('div', { class: 'sx-panel' }, h('h3', {}, t('Features'),
-      h('span', { class: 'sx-note' }, t('Turn off what you do not use. Files still opens every .pkg and .elf.'))), h('div', { class: 'sx-two' },
+      h('span', { class: 'sx-note' }, t('Turn on what you need. Files still opens .pkg and .elf files.'))), h('div', { class: 'sx-two' },
       feature('packages', t('Packages')),
       feature('payloads', t('Payloads'), async () => {
         const a = await get('/api/payloads/autoload');

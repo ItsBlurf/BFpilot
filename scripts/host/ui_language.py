@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from ui_harness import Path, VIEWPORTS, overflow, run_axe, session
 
 assets = Path(__file__).resolve().parents[2] / 'assets'
-labels = {'en': 'Settings', 'de': 'Einstellungen', 'fr': 'Réglages', 'it': 'Impostazioni'}
+labels = {'en': 'Settings', 'de': 'Einstellungen', 'fr': 'Réglages', 'it': 'Impostazioni', 'ar': 'الإعدادات'}
 url = 'http://127.0.0.1:18746/'
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 if out:
@@ -23,7 +23,8 @@ def check(viewport):
                                     payloads=True, storage=True, fan=True),
         '/api/settings/system': dict(fan=dict(on=True, supported=True, target=81, min=50, stock=91),
                                      temps=dict(cpu=50, gpu=49)),
-        '/api/fs/list': dict(entries=[dict(name='Settings', size=3, mode=420, mtime=1)]),
+        '/api/fs/list': dict(entries=[dict(name='Settings', size=3, mode=420, mtime=1),
+                                      dict(name='صورة 2026.jpg', size=4205, mode=420, mtime=1)]),
         '/api/fs/places': dict(places=[dict(path='/data', kind='internal', label='Data')]),
     }
 
@@ -43,7 +44,7 @@ def check(viewport):
         page.click('[data-section=settings]')
         page.wait_for_selector('#sx-language')
         assert '/languages.js' not in requests
-        for lang in ('de', 'fr', 'it', 'en', 'de'):
+        for lang in ('de', 'fr', 'it', 'ar', 'en', 'de'):
             button = '#sx-language [data-key=' + lang + ']'
             page.click(button)
             page.wait_for_selector(button + '[aria-pressed=true]')
@@ -54,7 +55,24 @@ def check(viewport):
             assert page.evaluate('''[...document.querySelectorAll(".sx-opt.choice > .sx-main")]
                 .every(el => el.clientWidth > 100)''')
             assert not overflow(page), (name, lang, overflow(page))
-        assert requests.count('/languages.js') == 1
+            assert page.evaluate("getComputedStyle(document.body).direction") == ("rtl" if lang == "ar" else "ltr")
+            if lang == "ar":
+                assert not run_axe(page), run_axe(page)
+                if out:
+                    page.screenshot(path=out / (name + '-ar-settings.png'))
+                page.click('[data-section=files]')
+                page.reload()
+                page.wait_for_selector('#list .name')
+                assert page.evaluate("document.documentElement.dir") == "rtl"
+                assert page.evaluate("getComputedStyle(document.querySelector('#path')).direction") == "ltr"
+                assert page.evaluate("getComputedStyle(document.querySelector('.place-meta')).direction") == "ltr"
+                assert "Settings" in page.inner_text("#list") and "صورة 2026.jpg" in page.inner_text("#list")
+                assert not overflow(page), (name, lang, overflow(page))
+                if out:
+                    page.screenshot(path=out / (name + '-ar-files.png'))
+                page.click('[data-section=settings]')
+                page.wait_for_selector('#sx-language')
+        assert requests.count('/languages.js') == 2  # once per document, including the Arabic reload
         assert not run_axe(page), run_axe(page)
         if out:
             page.screenshot(path=out / (name + '-settings.png'))

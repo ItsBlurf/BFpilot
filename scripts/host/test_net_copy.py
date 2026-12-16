@@ -143,7 +143,7 @@ with open(big, "wb") as f:
 want = digest(big)
 for n in range(5):
     open(os.path.join(share, f"folder/deep/f{n}"), "wb").write(os.urandom(3_000_000 * n + 7))
-subprocess.run([sys.executable, f"{REPO}/scripts/host/make_fixture.py", fix], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([sys.executable, f"{REPO}/scripts/host/make_fixture.py", fix, "--all-features"], check=True, stdout=subprocess.DEVNULL)
 for name in ("Top.pkg", "PKG/a/Deep.pkg", "other/Hidden.pkg", "PKG/a/b/c/d/TooDeep.pkg"):
     os.makedirs(os.path.dirname(os.path.join(share, name)), exist_ok=True)
     shutil.copy(f"{fix}/data/pkg/Fixture Data Game.pkg", os.path.join(share, name))

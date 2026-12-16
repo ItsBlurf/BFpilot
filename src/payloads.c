@@ -729,12 +729,7 @@ static int job_cancel_request(const http_request_t *req) {
 
 /* ---------------------------------------------------------- GitHub (Hub) */
 
-static const char *const DEFAULT_REPOS[] = {
-  "itsPLK/ps5-payload-manager", "EchoStretch/kstuff-lite", "drakmor/ShadowMountPlus",
-  "juma-sayeh/PS5-Game-Compressor", "seregonwar/zftpd", "ps5-payload-dev/elfldr",
-  "ps5-payload-dev/websrv",
-};
-#define DEFAULT_REPOS_COUNT (sizeof(DEFAULT_REPOS) / sizeof(DEFAULT_REPOS[0]))
+static const char DEFAULT_REPO[] = "ItsBlurf/PoorDS4";
 
 static int valid_slug(const char *slug) {
   if(!slug || !slug[0] || strlen(slug) >= 128) return 0;
@@ -783,7 +778,8 @@ static int repos_load(char repos[][128], int *count) {
   size_t size = 0;
   int rc = ex_read_file(REPOS_PATH, 16 * 1024, &text, &size);
   if(rc == -ENOENT) {
-    for(size_t i = 0; i < DEFAULT_REPOS_COUNT; i++) snprintf(repos[(*count)++], 128, "%s", DEFAULT_REPOS[i]);
+    snprintf(repos[0], 128, "%s", DEFAULT_REPO);
+    *count = 1;
     return 0;
   }
   if(rc) return rc;

@@ -119,7 +119,7 @@ read only = no
 create mask = 0666
 directory mask = 0777
 """)
-subprocess.run([sys.executable, f"{REPO}/scripts/host/make_fixture.py", fix], check=True, stdout=subprocess.DEVNULL)
+subprocess.run([sys.executable, f"{REPO}/scripts/host/make_fixture.py", fix, "--all-features"], check=True, stdout=subprocess.DEVNULL)
 big = os.path.join(share, "big.bin")
 with open(big, "wb") as f:
     for i in range(SIZE):

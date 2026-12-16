@@ -5,7 +5,7 @@ body:
     id: version
     attributes:
       label: BFpilot version
-      description: Shown at the top left of the page
+      description: Shown under the BFpilot name or in Settings → Console
       placeholder: v0.5.0-beta.1
     validations:
       required: true
@@ -17,6 +17,12 @@ body:
       placeholder: 11.60, CFI-2016
     validations:
       required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Where did you see it?
+      description: Include the section, browser or device, and drive type if relevant. Leave out private addresses.
+      placeholder: "Files, PS5 browser, USB drive"
   - type: textarea
     id: steps
     attributes:

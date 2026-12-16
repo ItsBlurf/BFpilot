@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const html = readFileSync(join(root, 'assets', 'languages.js'), 'utf8').replace(/\r/g, '');
-const LANGS = ['de', 'fr', 'it'];
+const LANGS = ['de', 'fr', 'it', 'ar'];
 const failures = [];
 const fail = (message) => failures.push(message);
 

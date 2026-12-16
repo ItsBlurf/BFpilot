@@ -3,11 +3,11 @@
  * Routes under /api/settings/: prefs, console, cache/clear.
  *
  * Settings /data/BFpilot/settings.json
- *   {"notify_jobs":bool,"fullscreen":bool,"text_size":"normal","copy_mode":"both",
+ *   {"notify_jobs":bool,"fullscreen":bool,"text_size":"normal","copy_mode":"paste",
  *    "packages":bool,"payloads":bool,"storage":bool,"fan":bool}
  * text_size is the console browser's choice; other devices keep their own.
- * copy_mode: which copy and move buttons Files shows: "paste" (Copy & paste),
- * "folder" (Send to folder) or "both".
+ * copy_mode: which copy and move buttons Files shows: "paste" (Clipboard),
+ * "folder" (Destination) or "both".
  * fullscreen: the page the home screen opens moves to fullscreen by itself.
  */
 #pragma once
@@ -20,7 +20,7 @@
 extern "C" {
 #endif
 
-/* Features the user can turn off. A missing setting means on. */
+/* Features the user can turn off. A missing setting means off. */
 enum { BFPILOT_PACKAGES, BFPILOT_PAYLOADS, BFPILOT_STORAGE, BFPILOT_FAN, BFPILOT_FEATURES };
 extern const char *const bfpilot_feature_names[BFPILOT_FEATURES];
 void bfpilot_settings_features(int on[BFPILOT_FEATURES]);

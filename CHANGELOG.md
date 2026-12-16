@@ -5,14 +5,18 @@
 See the [release notes](docs/RELEASE_NOTES_v0.5.0-beta.1.md) for the full list and
 known limitations.
 
-- Added optional German, French and Italian. English stays the default.
+- New installations open Files and Settings. Packages, Payloads, Storage and
+  Temperature and fan are off until enabled. Saved choices are kept.
+- Clipboard is the default copy mode. Choose Destination or Both in Settings.
+- A new GitHub list contains only ItsBlurf/PoorDS4. Custom lists are kept.
+- Added German, French, Italian and right-to-left Arabic. English stays the default.
 - Kept SMB controls visible on short screens and added warnings for incomplete
   Storage results. Stopped scans on serious drive errors.
 - Protected files changed during moves between drives and folder merges.
 - Preserved local payload names on update, reported failed refreshes, and
   prevented duplicate autoload entries. Sending to the loader is reported separately
   from successful startup.
-- Added the Packages, Payloads, Storage and Settings sections, with L2/R2 to switch.
+- Added L2/R2 switching between visible sections.
 - Added FTP and WebDAV connections, NTFS disk images and read-only NTFS USB drives.
 - Added a payload library, GitHub and catalog downloads over HTTPS, and autoload.
 - Added payload and GitHub project icons, with the owner's profile picture as the
@@ -22,10 +26,8 @@ known limitations.
 - GitHub releases show the name above the files; older releases and PS4-only
   files open on request.
 - Added temperatures, a fan target, text sizes, fullscreen and notifications.
-- Added switches to turn features off, and a choice between Copy & paste and Send
-  to folder.
 - Copies, moves and deletes several items as one job on the console.
-- Fixed false "no space left" errors (#21) and PKG queue timeouts (#20).
+- Removed the extra space reserve (#21). Stop the package queue on an unconfirmed submission (#20).
 - Fixed lost upload replies, leftover temporary folders and unreported RAR write
   errors; released kernel access before every exit.
 - Fixed a crash when two HTTPS requests ran at once (Mbed TLS thread locks).

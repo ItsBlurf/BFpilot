@@ -378,7 +378,7 @@
       width: 100%;
       min-width: 0;
       justify-content: flex-start;
-      text-align: left;
+      text-align: start;
       background: var(--soft);
       white-space: normal;
       padding: calc(6px * var(--ts)) calc(10px * var(--ts));
@@ -559,6 +559,23 @@
       border-color: var(--deep-2);
     }
 
+    /* The toolbar mirrors with the page. Preserve the order of paths,
+       network addresses, log lines and numeric fields. */
+    [dir="rtl"] .action-menu-panel { left: 0; right: auto; }
+    [dir="rtl"] .action-menu, [dir="rtl"]:not(.w-small) .folder-filter { margin-left: 0; margin-right: auto; }
+    [dir="rtl"] #path, [dir="rtl"] #target-path, [dir="rtl"] #archive-destination,
+    [dir="rtl"] #smb-server, [dir="rtl"] #log-content, [dir="rtl"] input[type=url],
+    [dir="rtl"] .file-row .mtime, [dir="rtl"] .file-row .mode, [dir="rtl"] .file-row .size,
+    [dir="rtl"] .sx-step, [dir="rtl"] .sx-facts dd { direction: ltr; unicode-bidi: isolate; }
+    [dir="rtl"] .file-row .name, [dir="rtl"] .sx-card .sx-name, [dir="rtl"] .sx-row .sx-name,
+    [dir="rtl"] #editor-textarea { unicode-bidi: plaintext; }
+    [dir="rtl"] .place-meta { direction: ltr; unicode-bidi: isolate; }
+    [dir="rtl"] .place-meta, [dir="rtl"] .name, [dir="rtl"] .sx-facts dd { text-align: right; }
+    [dir="rtl"] #search-query, [dir="rtl"] #folder-filter { font-family: inherit; }
+    [dir="rtl"] .rail-title { letter-spacing: normal; }
+    [dir="rtl"] .rail-toggle svg { transform: rotate(180deg); }
+    [dir="rtl"].places-closed .rail-toggle svg { transform: none; }
+
     .action-menu-panel {
       position: absolute;
       top: calc(38px * var(--ts));
@@ -577,7 +594,7 @@
     .action-menu-panel button {
       width: 100%;
       justify-content: flex-start;
-      text-align: left;
+      text-align: start;
     }
 
     .action-menu-panel { width: auto; min-width: calc(188px * var(--ts)); max-width: calc(300px * var(--ts)); }
@@ -629,7 +646,7 @@
       background: transparent;
       color: inherit;
       font: inherit;
-      text-align: left;
+      text-align: start;
       cursor: pointer;
       box-shadow: none;
     }
@@ -1218,7 +1235,7 @@
       max-width: 100%;
       white-space: normal;
       overflow-wrap: anywhere;
-      text-align: left;
+      text-align: start;
       align-items: center;
       min-height: calc(22px * var(--ts));
       padding: 1px calc(7px * var(--ts));
@@ -1343,15 +1360,15 @@
       <script src="/features.js"></script>
       <script type="text/javascript">
         /* Sections turned off in Settings have no tab. */
-        window.BFOff = window.BFOff || [];
+        window.BFOff = window.BFOff || ['packages', 'payloads', 'storage', 'fan'];
         window.BFHideTabs = function () {
           var tabs = document.querySelectorAll('#sections [data-section]');
           for (var i = 0; i < tabs.length; i++) tabs[i].hidden = window.BFOff.indexOf(tabs[i].getAttribute('data-section')) >= 0;
         };
         window.BFHideTabs();
-        /* Files shows Copy & paste, Send to folder, or both. */
+        /* Files shows Clipboard, Destination, or both. */
         window.BFCopyMode = function (mode) {
-          window.BFCopy = mode === 'paste' || mode === 'folder' ? mode : 'both';
+          window.BFCopy = mode === 'both' || mode === 'folder' ? mode : 'paste';
           document.documentElement.setAttribute('data-copy', window.BFCopy);
         };
         window.BFCopyMode(window.BFCopy);
@@ -1465,7 +1482,7 @@
     <aside class="target" aria-label="Copy and move">
       <h2>Copy and move</h2>
       <section class="transfer-section" id="send-to-folder">
-        <div class="rail-title">Send to folder</div>
+        <div class="rail-title">Destination</div>
         <input id="target-path" class="target-path" spellcheck="false" value="/data" aria-label="Folder to send to">
         <div class="target-buttons">
           <button id="copy-target" class="primary">Copy There</button>
@@ -1479,7 +1496,7 @@
         <p class="target-hint">Select items, choose a folder, then copy or move them there.</p>
       </section>
       <section class="transfer-section" id="copy-paste">
-        <div class="rail-title">Copy &amp; paste</div>
+        <div class="rail-title">Clipboard</div>
         <div class="target-buttons">
           <button id="copy" class="primary">Copy</button>
           <button id="move">Move</button>
@@ -1717,7 +1734,7 @@
         <table style="width: 100%; border-collapse: collapse; text-align: center; font-size: calc(13px * var(--ts));">
           <thead>
             <tr style="color: #9babbc; font-size: calc(11px * var(--ts)); text-transform: uppercase;">
-              <th style="text-align: left; padding-bottom: calc(8px * var(--ts));">Scope</th>
+              <th style="text-align: start; padding-bottom: calc(8px * var(--ts));">Scope</th>
               <th style="padding-bottom: calc(8px * var(--ts));">Read (4)</th>
               <th style="padding-bottom: calc(8px * var(--ts));">Write (2)</th>
               <th style="padding-bottom: calc(8px * var(--ts));">Exec (1)</th>
@@ -1725,19 +1742,19 @@
           </thead>
           <tbody>
             <tr style="border-top: 1px solid #1f2a36;">
-              <td style="text-align: left; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Owner</td>
+              <td style="text-align: start; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Owner</td>
               <td><input type="checkbox" id="chmod-ur" aria-label="Owner read" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-uw" aria-label="Owner write" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-ux" aria-label="Owner execute" style="transform: scale(1.2); cursor: pointer;"></td>
             </tr>
             <tr style="border-top: 1px solid #1f2a36;">
-              <td style="text-align: left; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Group</td>
+              <td style="text-align: start; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Group</td>
               <td><input type="checkbox" id="chmod-gr" aria-label="Group read" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-gw" aria-label="Group write" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-gx" aria-label="Group execute" style="transform: scale(1.2); cursor: pointer;"></td>
             </tr>
             <tr style="border-top: 1px solid #1f2a36;">
-              <td style="text-align: left; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Others</td>
+              <td style="text-align: start; padding: calc(8px * var(--ts)) 0; font-weight: 600; color: #e3e8ed;">Others</td>
               <td><input type="checkbox" id="chmod-or" aria-label="Others read" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-ow" aria-label="Others write" style="transform: scale(1.2); cursor: pointer;"></td>
               <td><input type="checkbox" id="chmod-ox" aria-label="Others execute" style="transform: scale(1.2); cursor: pointer;"></td>
@@ -1800,7 +1817,7 @@
     // Capture only labels present in the template. Never translate user data,
     // filenames, editor text, shortcuts or the contents of a newly drawn row.
     const LANG_KEY = 'bfpilot:lang:v1';
-    const languages = [['en', 'English'], ['de', 'Deutsch'], ['fr', 'Français'], ['it', 'Italiano']];
+    const languages = [['en', 'English'], ['de', 'Deutsch'], ['fr', 'Français'], ['it', 'Italiano'], ['ar', 'العربية']];
     const templateLabels = [];
     let language = 'en', languageScript = null, languageRequest = 0;
     function captureLabels() {
@@ -1839,6 +1856,7 @@
       if (request !== languageRequest) return;
       language = key;
       document.documentElement.lang = key;
+      document.documentElement.dir = key === 'ar' ? 'rtl' : 'ltr';
       for (const [node, attr, label, source] of templateLabels) {
         if (!node.parentNode) continue;
         const translated = formatText(label);
@@ -4798,7 +4816,7 @@
       el('archive-title').textContent = formatText('Extract archives');
       el('archive-selection').textContent = formatText('{count} archives selected', { count: entries.length }) + ': ' +
         entries.slice(0, 6).map(entry => displayFsText(entry.name)).join(', ') + (entries.length > 6 ? '…' : '');
-      // Without the Send to folder box, extract beside the archive.
+      // Without the Destination box, extract beside the archive.
       const beside = window.BFCopy === 'paste' && state.path !== '/';
       el('archive-destination').value = beside ? state.path : cleanPath(el('target-path').value || '/data');
       el('archive-mode').value = 'separate'; el('archive-merge').checked = false;
