@@ -40,6 +40,9 @@ console's browser or from any phone or PC on the same network.
 Packages, Payloads, Storage and the fan controls can each be turned off in
 Settings. A feature that is off runs nothing in the background.
 
+English is the default. Choose German, French or Italian under **Settings → Language**.
+The browser remembers your choice when local storage is available.
+
 ![Settings in BFpilot](docs/images/settings.png)
 
 ## Getting started

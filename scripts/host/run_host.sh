@@ -5,11 +5,11 @@
 # /mnt and /system_data through a private mount namespace (needs root, as in WSL).
 set -euo pipefail
 bin="$1"; fix="$2"; log="${3:-/tmp/bfhost-run.log}"
-exec unshare -m --propagation private bash -c '
-  set -e
-  for d in data user mnt system_data; do
-    mkdir -p "/$d"
-    mount --rbind "$1/$d" "/$d"
-  done
-  exec "$2"
-' _ "$fix" "$bin" >"$log" 2>&1
+if [[ $1 != --mounted ]]; then
+  exec unshare -m --propagation private bash "$0" --mounted "$bin" "$fix" >"$log" 2>&1
+fi
+for d in data user mnt system_data; do
+  mkdir -p "/$d"
+  mount --rbind "$3/$d" "/$d"
+done
+exec "$2"

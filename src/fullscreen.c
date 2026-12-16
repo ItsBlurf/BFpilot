@@ -198,7 +198,7 @@ static int put_back(int all) {
   return rc ? set_spots(0, all) : 0;
 }
 
-static int prepare(void) {
+static int prepare(int *restore_error) {
   int pid = menu_pid(), rc = 0;
   if(pid < 0) return pid;
   uint16_t value;
@@ -208,7 +208,7 @@ static int prepare(void) {
     if((rc = find_spots(pid))) return rc;
   }
   rc = set_spots(1, 1);
-  if(rc) (void)put_back(1);
+  if(rc) *restore_error = put_back(1);
   return rc;
 }
 
@@ -243,7 +243,7 @@ static int open_link(int full, unsigned short port, const char *view, const char
 int bfpilot_fullscreen_open(int full, unsigned short port, const char *view, const char *path) {
   if(pthread_mutex_trylock(&g_lock)) return -EBUSY;
   atomic_store(&g_page_ready, 0);
-  int waited = 0, back = 0, ready = 0, rc = full ? prepare() : 0;
+  int waited = 0, back = 0, ready = 0, rc = full ? prepare(&back) : 0;
   if(rc) bfpilot_log("fullscreen: the menu could not be changed rc=%d", rc);
   else {
     rc = open_link(full, port, view, path);
@@ -253,6 +253,10 @@ int bfpilot_fullscreen_open(int full, unsigned short port, const char *view, con
     if(full) back = put_back(0);
     bfpilot_log("fullscreen: %s link rc=%d page=%d after %d ms, sizes put back rc=%d", full ? "on" : "off", rc, ready, waited, back);
     if(!rc && !ready) rc = -ETIMEDOUT;
+  }
+  if(back) {
+    bfpilot_log("fullscreen: could not restore the menu rc=%d", back);
+    rc = -EINPROGRESS; /* the menu may still be in its temporary state */
   }
   pthread_mutex_unlock(&g_lock);
   return rc;
@@ -277,7 +281,8 @@ static int open_request(const http_request_t *req) {
   int rc = bfpilot_fullscreen_open((int)on, own_port(req->fd), view, path);
   if(!rc) return ex_send_ok(req, on ? "Fullscreen is on" : "Fullscreen is off");
   return ex_send_error(req, rc == -EBUSY ? 409 : rc == -ENOTSUP ? 501 : 500,
-                       rc == -EBUSY ? "Fullscreen is already opening" :
+                       rc == -EINPROGRESS ? "Could not restore the PS5 menu. Close the browser and check the menu." :
+                            rc == -EBUSY ? "Fullscreen is already opening" :
                        rc == -ENOTSUP ? "Fullscreen does not support this firmware yet" :
                        rc == -ETIMEDOUT ? "The PS5 did not open the page" : "Could not open fullscreen");
 }

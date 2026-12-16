@@ -1,4 +1,5 @@
 #include "fs_at.h"
+#include "fs_errors.h"
 /*
  * BFpilot - indexed filename/path search.
  */
@@ -42,7 +43,7 @@
 /* Single-threaded crawl: multi-worker + shared visited/index was a crash/hang
  * risk under P2JB (lock nesting + FS thrash). Sequential is still fast for
  * typical PS5 path counts and far more stable. */
-#define BFPILOT_SEARCH_ROOT_ERR_ABORT 64
+#define BFPILOT_SEARCH_DISCOVERY_MAX 65536
 
 typedef struct json_buf {
   char  *data;
@@ -452,32 +453,35 @@ append_root_csv(char *buf, size_t buf_sz, const char *item) {
 }
 
 
-static void
+static int
 add_system_root(char roots[][1024], int *count, const char *root,
                 int have_base_dev, dev_t base_dev, int force) {
   if(*count >= BFPILOT_SEARCH_MAX_ROOTS ||
      !search_wide_path_allowed(root) ||
      search_reject_as_root(root)) {
     search_diag_log("ROOT SKIP (rule/full): %s", root);
-    return;
+    return 0;
   }
   struct stat st;
-  if(lstat(root, &st) != 0 || !S_ISDIR(st.st_mode)) {
+  int rc = lstat(root, &st);
+  if(rc && bfpilot_fs_fatal(errno)) return -errno;
+  if(rc || !S_ISDIR(st.st_mode)) {
     search_diag_log("ROOT SKIP (missing/not dir): %s", root);
-    return;
+    return 0;
   }
   /* Same device as / is already covered by the / crawl with XDEV fencing,
    * unless force=1 for high-value nullfs-style views that must be explicit. */
   if(!force && strcmp(root, "/") && have_base_dev && st.st_dev == base_dev) {
     search_diag_log("ROOT SKIP (matches base_dev): %s", root);
-    return;
+    return 0;
   }
   for(int i = 0; i < *count; i++) {
-    if(!strcmp(roots[i], root)) return;
+    if(!strcmp(roots[i], root)) return 0;
   }
   /* Keep crawl log light — verbose ROOT ADD spam hurt FS under P2JB. */
   snprintf(roots[*count], 1024, "%s", root);
   (*count)++;
+  return 0;
 }
 
 
@@ -485,7 +489,10 @@ static int
 collect_system_roots(char roots[][1024]) {
   int count = 0;
   struct stat root_st;
-  int have_base_dev = lstat("/", &root_st) == 0 && S_ISDIR(root_st.st_mode);
+  int rc = lstat("/", &root_st);
+  if(rc && bfpilot_fs_fatal(errno)) return -errno;
+  int have_base_dev = !rc && S_ISDIR(root_st.st_mode);
+  rc = 0;
   dev_t base_dev = have_base_dev ? root_st.st_dev : 0;
 
   /* Mount-level roots only. Nested force-roots re-walk the same trees and
@@ -496,15 +503,15 @@ collect_system_roots(char roots[][1024]) {
     NULL
   };
   for(int i = 0; priority[i]; i++) {
-    add_system_root(roots, &count, priority[i], have_base_dev, base_dev, 1);
+    if((rc = add_system_root(roots, &count, priority[i], have_base_dev, base_dev, 1))) return rc;
   }
 
   for(int i = 0; i < 8; i++) {
     char root[32];
     snprintf(root, sizeof(root), "/mnt/usb%d", i);
-    add_system_root(roots, &count, root, 0, 0, 1);
+    if((rc = add_system_root(roots, &count, root, 0, 0, 1))) return rc;
     snprintf(root, sizeof(root), "/mnt/ext%d", i);
-    add_system_root(roots, &count, root, 0, 0, 1);
+    if((rc = add_system_root(roots, &count, root, 0, 0, 1))) return rc;
   }
 
   static const char *system_candidates[] = {
@@ -521,23 +528,28 @@ collect_system_roots(char roots[][1024]) {
     NULL
   };
   for(int i = 0; system_candidates[i]; i++) {
-    add_system_root(roots, &count, system_candidates[i], have_base_dev, base_dev, 0);
+    if((rc = add_system_root(roots, &count, system_candidates[i], have_base_dev, base_dev, 0))) return rc;
   }
 
-  add_system_root(roots, &count, "/", 0, 0, 1);
+  if((rc = add_system_root(roots, &count, "/", 0, 0, 1))) return rc;
 
   DIR *dir = opendir("/");
+  if(!dir && bfpilot_fs_fatal(errno)) return -errno;
   if(dir) {
-    struct dirent *ent;
-    while((ent = readdir(dir)) != NULL) {
+    for(unsigned n = 0; count < BFPILOT_SEARCH_MAX_ROOTS; n++) {
+      errno = 0;
+      struct dirent *ent = readdir(dir);
+      if(!ent) { if(bfpilot_fs_fatal(errno)) rc = -errno; break; }
+      if(n >= BFPILOT_SEARCH_DISCOVERY_MAX) { rc = -E2BIG; break; }
       if(!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
       if(ent->d_type == DT_REG) continue;
       char child[1024];
       if(strlen(ent->d_name) + 2 >= sizeof(child)) continue;
       snprintf(child, sizeof(child), "/%s", ent->d_name);
-      add_system_root(roots, &count, child, have_base_dev, base_dev, 0);
+      if((rc = add_system_root(roots, &count, child, have_base_dev, base_dev, 0))) break;
     }
-    closedir(dir);
+    if(closedir(dir) && !rc && bfpilot_fs_fatal(errno)) rc = -errno;
+    if(rc) return rc;
   }
 
   search_diag_log("ROOT COLLECT done count=%d", count);
@@ -744,6 +756,9 @@ typedef struct {
 } idx_entry_t;
 #pragma pack(pop)
 
+/* Read/write in small batches instead of allocating a second index. */
+#define INDEX_BATCH 128
+
 static void
 search_save_index(search_index_t *idx) {
   if(!idx || idx->count == 0) return;
@@ -773,21 +788,17 @@ search_save_index(search_index_t *idx) {
   int ok = 1;
   if(fwrite(&hdr, sizeof(hdr), 1, f) != 1) ok = 0;
 
-  idx_entry_t *disk_entries = malloc(idx->count * sizeof(idx_entry_t));
-  if(disk_entries) {
-    uint32_t current_offset = 0;
-    for(size_t i=0; i<idx->count; i++) {
-      disk_entries[i].path_offset = current_offset;
-      current_offset += strlen(idx->entries[i].path) + 1;
-      disk_entries[i].name_offset = (uint32_t)idx->entries[i].name_offset;
-      disk_entries[i].dir = idx->entries[i].dir;
-      disk_entries[i].size = idx->entries[i].size;
-      disk_entries[i].mtime = idx->entries[i].mtime;
+  uint32_t offset = 0;
+  idx_entry_t batch[INDEX_BATCH];
+  for(size_t i = 0; ok && i < idx->count; ) {
+    size_t n = idx->count - i;
+    if(n > INDEX_BATCH) n = INDEX_BATCH;
+    for(size_t j = 0; j < n; j++, i++) {
+      const search_entry_t *e = &idx->entries[i];
+      batch[j] = (idx_entry_t){offset, (uint32_t)e->name_offset, e->dir, e->size, e->mtime};
+      offset += strlen(e->path) + 1;
     }
-    if(ok && fwrite(disk_entries, sizeof(idx_entry_t), idx->count, f) != idx->count) ok = 0;
-    free(disk_entries);
-  } else {
-    ok = 0;
+    if(fwrite(batch, sizeof(*batch), n, f) != n) ok = 0;
   }
 
   if(ok) {
@@ -800,9 +811,9 @@ search_save_index(search_index_t *idx) {
     }
   }
 
-  if(fflush(f) != 0) ok = 0;
+  if(ok && fflush(f) != 0) ok = 0;
   int fd = fileno(f);
-  if(fd >= 0 && fsync(fd) != 0) ok = 0;
+  if(ok && fd >= 0 && fsync(fd) != 0) ok = 0;
   if(fclose(f) != 0) ok = 0;
 
   if(ok && rename(BFPILOT_SEARCH_IDX_TMP, BFPILOT_SEARCH_IDX) == 0) {
@@ -823,15 +834,17 @@ search_load_index(int entries) {
     fclose(f);
     return NULL;
   }
-  if(strcmp(hdr.magic, "BFPILOT_IDX") != 0 || hdr.version != 2) {
+  if(memcmp(hdr.magic, "BFPILOT_IDX", sizeof(hdr.magic)) != 0 || hdr.version != 2) {
     fclose(f);
     return NULL;
   }
-  /* Reject corrupt headers that would hang/OOM the HTTP thread. */
-  if(hdr.count == 0 ||
+  /* Validate the complete length before allocating from untrusted counts. */
+  struct stat st;
+  if(fstat(fileno(f), &st) || !S_ISREG(st.st_mode) || hdr.count == 0 ||
      hdr.count > BFPILOT_SEARCH_MAX_ENTRIES ||
      hdr.string_block_size == 0 || memchr(hdr.root, 0, sizeof(hdr.root)) == NULL ||
-     hdr.string_block_size > (uint64_t)BFPILOT_SEARCH_MAX_ENTRIES * 1024ULL) {
+     hdr.string_block_size > hdr.count * 1024ULL ||
+     (uint64_t)st.st_size != sizeof(hdr) + hdr.count * sizeof(idx_entry_t) + hdr.string_block_size) {
     search_diag_log("load_index reject count=%llu str=%llu",
                     (unsigned long long)hdr.count,
                     (unsigned long long)hdr.string_block_size);
@@ -847,34 +860,36 @@ search_load_index(int entries) {
 
   idx->saved = 1;
   idx->refs = 1;
-  idx_entry_t *disk_entries = NULL;
   if(!entries) goto summary;
   idx->entries = malloc((size_t)hdr.count * sizeof(search_entry_t));
   idx->string_block = malloc((size_t)hdr.string_block_size);
-  disk_entries = malloc((size_t)hdr.count * sizeof(idx_entry_t));
+  if(!idx->entries || !idx->string_block) goto fail;
 
-  if(!idx->entries || !idx->string_block || !disk_entries) {
-    free(idx->entries);
-    free(idx->string_block);
-    free(disk_entries);
-    free(idx);
-    fclose(f);
-    return NULL;
+  idx_entry_t batch[INDEX_BATCH];
+  for(size_t i = 0; i < hdr.count; ) {
+    size_t n = hdr.count - i;
+    if(n > INDEX_BATCH) n = INDEX_BATCH;
+    if(fread(batch, sizeof(*batch), n, f) != n) goto fail;
+    for(size_t j = 0; j < n; j++, i++) {
+      const idx_entry_t *e = &batch[j];
+      if((uint64_t)e->path_offset + e->name_offset >= hdr.string_block_size) goto fail;
+      idx->entries[i] = (search_entry_t){idx->string_block + e->path_offset,
+                                         e->name_offset, e->dir, e->size, e->mtime};
+    }
   }
-
-  if(fread(disk_entries, sizeof(idx_entry_t), hdr.count, f) != hdr.count) goto fail;
   if(fread(idx->string_block, 1, hdr.string_block_size, f) != hdr.string_block_size) goto fail;
-
-  /* A damaged file must not lead to reads outside the text. */
-  if(idx->string_block[hdr.string_block_size - 1] != 0) goto fail;
-  for(size_t i=0; i<hdr.count; i++) {
-    if((uint64_t)disk_entries[i].path_offset + disk_entries[i].name_offset >= hdr.string_block_size) goto fail;
-    idx->entries[i].path = idx->string_block + disk_entries[i].path_offset;
-    idx->entries[i].name_offset = disk_entries[i].name_offset;
-    idx->entries[i].dir = disk_entries[i].dir;
-    idx->entries[i].size = disk_entries[i].size;
-    idx->entries[i].mtime = disk_entries[i].mtime;
+  /* The writer packs terminated paths in order, with no gaps or overlap. */
+  char *next = idx->string_block;
+  char *end = next + hdr.string_block_size;
+  for(size_t i = 0; i < hdr.count; i++) {
+    const search_entry_t *e = &idx->entries[i];
+    if(e->path != next || *next != '/') goto fail;
+    size_t left = (size_t)(end - next);
+    size_t len = strnlen(next, left < 1024 ? left : 1024);
+    if(len >= left || len >= 1024 || e->name_offset > len) goto fail;
+    next += len + 1;
   }
+  if(next != end) goto fail;
 
 summary:
   idx->count = hdr.count;
@@ -890,14 +905,12 @@ summary:
   idx->memory_estimate = hdr.memory_estimate;
   snprintf(idx->root, sizeof(idx->root), "%s", hdr.root);
 
-  free(disk_entries);
   fclose(f);
   return idx;
 
 fail:
   free(idx->entries);
   free(idx->string_block);
-  free(disk_entries);
   free(idx);
   fclose(f);
   return NULL;
@@ -1118,7 +1131,7 @@ crawl_one_root(search_index_t *idx, const char *root, char *error,
   const dev_t root_dev = root_st.st_dev;
   char **dirs = NULL;
   size_t count = 0, cap = 0, head = 0;
-  unsigned long root_errors = 0;
+  int failure = 0;
 
   if(crawl_queue_push(&dirs, &count, &cap, root) != 0) {
     *saved_errno = ENOMEM;
@@ -1129,10 +1142,12 @@ crawl_one_root(search_index_t *idx, const char *root, char *error,
 
   while(head < count && !search_cancelled() && !idx->truncated) {
     char *dir_path = dirs[head++];
-    DIR *dir = opendir(dir_path);
+    DIR *dir = bfpilot_open_dir(dir_path, &root_dev);
     if(!dir) {
+      if(bfpilot_fs_fatal(errno)) failure = errno;
       idx->errors++;
       free(dir_path);
+      if(failure) break;
       continue;
     }
 
@@ -1142,11 +1157,12 @@ crawl_one_root(search_index_t *idx, const char *root, char *error,
     }
 
     struct dirent *ent;
-    for(;;) {
+    while(!idx->truncated) {
       errno = 0;
       ent = readdir(dir);
       if(!ent) {
         if(errno != 0) idx->errors++;
+        if(bfpilot_fs_fatal(errno)) failure = errno;
         break;
       }
       if(!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
@@ -1169,18 +1185,7 @@ crawl_one_root(search_index_t *idx, const char *root, char *error,
       if(bfpilot_fs_fstatat(dirfd(dir), ent->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
         int e = errno;
         idx->errors++;
-        if(e == EIO || e == ESTALE || e == EFAULT || e == EBADF) {
-          root_errors++;
-          if(root_errors >= BFPILOT_SEARCH_ROOT_ERR_ABORT) {
-            *saved_errno = e;
-            snprintf(error, error_sz, "too many fatal FS errors under root");
-            closedir(dir);
-            free(dir_path);
-            for(size_t i = head; i < count; i++) free(dirs[i]);
-            free(dirs);
-            return -1;
-          }
-        }
+        if(bfpilot_fs_fatal(e)) { failure = e; break; }
         continue;
       }
 
@@ -1188,42 +1193,17 @@ crawl_one_root(search_index_t *idx, const char *root, char *error,
        * comes from multi-root collection (each mount is its own root) + a
        * shared visited set — not from blind cross-mount walks that re-enter
        * nullfs aliases and risk volatile mounts. */
+      if(search_index_add(idx, child, &st) < 0) { failure = ENOMEM; break; }
       if(same_device && S_ISDIR(st.st_mode) && st.st_dev != root_dev) {
         idx->skipped++;
-        (void)search_index_add(idx, child, &st);
         continue;
-      }
-
-      if(search_index_add(idx, child, &st) < 0) {
-        *saved_errno = ENOMEM;
-        snprintf(error, error_sz, "%s", "out of memory");
-        closedir(dir);
-        free(dir_path);
-        for(size_t i = head; i < count; i++) free(dirs[i]);
-        free(dirs);
-        return -1;
       }
 
       if(S_ISDIR(st.st_mode) && !idx->truncated) {
         int v = visited_set_add(visited, st.st_dev, st.st_ino);
-        if(v > 0) {
-          if(crawl_queue_push(&dirs, &count, &cap, child) != 0) {
-            *saved_errno = ENOMEM;
-            snprintf(error, error_sz, "%s", "out of memory");
-            closedir(dir);
-            free(dir_path);
-            for(size_t i = head; i < count; i++) free(dirs[i]);
-            free(dirs);
-            return -1;
-          }
-        } else if(v < 0) {
-          *saved_errno = ENOMEM;
-          snprintf(error, error_sz, "%s", "visited-set out of memory");
-          closedir(dir);
-          free(dir_path);
-          for(size_t i = head; i < count; i++) free(dirs[i]);
-          free(dirs);
-          return -1;
+        if(v < 0 || (v > 0 && crawl_queue_push(&dirs, &count, &cap, child) != 0)) {
+          failure = ENOMEM;
+          break;
         }
       }
 
@@ -1232,13 +1212,19 @@ crawl_one_root(search_index_t *idx, const char *root, char *error,
       }
     }
 
-    closedir(dir);
+    if(closedir(dir) && !failure && bfpilot_fs_fatal(errno)) failure = errno;
     free(dir_path);
+    if(failure) break;
   }
 
   for(size_t i = head; i < count; i++) free(dirs[i]);
   free(dirs);
 
+  if(failure) {
+    *saved_errno = failure;
+    snprintf(error, error_sz, "%s", strerror(failure));
+    return -1;
+  }
   if(search_cancelled()) {
     *saved_errno = ECANCELED;
     snprintf(error, error_sz, "%s", "cancelled");
@@ -1280,9 +1266,7 @@ search_worker(void *arg) {
   }
 
   int root_count = 0;
-  /* Index All: multi-root discovery + ONE shared visited set (no double-count).
-   * Cross-mount walk from each root (same_device=0 for global) recovers full
-   * coverage; visited(dev,ino) stops re-walking aliases. */
+  /* Index All visits each discovered mount separately. */
   if(system || global) {
     root_count = collect_global_roots(roots);
     snprintf(idx->root, sizeof(idx->root), "%s",
@@ -1295,8 +1279,8 @@ search_worker(void *arg) {
 
   if(root_count <= 0) {
     free(roots);
-    finish_build(idx, -1, "no searchable roots found", ENOENT,
-                 start_generation);
+    finish_build(idx, -1, root_count ? strerror(-root_count) : "no searchable roots found",
+                 root_count ? -root_count : ENOENT, start_generation);
     return NULL;
   }
 
@@ -1330,15 +1314,15 @@ search_worker(void *arg) {
     } else if(saved_errno == ECANCELED || search_cancelled()) {
       /* A requested cancellation is neither a root success nor a failure. */
       break;
-    } else if(saved_errno == ENOMEM) {
-      /* Hard stop: do not thrash after OOM. */
+    } else if(saved_errno == ENOMEM || bfpilot_fs_fatal(saved_errno)) {
       fatal = 1;
       rc = -1;
       roots_failed++;
       append_root_csv(roots_fail, sizeof(roots_fail), roots[i]);
-      search_diag_log("ROOT CRAWL oom: %s", roots[i]);
+      search_diag_log("ROOT CRAWL stopped: %s errno=%d", roots[i], saved_errno);
     } else {
-      /* Soft-fail: keep indexing remaining roots. */
+      /* A missing root makes the saved results incomplete. */
+      idx->errors++;
       roots_failed++;
       append_root_csv(roots_fail, sizeof(roots_fail), roots[i]);
       search_diag_log("ROOT CRAWL fail: %s errno=%d err=%s", roots[i],
@@ -1358,16 +1342,10 @@ search_worker(void *arg) {
 
   visited_set_free(&visited);
 
-  if(search_cancelled()) {
-    if(idx->count > 0) {
-      /* Keep partial index on cancel — still useful. */
-      rc = 0;
-      snprintf(error, sizeof(error), "%s", "cancelled (partial index kept)");
-    } else {
-      rc = -1;
-      saved_errno = ECANCELED;
-      snprintf(error, sizeof(error), "%s", "cancelled");
-    }
+  if(!fatal && search_cancelled()) {
+    rc = -1;
+    saved_errno = ECANCELED;
+    snprintf(error, sizeof(error), "%s", "cancelled");
   } else if(!fatal && idx->count > 0) {
     /* Partial success is success for Index All. */
     rc = 0;
@@ -1829,11 +1807,15 @@ bfpilot_search_shutdown(void) {
  * during the read. */
 static void
 search_ensure_index(int entries) {
+  /* Concurrent searches after idle must share one disk read. Never hold the
+   * state lock over I/O, so file operations can still mark the index stale. */
+  static pthread_mutex_t load_lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&load_lock);
   pthread_mutex_lock(&g_search.lock);
   int have = g_search.index ? !entries || g_search.index->entries : g_search.running;
   if(have && entries) g_search.used_ms = search_monotonic_ms(); /* not idle: about to be used */
   pthread_mutex_unlock(&g_search.lock);
-  if(have) return;
+  if(have) { pthread_mutex_unlock(&load_lock); return; }
   search_index_t *idx = search_load_index(entries);
   search_index_t *old = NULL;
   pthread_mutex_lock(&g_search.lock);
@@ -1858,6 +1840,7 @@ search_ensure_index(int entries) {
   pthread_mutex_unlock(&g_search.lock);
   search_index_release(old);
   search_index_free(idx);
+  pthread_mutex_unlock(&load_lock);
 }
 
 
@@ -1999,10 +1982,11 @@ bfpilot_search_largest_request(const http_request_t *req) {
   int ok = json_appendf(&b, "{\"ok\":true,\"kind\":\"%s\",\"builtAt\":%ld,\"stale\":%s,\"indexTruncated\":%s,"
                         "\"partial\":%s,\"indexedRoot\":", folders ? "folders" : "files", (long)idx->built_at,
                         stale ? "true" : "false", idx->truncated ? "true" : "false",
-                        table_full ? "true" : "false") == 0 &&
+                        (table_full || idx->errors) ? "true" : "false") == 0 &&
            json_string(&b, idx->root) == 0 && json_append(&b, ",\"results\":[") == 0;
   char *path = malloc(4096);
-  for(int i = 0; ok && path && i < count; i++) {
+  if(!path) ok = 0;
+  for(int i = 0; ok && i < count; i++) {
     size_t n = top[i].len < 4095 ? top[i].len : 4095;
     memcpy(path, top[i].path, n);
     path[n] = 0;

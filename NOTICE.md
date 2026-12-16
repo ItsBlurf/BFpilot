@@ -3,6 +3,10 @@
 BFpilot is licensed under MIT; bundled third-party projects retain
 their own licenses and notices.
 
+- **strongt1me** contributed German, French and Italian translations, server
+  message matching and translation tests in [PR #24](https://github.com/ItsBlurf/BFpilot/pull/24).
+  The scrolling SMB form also draws on [PR #23](https://github.com/ItsBlurf/BFpilot/pull/23).
+  Adapted for the current BFpilot interface under MIT.
 - **oz5hk:** RAR cancellation fix, including cancellation during output and
   clearing buffered output. [PR #15](https://github.com/ItsBlurf/BFpilot/pull/15).
 - The UnRAR, 7-Zip/LZMA and miniz components under `third_party/` retain their

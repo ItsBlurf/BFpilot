@@ -21,6 +21,7 @@
 
 #include "diag.h"
 #include "extras_util.h"
+#include "fs_errors.h"
 #include "notify.h"
 #include "paths.h"
 #include "platform.h"
@@ -174,18 +175,25 @@ static int cache_folder(const char *path, int remove, uint64_t *bytes, int *fail
   if(fd < 0) return errno == ENOENT ? 0 : -errno;
   DIR *dir = fdopendir(fd);
   if(!dir) { int rc = -errno; close(fd); return rc; }
-  struct dirent *e;
   int rc = 0;
-  errno = 0;
-  for(int seen = 0; seen < 10000 && (e = readdir(dir)); seen++) {
-    struct stat st;
-    if(fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) { errno = 0; continue; }
-    if(remove && unlinkat(fd, e->d_name, 0) && errno != ENOENT) ++*failed;
-    else *bytes += (uint64_t)st.st_size;
+  for(int seen = 0;; seen++) {
     errno = 0;
+    struct dirent *e = readdir(dir);
+    if(!e) { rc = -errno; break; }
+    if(seen >= 10000) { rc = -E2BIG; break; }
+    struct stat st;
+    if(fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW)) {
+      if(bfpilot_fs_fatal(errno)) { rc = -errno; break; }
+      if(errno != ENOENT) ++*failed;
+      continue;
+    }
+    if(!S_ISREG(st.st_mode)) continue;
+    if(remove && unlinkat(fd, e->d_name, 0)) {
+      if(bfpilot_fs_fatal(errno)) { rc = -errno; break; }
+      if(errno != ENOENT) ++*failed;
+    } else *bytes += (uint64_t)st.st_size;
   }
-  if(errno) rc = -errno;
-  closedir(dir);
+  if(closedir(dir) && !rc) rc = -errno;
   return rc;
 }
 
@@ -193,8 +201,7 @@ static int cache_walk(int remove, uint64_t *bytes, int *failed) {
   *bytes = 0;
   *failed = 0;
   int rc = cache_folder(CACHE_DIR, remove, bytes, failed);
-  int rc2 = cache_folder(CACHE_DIR "/github", remove, bytes, failed);
-  return rc ? rc : rc2;
+  return rc ? rc : cache_folder(CACHE_DIR "/github", remove, bytes, failed);
 }
 
 static int cache_clear_request(const http_request_t *req) {
@@ -226,7 +233,7 @@ static int console_request(const http_request_t *req) {
   if(bfpilot_platform_model(model, sizeof(model))) model[0] = 0;
   if(bfpilot_platform_boot_time(&boot, &usec)) boot = 0;
   bfpilot_lan_ip(ip, sizeof(ip));
-  (void)cache_walk(0, &cache, &failed);
+  int cache_error = cache_walk(0, &cache, &failed);
   int64_t up = boot ? ex_now() - boot : -1;
   jw_buf b = {0};
   jw_raw(&b, "{\"ok\":true,\"firmware\":");
@@ -235,8 +242,10 @@ static int console_request(const http_request_t *req) {
   jw_str(&b, model);
   jw_raw(&b, ",\"ip\":");
   jw_str(&b, ip);
-  jw_fmt(&b, ",\"uptime_s\":%lld,\"memory\":%llu,\"cache\":%llu}", (long long)(up >= 0 ? up : -1),
-         (unsigned long long)own_memory(), (unsigned long long)cache);
+  jw_fmt(&b, ",\"uptime_s\":%lld,\"memory\":%llu,\"cache\":", (long long)(up >= 0 ? up : -1),
+         (unsigned long long)own_memory());
+  if(cache_error || failed) jw_raw(&b, "null}");
+  else jw_fmt(&b, "%llu}", (unsigned long long)cache);
   return ex_send_json(req, 200, &b);
 }
 

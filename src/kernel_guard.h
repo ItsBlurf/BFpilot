@@ -18,8 +18,8 @@
 extern "C" {
 #endif
 
-/* Returns 0, or -errno when the pipe could not be released. */
-int bfpilot_kernel_guard_init(void);
+/* Returns only when it is safe to start the application. */
+void bfpilot_kernel_guard_init(void);
 
 /* The SDK functions share one pipe and have no lock of their own. */
 void bfpilot_kernel_begin(void);

@@ -40,8 +40,8 @@ def call(route, post=False, body=None, action="extras", **args):
 
 def stop():
     global server
-    subprocess.run(["pkill", "-x", "bfpilot-host"])
     if server:
+        server.terminate()
         server.wait(timeout=10)
     server = None
     time.sleep(0.3)
@@ -50,7 +50,7 @@ def stop():
 def start():
     global server
     stop()
-    server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, FIX, "/tmp/bfextras/autoload-server.log"])
+    server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, FIX, f"{FIX}/../autoload-server.log"])
     for _ in range(50):
         try:
             urllib.request.urlopen(BASE + "/api/status", timeout=2).read()
@@ -81,9 +81,11 @@ def set_boot(sec):
         f.write(f"{sec} 0\n")
 
 
+loader = subprocess.Popen(["python3", f"{REPO}/scripts/host/fake_elfldr.py", FAKE, "9021"], stdout=subprocess.DEVNULL)
 start()
 # ---- validation
 for body, label in ((b"{", "bad JSON"), (b'{"entries":[{"name":"../x.elf"}]}', "path in name"),
+                    (b'{"entries":[{"name":"one.elf"},{"name":"one.elf"}]}', "duplicate payload"),
                     (b'{"entries":[{"name":"notes.txt"}]}', "non-payload"),
                     (b'{"entries":[{"name":"BFpilot.elf"}]}', "BFpilot itself"),
                     (b'{"entries":[{"name":"a.elf","delay_ms":61000}]}', "delay too long"),
@@ -103,6 +105,13 @@ check(s == 400, "manual run of an empty list refused")
 # ---- library payloads for the list
 for name in ("hello.elf", "tool.bin"):
     call("/api/payloads/import", post=True, path=f"/data/test/payload-src/{name}", mode="replace")
+before = launches()
+duplicate = {"enabled": True, "entries": [{"name": "hello.elf"}, {"name": "hello.elf"}, {"name": "tool.bin"}]}
+json.dump(duplicate, open(os.path.join(FIX, "data/BFpilot/autoload.json"), "w"))
+_, j = call("/api/payloads/autoload")
+check(j["config_error"] and len(j["config"]["entries"]) == 3, "existing duplicates remain visible for correction")
+s, _ = call("/api/payloads/autoload/run", post=True)
+check(s == 400 and launches() == before, "saved duplicate list sends nothing")
 cfg = {"enabled": True, "entries": [{"name": "hello.elf", "delay_ms": 0}, {"name": "gone.elf", "delay_ms": 0},
                                      {"name": "tool.bin", "delay_ms": 1000, "enabled": True},
                                      {"name": "script.js", "enabled": False}]}
@@ -121,7 +130,7 @@ s2, _ = call("/api/payloads/autoload/run", post=True)
 check(s2 == 409, "second run while running refused")
 j = run_state({"done", "failed", "cancelled"})
 items = {i["name"]: i["status"] for i in j["run"]["items"]}
-check(items == {"hello.elf": "launched", "gone.elf": "missing", "tool.bin": "launched", "script.js": "off"},
+check(items == {"hello.elf": "sent", "gone.elf": "missing", "tool.bin": "sent", "script.js": "off"},
       f"manual run statuses {items}")
 check(launches() == before + 2, "two payloads sent")
 check(not os.path.exists(os.path.join(FIX, "data/BFpilot/autoload-state.json")), "manual run leaves the boot marker alone")
@@ -210,7 +219,8 @@ check(j["run"]["state"] == "idle" and j["run"]["message"] == "" and launches() =
 cfg["enabled"] = True
 call("/api/payloads/autoload/save", post=True, body=json.dumps(cfg).encode())
 set_boot(1797300000)
-subprocess.run(["pkill", "-f", "fake_elfldr.py"])
+loader.terminate()
+loader.wait(timeout=10)
 time.sleep(0.3)
 start()
 j = run_state({"done", "failed"}, 40)

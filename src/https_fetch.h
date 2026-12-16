@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -38,7 +39,7 @@ int bfpilot_https_get(const char *url, int policy, size_t max_bytes, const char 
  * the SHA-256 of the body. cancel (optional) aborts when it becomes nonzero
  * (-ECANCELED). The caller fsyncs/renames. */
 int bfpilot_https_download_fd(const char *url, int policy, int fd, uint64_t max_bytes,
-                              const char *accept, volatile int *cancel,
+                              const char *accept, atomic_int *cancel,
                               bfpilot_https_progress_fn progress, void *context,
                               char sha256_hex[65], bfpilot_https_info_t *info);
 

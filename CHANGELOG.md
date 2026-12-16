@@ -5,6 +5,13 @@
 See the [release notes](docs/RELEASE_NOTES_v0.5.0-beta.1.md) for the full list and
 known limitations.
 
+- Added optional German, French and Italian. English stays the default.
+- Kept SMB controls visible on short screens and added warnings for incomplete
+  Storage results. Stopped scans on serious drive errors.
+- Protected files changed during moves between drives and folder merges.
+- Preserved local payload names on update, reported failed refreshes, and
+  prevented duplicate autoload entries. Sending to the loader is reported separately
+  from successful startup.
 - Added the Packages, Payloads, Storage and Settings sections, with L2/R2 to switch.
 - Added FTP and WebDAV connections, NTFS disk images and read-only NTFS USB drives.
 - Added a payload library, GitHub and catalog downloads over HTTPS, and autoload.

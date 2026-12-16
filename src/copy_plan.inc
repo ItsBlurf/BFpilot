@@ -1,6 +1,13 @@
 /* Counts a folder while its copy already runs. The page can then show a
  * percentage, and a copy that cannot fit stops early instead of at the end.
- * A count that fails is only a missing percentage. */
+ * A missing count is harmless unless the drive itself reports a fault. */
+#include "fs_errors.h"
+
+static void copy_plan_fault(int error) {
+  if(!bfpilot_fs_fatal(error)) return;
+  job_set_error("Drive error while counting files: %s", strerror(error));
+  atomic_store(&g_job.cancel, 1);
+}
 struct copy_plan {
   pthread_t  thread;
   int        started;
@@ -45,6 +52,7 @@ static void *copy_plan_thread(void *context) {
     bfpilot_io_end(endpoint);
   } else rc = bfpilot_tree_walk(plan->source, plan->device, copy_plan_entry,
                                 copy_plan_cancelled, plan);
+  if(rc) copy_plan_fault(-rc);
   if(rc || copy_plan_cancelled(plan)) return NULL;
   copy_plan_ready(plan->files, plan->bytes);
 
@@ -52,7 +60,11 @@ static void *copy_plan_thread(void *context) {
    * their space, so compare only what comes after them. Free space is read
    * first: anything that starts in between makes this check milder. */
   unsigned long long available;
-  if(!plan->room[0] || check_free_space_for_bytes(plan->room, 1, &available) < 0) return NULL;
+  if(!plan->room[0]) return NULL;
+  if(check_free_space_for_bytes(plan->room, 1, &available) < 0) {
+    copy_plan_fault(errno);
+    return NULL;
+  }
   long left = plan->bytes - atomic_load(&g_job.total_bytes);
   if(left > 0 && (unsigned long long)left > available && !copy_plan_cancelled(plan)) {
     int large = left >= 1000000000L;

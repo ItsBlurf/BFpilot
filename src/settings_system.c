@@ -10,6 +10,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +34,7 @@ static pthread_mutex_t fan_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
   int stock;          /* 0 until known */
   int guard_running;
-  volatile int guard_stop;
+  atomic_int guard_stop;
   int target;
   char state[16];     /* off guarding stopped conflict failed */
   char message[160];

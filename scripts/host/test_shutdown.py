@@ -44,7 +44,7 @@ def status():
 
 def spawn():
     servers.append(subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, FIX,
-                                     f"/tmp/bfextras/shutdown-{len(servers)}.log"]))
+                                     f"{FIX}/../shutdown-{len(servers)}.log"]))
     return servers[-1]
 
 
@@ -67,7 +67,6 @@ def stalled_request():
     return s
 
 
-subprocess.run(["pkill", "-x", "bfpilot-host"])
 time.sleep(0.5)
 first = spawn()
 check(wait(status, 10), "server started")
@@ -134,8 +133,8 @@ check(wait(status, 10), "server started with the saved index")
 again = index()
 check(again["entries"] == built["entries"] and not again["stale"],
       f"saved index is not marked stale after a restart ({again['entries']} {again['stale']})")
-subprocess.run(["pkill", "-x", "bfpilot-host"])
 for s in servers:
+    s.terminate()
     s.wait(timeout=10)
 print(f"shutdown test failures={len(failures)}")
 sys.exit(bool(failures))

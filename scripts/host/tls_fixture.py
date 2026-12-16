@@ -231,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
             data = PAYLOADS.get(name)
             if data is None:
                 return self.send(404, b"no", "text/plain")
+            if mode.get("pause"):
+                time.sleep(0.5)
             if mode.get("corrupt"):
                 data = data[:-1] + b"X"
             if mode.get("truncate"):

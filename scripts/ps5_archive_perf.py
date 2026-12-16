@@ -389,7 +389,9 @@ def main() -> int:
         print("WARN negative nice values raise archive priority; test them only after stable baseline runs",
               flush=True)
 
-    host = os.environ.get("PS5_IP", "192.168.1.100")
+    host = os.environ.get("PS5_IP", "").strip()
+    if not host:
+        raise SystemExit("Set PS5_IP to the current console address first.")
     port = os.environ.get("BF_WEB_PORT", "5905")
     base = f"http://{host}:{port}"
     password = os.environ.get("BF_ARCHIVE_PASSWORD", "")

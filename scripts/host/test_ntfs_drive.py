@@ -98,7 +98,6 @@ try:
     other, _ = drive("other.img", 64, 512, "label: dos\nstart=2048, type=c\n", {}, {})
     before = digest(open(late_path, "rb").read())
     run(sys.executable, f"{REPO}/scripts/host/make_fixture.py", fix)
-    subprocess.run(["pkill", "-x", "bfpilot-host"])
     time.sleep(0.5)
     server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, fix, os.path.join(root, "server.log")])
     for _ in range(50):
@@ -180,10 +179,9 @@ try:
     s2, j2 = call("/api/fs/list", path=top + "/many")
     check(s != 200 or digest(j) != digest(blob) if isinstance(j, bytes) else True, "a lost drive gives no wrong data")
     check(call("/api/status")[0] == 200, f"BFpilot answers after the drive is gone ({s} {s2})")
-    subprocess.run(["pkill", "-x", "bfpilot-host"])
 finally:
-    subprocess.run(["pkill", "-x", "bfpilot-host"])
     if server:
+        server.terminate()
         server.wait(timeout=10)
         log = open(os.path.join(root, "server.log"), errors="replace").read()
         for line in [l for l in log.splitlines() if "ERROR: " in l or "runtime error" in l][:5]:

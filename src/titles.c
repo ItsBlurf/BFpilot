@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 
 #include "extras_util.h"
+#include "fs_errors.h"
 #include "pkg_file.h"
 #include "title_id.h"
 
@@ -17,7 +18,8 @@ const char *const bfpilot_title_bases[BFPILOT_TITLE_BASES] = {"/user", "/mnt/ext
 
 static int is_dir(const char *path) {
   struct stat st;
-  return !lstat(path, &st) && S_ISDIR(st.st_mode);
+  if(lstat(path, &st)) return bfpilot_fs_fatal(errno) ? -errno : 0;
+  return S_ISDIR(st.st_mode);
 }
 
 int bfpilot_title_read_param(const char *path, char *name, size_t name_size, char *version, size_t version_size) {
@@ -51,32 +53,41 @@ int bfpilot_title_lookup(const char *id, bfpilot_title_info_t *info) {
   char path[256];
   for(int i = 0; i < BFPILOT_TITLE_BASES && !info->installed; i++) {
     snprintf(path, sizeof(path), "%s/app/%s", bfpilot_title_bases[i], id);
-    if(!is_dir(path)) continue;
+    int found = is_dir(path);
+    if(found < 0) return found;
+    if(!found) continue;
     info->installed = 1;
     snprintf(info->base, sizeof(info->base), "%s", bfpilot_title_bases[i]);
     snprintf(path, sizeof(path), "%s/patch/%s", bfpilot_title_bases[i], id);
-    info->has_patch = is_dir(path);
+    found = is_dir(path);
+    if(found < 0) return found;
+    info->has_patch = found;
   }
   /* appmeta: internal first, then the system copy, then the extended drives. */
   const char *metas[] = {"/user/appmeta", "/system_data/priv/appmeta", "/mnt/ext0/user/appmeta",
                          "/mnt/ext1/user/appmeta"};
   for(size_t i = 0; i < sizeof(metas) / sizeof(metas[0]); i++) {
     snprintf(path, sizeof(path), "%s/%s/param.json", metas[i], id);
-    if(bfpilot_title_read_param(path, info->name, sizeof(info->name), info->version, sizeof(info->version)))
-      continue;
+    int rc = bfpilot_title_read_param(path, info->name, sizeof(info->name), info->version, sizeof(info->version));
+    if(bfpilot_fs_fatal(-rc)) return rc;
+    if(rc) continue;
     snprintf(info->meta_dir, sizeof(info->meta_dir), "%s/%s", metas[i], id);
     break;
   }
   /* Homebrew tiles keep their metadata in the app folder itself. */
   if(!info->meta_dir[0] && info->installed) {
     snprintf(path, sizeof(path), "%s/app/%s/sce_sys/param.json", info->base, id);
-    if(!bfpilot_title_read_param(path, info->name, sizeof(info->name), info->version, sizeof(info->version)))
+    int rc = bfpilot_title_read_param(path, info->name, sizeof(info->name), info->version, sizeof(info->version));
+    if(bfpilot_fs_fatal(-rc)) return rc;
+    if(!rc)
       snprintf(info->meta_dir, sizeof(info->meta_dir), "%s/app/%s/sce_sys", info->base, id);
   }
   /* PS4 titles: param.sfo in the system appmeta copy. */
   for(size_t i = 0; !info->meta_dir[0] && i < sizeof(metas) / sizeof(metas[0]); i++) {
     snprintf(path, sizeof(path), "%s/%s/param.sfo", metas[i], id);
-    if(bfpilot_sfo_read_file(path, info->name, sizeof(info->name), info->version, sizeof(info->version))) continue;
+    int rc = bfpilot_sfo_read_file(path, info->name, sizeof(info->name), info->version, sizeof(info->version));
+    if(bfpilot_fs_fatal(-rc)) return rc;
+    if(rc) continue;
     snprintf(info->meta_dir, sizeof(info->meta_dir), "%s/%s", metas[i], id);
   }
   /* The icon can sit beside the metadata, in /user/appmeta, or in the app folder. */
@@ -87,7 +98,11 @@ int bfpilot_title_lookup(const char *id, bfpilot_title_info_t *info) {
   if(info->installed) snprintf(candidates[nc++], sizeof(candidates[0]), "%s/app/%s/sce_sys/icon0.png", info->base, id);
   for(int i = 0; i < nc; i++) {
     struct stat st;
-    if(!lstat(candidates[i], &st) && S_ISREG(st.st_mode)) {
+    if(lstat(candidates[i], &st)) {
+      if(bfpilot_fs_fatal(errno)) return -errno;
+      continue;
+    }
+    if(S_ISREG(st.st_mode)) {
       snprintf(info->icon, sizeof(info->icon), "%s", candidates[i]);
       break;
     }

@@ -59,8 +59,13 @@ worker_request_wait(const char *request, char *response, size_t response_size,
   if(sock < 0) return -errno;
   struct timeval send_timeout = {.tv_sec = PKG_WORKER_REPLY_SECONDS, .tv_usec = 0};
   struct timeval reply_timeout = {.tv_sec = reply_seconds, .tv_usec = 0};
-  (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &reply_timeout, sizeof(reply_timeout));
-  (void)setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
+  /* Never submit a package on a socket that could wait forever. */
+  if(setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &reply_timeout, sizeof(reply_timeout)) ||
+     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout))) {
+    int rc = -errno;
+    close(sock);
+    return rc;
+  }
   struct sockaddr_in address;
   memset(&address, 0, sizeof(address));
   address.sin_family = AF_INET;

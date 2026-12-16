@@ -67,8 +67,8 @@ release_pipe(void) {
                                      (unsigned long)args->kpipe_addr);
 }
 
-int
-bfpilot_kernel_guard_init(void) {
+static int
+startup_check(void) {
   pthread_mutex_lock(&g_kernel_lock);
   /* The SDK's own test for "return to the host program instead of exiting". */
   g_hosted = kernel_dynlib_dlsym(-1, 0x2001, "sceKernelDlsym") != 0;
@@ -89,8 +89,8 @@ bfpilot_process_exit(int code) {
   _exit(code);
 }
 #else
-int
-bfpilot_kernel_guard_init(void) {
+static int
+startup_check(void) {
   return 0;
 }
 
@@ -104,6 +104,18 @@ bfpilot_process_exit(int code) {
   exit(code);
 }
 #endif
+
+void
+bfpilot_kernel_guard_init(void) {
+  int rc = startup_check();
+  if(!rc) return;
+  /* No worker or service may start if the initial safety check failed.
+   * An ordinary exit could also be unsafe at this point. Stay idle until
+   * the owner restarts the console, without spinning or retrying. */
+  fprintf(stderr, "BFpilot: startup safety check failed (%d). Restart the console.\n", rc);
+  fflush(stderr);
+  for(;;) pause();
+}
 
 void
 bfpilot_kernel_begin(void) {

@@ -109,6 +109,8 @@ src_sha = sha_file(os.path.join(FIX, "data/test/payload-src/receipt.elf"))
 check(sha_file(os.path.join(LIB, "receipt.elf")) == src_sha, "imported bytes match the source")
 s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/receipt.elf")
 check(s == 409 and j.get("conflict"), "second import reports a name conflict")
+s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/receipt.elf", mode="update")
+check(s == 409 and j.get("conflict"), "import cannot use update mode to replace a file")
 s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/receipt.elf", mode="keep")
 check(s == 200 and j.get("name") == "receipt (2).elf", "keep both gives a numbered name")
 s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/notes.txt")
@@ -130,6 +132,24 @@ for bad in ("../x.elf", ".hidden.elf", "a/b.elf", ""):
 s, j = call("/api/payloads/delete", post=True, name="receipt (2).elf")
 check(s == 200 and not os.path.exists(os.path.join(LIB, "receipt (2).elf"))
       and not os.path.exists(os.path.join(LIB, ".meta/receipt (2).elf.json")), "delete removes file and metadata")
+
+s, j = call("/api/payloads/updates", refresh=1)
+check(s == 200 and j["checked"] == 0 and j["failed"] == 0, "imports alone have no update sources")
+long_name = "a" * 196 + ".elf"
+long_src = "/data/test/payload-src/" + long_name
+open(FIX + long_src, "wb").write(b"long")
+s, j = call("/api/payloads/import", post=True, path=long_src)
+check(s == 200 and j.get("name") == long_name, "200-byte name kept intact")
+s, j = call("/api/payloads/import", post=True, path=long_src, mode="keep")
+check(s == 400 and [x for x in os.listdir(LIB) if x.startswith("aaaa")] == [long_name],
+      "no numbered copy if its extension would be truncated")
+call("/api/payloads/favorite", post=True, name=long_name, on=1)
+check(any(x["name"] == long_name and x["favorite"] for x in call("/api/payloads/library")[1]["payloads"]),
+      "long favorite survives reload")
+call("/api/payloads/delete", post=True, name=long_name)
+os.remove(FIX + long_src)
+s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/a" + long_name)
+check(s == 400, "overlong basename rejected before import")
 
 # ---- launch + running
 before = len(received())
@@ -268,6 +288,13 @@ check(s == 500 and open(OLD, "rb").read() == old_bytes and open(os.path.join(LIB
       "failed details write: old payload and details untouched")
 check(not [x for x in os.listdir(LIB) if x.startswith(".part")], "no leftover part file")
 os.rmdir(block)
+details = os.path.join(LIB, ".meta/receipt.elf.json")
+os.rename(details, details + ".saved")
+os.mkdir(details)
+s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/receipt.elf", mode="replace")
+check(s == 500 and open(OLD, "rb").read() == old_bytes, "unusable metadata destination preserves the original")
+os.rmdir(details)
+os.rename(details + ".saved", details)
 s, j = call("/api/payloads/import", post=True, path="/data/test/payload-src/receipt.elf", mode="replace")
 check(s == 200 and open(OLD, "rb").read() == old_bytes + b"newer", "replace works once it can be recorded")
 with open(os.path.join(FIX, "data/test/payload-src/receipt.elf"), "wb") as f:
@@ -402,6 +429,39 @@ check("hello.elf" in names and names["hello.elf"]["latest"] == "v1.2.0", "new Gi
 check("tool.bin" not in names, "file absent from the new release is not flagged")
 fixture_mode()
 
+# Stale data must stay unavailable for both payloads from the same repository.
+fixture_mode(ratelimit=1)
+key = "api.github.com/repos/fixture/payloads/releases"
+hits = fixture_hits()[key]
+s, j = call("/api/payloads/updates", refresh=1)
+check(s == 200 and j["updates"] == [] and j["failed"] == 2 and j["checked"] == 0 and fixture_hits()[key] == hits + 1,
+      "one failed refresh cannot claim an update or success for another payload")
+fixture_mode()
+gh = dict(post=True, repo="fixture/payloads", tag="v1.1.0", asset="hello.elf")
+s, _ = call("/api/payloads/github/download", **gh, mode="keep")
+copy_name = "hello (2).elf"
+check(s == 200 and wait_job()["name"] == copy_name, "GitHub keep both saves the numbered copy")
+gh.update(mode="update", tag="v1.2.0")
+for target, expected in (("receipt.elf", 409), ("missing.elf", 409), ("", 400), ("../hello.elf", 400), ("tool.bin", 400)):
+    s, _ = call("/api/payloads/github/download", **gh, target=target)
+    check(s == expected, f"update refuses unrelated or invalid target {target!r}")
+s, _ = call("/api/payloads/github/download", **gh, target=copy_name)
+check(s == 200 and wait_job()["state"] == "done" and
+      json.load(open(os.path.join(LIB, ".meta/hello.elf.json")))["tag"] == "v1.1.0" and
+      json.load(open(os.path.join(LIB, ".meta/hello (2).elf.json")))["tag"] == "v1.2.0",
+      "GitHub update only replaces the chosen numbered copy")
+for relpath in (".meta/hello (2).elf.json", copy_name):
+    fixture_mode(pause=1)
+    s, _ = call("/api/payloads/github/download", **gh, target=copy_name)
+    path = os.path.join(LIB, relpath)
+    original = open(path, "rb").read()
+    open(path, "wb").write(b"changed since confirmation")
+    check(s == 200 and wait_job()["state"] == "failed" and open(path, "rb").read() == b"changed since confirmation",
+          f"update preserves concurrent edit to {relpath}")
+    open(path, "wb").write(original)
+call("/api/payloads/delete", post=True, name=copy_name)
+fixture_mode()
+
 # ---- catalogs
 s, j = call("/api/payloads/catalogs")
 check(s == 200 and j["sources"][0]["default"] and "itsplk.github.io" in j["sources"][0]["url"], "default catalog")
@@ -450,9 +510,30 @@ check(wait_job()["state"] == "done" and os.path.exists(os.path.join(LIB, ".meta/
 s, j = call("/api/payloads/catalog", source=0)
 hello = [p for p in j["payloads"] if p["id"] == "hello"][0]
 check(hello["installed"] == "hello.elf" and not hello["update"], "catalog shows installed version")
+s, _ = call("/api/payloads/catalog/download", post=True, source=0, id="hello", mode="keep")
+check(s == 200 and wait_job()["name"] == copy_name, "catalog keep both saves the numbered copy")
+s, _ = call("/api/payloads/catalog/download", post=True, source=1, id="hello", mode="update", target=copy_name)
+check(s == 409, "catalog update requires matching source URL")
+s, _ = call("/api/payloads/catalog/download", post=True, source=0, id="badsum", mode="update", target=copy_name)
+check(s == 409, "catalog update requires matching ID")
+s, _ = call("/api/payloads/catalog/download", post=True, source=0, id="hello", mode="update", target=copy_name)
+check(s == 200 and wait_job()["name"] == copy_name, "catalog update keeps the chosen numbered copy")
+call("/api/payloads/delete", post=True, name=copy_name)
+details = os.path.join(LIB, ".meta/hello.elf.json")
+meta = json.load(open(details))
+meta["sha256"] = "1" * 64
+json.dump(meta, open(details, "w"))
+s, j = call("/api/payloads/catalog", source=0)
+check(any(p["id"] == "hello" and p["update"] for p in j["payloads"]), "catalog shows changed checksum at same version")
+s, j = call("/api/payloads/updates", refresh=1)
+check(any(p["name"] == "hello.elf" for p in j["updates"]), "library agrees about same-version checksum change")
 fixture_mode(catalog="garbage")
 s, j = call("/api/payloads/catalog", source=0, refresh=1)
 check(s == 200 and j["stale"], "broken catalog keeps the cached copy")
+s, j = call("/api/payloads/updates", refresh=1)
+check(s == 200 and not j["updates"] and j["failed"] == 1 and j["checked"] == 1, "stale catalog excluded from update check")
+meta["sha256"] = SHA["hello.elf"]
+json.dump(meta, open(details, "w"))
 fixture_mode()
 s, j = call("/api/payloads/catalogs/remove", post=True, index=1)
 check(s == 200 and len(j["sources"]) == 1, "custom catalog removed")

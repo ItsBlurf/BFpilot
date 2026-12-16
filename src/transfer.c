@@ -1011,6 +1011,13 @@ static int reserve_internal_output(int fd, unsigned long long size) {
 #endif
 }
 
+/* Share the bounded source records used for network moves. Only fallback
+ * moves allocate records. Ordinary copies and same-device renames stay cheap. */
+struct remote_manifest;
+static int remote_identity(const struct stat *, const struct stat *, int);
+static int remote_record_add(struct remote_manifest *, const char *, const struct stat *);
+static const struct stat *remote_record_find(const struct remote_manifest *, const char *);
+
 static int
 copy_file(const char *src, const char *dst, const struct stat *expected) {
   int flags = O_RDONLY;
@@ -1025,7 +1032,7 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
   struct stat opened;
   int stat_rc = fstat(in, &opened);
   if(stat_rc != 0 || !S_ISREG(opened.st_mode) ||
-     opened.st_dev != expected->st_dev || opened.st_ino != expected->st_ino) {
+     !remote_identity(&opened, expected, 1)) {
     int saved_errno = stat_rc != 0 ? errno : EAGAIN;
     job_set_error("source changed before copy: %s", src);
     close(in);
@@ -1103,9 +1110,7 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
   struct stat final_source;
   if(rc == 0) {
     int verify_rc = fstat(in, &final_source);
-    if(verify_rc != 0 || final_source.st_dev != expected->st_dev ||
-       final_source.st_ino != expected->st_ino ||
-       final_source.st_size != expected->st_size) {
+    if(verify_rc != 0 || !remote_identity(&final_source, expected, 1)) {
       saved_errno = verify_rc != 0 ? errno : EAGAIN;
       job_set_error("source changed during copy: %s", src);
       rc = -1;
@@ -1132,10 +1137,17 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
 }
 
 
-struct copy_walk_context { const char *destination; };
+struct copy_walk_context {
+  const char *destination;
+  struct remote_manifest *move;
+};
 static int copy_entry(const char *src, const char *relative,
                        const struct stat *st, void *context) {
   struct copy_walk_context *copy = context;
+  if(copy->move) {
+    int rc = remote_record_add(copy->move, relative, st);
+    if(rc) return rc;
+  }
   char dst[1024];
   if(*relative) {
     if(join_path_checked(dst, sizeof(dst), copy->destination, relative) != 0)
@@ -1179,22 +1191,34 @@ static int copy_entry(const char *src, const char *relative,
   atomic_fetch_add(&g_job.done_files, 1);
   return 0;
 }
-static int copy_recursive(const char *src, const char *dst, dev_t root_dev) {
-  struct copy_walk_context copy = {dst};
+static int copy_recursive(const char *src, const char *dst, dev_t root_dev,
+                          struct remote_manifest *move) {
+  struct copy_walk_context copy = {dst, move};
   int rc = bfpilot_tree_walk(src, root_dev, copy_entry, walk_job_cancelled, &copy);
   if(rc != 0) errno = -rc;
   return rc == 0 ? 0 : -1;
 }
 
-struct delete_context { int progress; };
+struct delete_context {
+  int progress;
+  const struct remote_manifest *move;
+};
 static int delete_entry(const char *path, const char *relative,
                          const struct stat *st, void *context) {
-  (void)relative;
   struct delete_context *remove = context;
   struct stat current;
   if(lstat(path, &current) != 0) return -errno;
   if(current.st_dev != st->st_dev || current.st_ino != st->st_ino ||
      (current.st_mode & S_IFMT) != (st->st_mode & S_IFMT)) return -EAGAIN;
+  if(remove->move) {
+    const struct stat *original = remote_record_find(remove->move, relative);
+    /* Removing children changes directory times. Require its identity and
+     * rely on rmdir to refuse any newly arrived child. */
+    if(!original || !remote_identity(original, &current, S_ISREG(current.st_mode))) {
+      job_set_error("Source changed during move. Kept %s", path);
+      return -EAGAIN;
+    }
+  }
   if(remove->progress) job_set_current(path);
   if((S_ISDIR(st->st_mode) ? rmdir(path) : unlink(path)) != 0) return -errno;
   if(remove->progress) {
@@ -1204,7 +1228,7 @@ static int delete_entry(const char *path, const char *relative,
   return 0;
 }
 static int delete_recursive(const char *path, dev_t root_dev, int count_progress) {
-  struct delete_context remove = {count_progress};
+  struct delete_context remove = {.progress = count_progress};
   int rc = bfpilot_tree_walk_post(path, root_dev, delete_entry,
                                  walk_job_cancelled, &remove);
   if(rc != 0) errno = -rc;
@@ -1434,12 +1458,27 @@ static int dav_revision_valid(const char *revision) {
 #include "copy_plan.inc"
 #include "remote_jobs.inc"
 
+/* First check the whole source without deleting anything. Recheck each
+ * entry at removal too, in case a writer raced the verification walk. */
+static int finish_local_move(const char *src, dev_t dev, struct remote_manifest *move) {
+  if(!move->count) return -EAGAIN;
+  qsort(move->records, move->count, sizeof(*move->records), remote_record_compare);
+  struct remote_copy verify = {.manifest = *move};
+  job_set_current("Checking source before cleanup");
+  int rc = bfpilot_tree_walk(src, dev, remote_verify_source, walk_job_cancelled, &verify);
+  if(rc) return rc;
+  if(verify.verified_count != move->count) return -EAGAIN;
+  struct delete_context remove = {.move = move};
+  return bfpilot_tree_walk_post(src, dev, delete_entry, walk_job_cancelled, &remove);
+}
+
 
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
 static void ntfs_rebase(char *path, const char *generation);
 /* Copy or move a local file or folder into a writable NTFS image. Every
  * write publishes a new image generation; later paths follow it. */
 struct ntfs_import {
+  struct remote_manifest *move;
   char root[1024];       /* destination entry, rebased as the image changes */
   char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
   int overwrite;
@@ -1476,6 +1515,10 @@ static void ntfs_import_target(const struct ntfs_import *import, const char *rel
 static int ntfs_import_entry(const char *path, const char *relative,
                              const struct stat *st, void *context) {
   struct ntfs_import *import = context;
+  if(import->move) {
+    int record = remote_record_add(import->move, relative, st);
+    if(record) return record;
+  }
   char target[1024], next[BFPILOT_NTFS_GENERATION_LENGTH + 1] = "";
   ntfs_import_target(import, relative, target);
   if(strlen(import->root) + strlen(relative) + 2 > sizeof(target)) return -ENAMETOOLONG;
@@ -1495,8 +1538,7 @@ static int ntfs_import_entry(const char *path, const char *relative,
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if(fd < 0) return -errno;
     struct stat opened;
-    if(fstat(fd, &opened) || opened.st_dev != st->st_dev || opened.st_ino != st->st_ino ||
-       opened.st_size != st->st_size) {
+    if(fstat(fd, &opened) || !remote_identity(&opened, st, 1)) {
       close(fd);
       return -ESTALE;
     }
@@ -1505,7 +1547,9 @@ static int ntfs_import_entry(const char *path, const char *relative,
     const char *stage = "";
     rc = bfpilot_ntfs_upload(target, &source, next, &stage);
     if(rc && body.error) rc = -body.error; /* the writer reports fill failures as EINVAL */
-    close(fd);
+    if(!rc && fstat(fd, &opened)) rc = -errno;
+    if(!rc && !remote_identity(&opened, st, 1)) rc = -ESTALE;
+    if(close(fd) && !rc) rc = -errno;
     if(!rc) atomic_fetch_add(&g_job.done_files, 1);
   } else {
     return -EOPNOTSUPP; /* links and special files are not copied */
@@ -1520,7 +1564,8 @@ static int ntfs_import_entry(const char *path, const char *relative,
 static void *
 ntfs_import_worker(struct copy_arg *a) {
   struct stat src_st;
-  struct ntfs_import import = {.overwrite = a->overwrite};
+  struct remote_manifest moved = {0};
+  struct ntfs_import import = {.overwrite = a->overwrite, .move = a->is_move ? &moved : NULL};
   const char *message = NULL;
   int rc = 0;
   if(lstat(a->src, &src_st) != 0) {
@@ -1562,9 +1607,10 @@ ntfs_import_worker(struct copy_arg *a) {
   /* A move removes the local source only after every entry was written. */
   if(!rc && a->is_move) {
     job_set_current(a->src);
-    if(S_ISDIR(src_st.st_mode) ? delete_recursive(a->src, src_st.st_dev, 0) : unlink(a->src))
-      rc = -errno, message = "copied into the NTFS image, but the source could not be removed";
+    rc = finish_local_move(a->src, src_st.st_dev, &moved);
+    if(rc) message = "Copied into the NTFS image. Check the source before removing anything.";
   }
+  remote_manifest_free(&moved);
   /* Report where the destination folder lives now, for the browser. */
   char folder[1024];
   snprintf(folder, sizeof(folder), "%s", a->dst);
@@ -1644,7 +1690,7 @@ copy_worker(void *arg) {
   atomic_store(&g_job.total_known, 0);
   job_set_current(a->src);
 
-  if(stat(a->dst, &dst_st) == 0) {
+  if(lstat(a->dst, &dst_st) == 0) {
     if(!S_ISDIR(dst_st.st_mode)) {
       job_end(-1, "target exists and is not a folder");
       free(a);
@@ -1666,11 +1712,14 @@ copy_worker(void *arg) {
       return NULL;
     }
   }
-  if(stat(a->dst, &dst_st) == 0) {
-    pthread_mutex_lock(&g_job.lock);
-    g_job.destination_dev = (unsigned long)dst_st.st_dev;
-    pthread_mutex_unlock(&g_job.lock);
+  if(lstat(a->dst, &dst_st) || !S_ISDIR(dst_st.st_mode)) {
+    job_end(-1, "Destination folder is unavailable");
+    free(a);
+    return NULL;
   }
+  pthread_mutex_lock(&g_job.lock);
+  g_job.destination_dev = (unsigned long)dst_st.st_dev;
+  pthread_mutex_unlock(&g_job.lock);
 
   const char *base = path_basename(a->src);
   if(join_path_checked(final_dst, sizeof(final_dst), a->dst, base) != 0) {
@@ -1690,7 +1739,7 @@ copy_worker(void *arg) {
       free(a);
       return NULL;
     }
-    if(S_ISDIR(src_st.st_mode) != S_ISDIR(final_st.st_mode)) {
+    if((src_st.st_mode & S_IFMT) != (final_st.st_mode & S_IFMT)) {
       job_end(-1, "source and destination types conflict");
       free(a);
       return NULL;
@@ -1749,7 +1798,8 @@ copy_worker(void *arg) {
   }
   struct copy_plan plan;
   copy_plan_start(&plan, a->src, &src_st, a->dst);
-  int rc = copy_recursive(a->src, staging_dst, src_st.st_dev);
+  struct remote_manifest moved = {0};
+  int rc = copy_recursive(a->src, staging_dst, src_st.st_dev, a->is_move ? &moved : NULL);
   int copy_errno = errno;
   copy_plan_finish(&plan);
   errno = copy_errno;
@@ -1758,6 +1808,7 @@ copy_worker(void *arg) {
     char err[160];
     snprintf(err, sizeof(err), "copy: %s",
              job_cancelled() ? "cancelled" : strerror(saved_errno));
+    remote_manifest_free(&moved);
     (void)delete_recursive_force(staging_dst);
     errno = saved_errno;
     job_end(-1, err);
@@ -1765,6 +1816,7 @@ copy_worker(void *arg) {
     return NULL;
   }
   if(job_cancelled()) {
+    remote_manifest_free(&moved);
     (void)delete_recursive_force(staging_dst);
     job_end(-1, "cancelled");
     free(a);
@@ -1772,7 +1824,15 @@ copy_worker(void *arg) {
   }
   job_set_current("Finalizing destination");
   int finalize_rc;
-  if(merge_existing_dir) {
+  struct stat current;
+  int exists = lstat(final_dst, &current) == 0;
+  if(!exists && errno != ENOENT) {
+    finalize_rc = -1;
+  } else if(exists != final_exists || (exists && !remote_identity(&final_st, &current, 1))) {
+    errno = EEXIST;
+    finalize_rc = -1;
+    job_set_error("Destination changed during copy. Kept %s", final_dst);
+  } else if(merge_existing_dir) {
     finalize_rc = validate_staged_merge(staging_dst, final_dst,
                                         (dev_t)dst_st.st_dev);
     if(finalize_rc == 0) {
@@ -1786,6 +1846,7 @@ copy_worker(void *arg) {
     int saved_errno = errno;
     char err[160];
     snprintf(err, sizeof(err), "finalize: %s", strerror(saved_errno));
+    remote_manifest_free(&moved);
     (void)delete_recursive_force(staging_dst);
     errno = saved_errno;
     job_end(-1, err);
@@ -1794,9 +1855,13 @@ copy_worker(void *arg) {
   }
   bfpilot_log("transfer finalized staging=%s final=%s merge=%d existed=%d",
               staging_dst, final_dst, merge_existing_dir, final_exists);
-  if(a->is_move && delete_recursive(a->src, src_st.st_dev, 0) != 0) {
+  bfpilot_search_mark_stale(a->is_move ? "move" : "copy");
+  rc = a->is_move ? finish_local_move(a->src, src_st.st_dev, &moved) : 0;
+  remote_manifest_free(&moved);
+  if(rc) {
+    errno = -rc;
     char err[160];
-    snprintf(err, sizeof(err), "post-move cleanup: %s",
+    snprintf(err, sizeof(err), "Copied. Check remaining source files: %s",
              job_cancelled() ? "cancelled" : strerror(errno));
     job_end(-1, err);
     free(a);
@@ -1806,7 +1871,6 @@ copy_worker(void *arg) {
     bfpilot_log("transfer source cleanup complete src=%s", a->src);
   }
 
-  bfpilot_search_mark_stale(a->is_move ? "move" : "copy");
   job_end(0, NULL);
   free(a);
   return NULL;

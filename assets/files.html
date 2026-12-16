@@ -102,7 +102,23 @@
     * {
       box-sizing: border-box;
     }
-    #smb-form label { display:block; }
+    /* Only the form fields scroll. Keep the actions within the TV frame. */
+    #smb-overlay { position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.85);z-index:10000;padding:2vh 3vw; }
+    #smb-form {
+      display:flex; flex-direction:column; max-width:calc(820px * var(--ts)); max-height:100%; margin:0 auto;
+      background:var(--paper); border:1px solid #344655; border-radius:8px; padding:calc(12px * var(--ts));
+    }
+    #smb-title { margin:0; font-size:1.2em; overflow-wrap:anywhere; }
+    #smb-fields {
+      display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:calc(10px * var(--ts));
+      min-height:0; overflow:auto; padding:calc(8px * var(--ts)) 6px; margin:calc(6px * var(--ts)) 0;
+    }
+    #smb-form label { display:block; min-width:0; overflow-wrap:anywhere; }
+    #smb-form input[type="checkbox"] { min-height:0; }
+    #smb-actions { display:flex; flex-wrap:wrap; gap:calc(6px * var(--ts)); }
+    #smb-actions button { white-space:normal; max-width:100%; }
+    #network-connection-note { grid-column:1/-1; margin:0; }
+    @media(max-width:620px) { #smb-fields { grid-template-columns:minmax(0, 1fr); } }
     #smb-form input:not([type="checkbox"]), #smb-form select,
     #archive-form input:not([type="checkbox"]), #archive-form select {
       display:block; margin-top:calc(5px * var(--ts)); width:100%; min-width:0; min-height:calc(36px * var(--ts)); padding:calc(7px * var(--ts)) calc(9px * var(--ts));
@@ -110,8 +126,8 @@
       border-radius:4px; font:inherit;
     }
     #smb-form [hidden] { display:none !important; }
-    #smb-options { display:grid;gap:calc(12px * var(--ts)); }
-    #smb-message { margin:0;overflow-wrap:anywhere; }
+    #smb-options { display:grid;grid-column:1/-1;grid-template-columns:inherit;gap:inherit; }
+    #smb-message { margin:0;overflow-wrap:anywhere;max-height:15vh;overflow:auto; }
     #archive-overlay [hidden], #job-results[hidden] { display:none !important; }
     #results-overlay[hidden] { display:none !important; }
     #results-cards article { border-top:1px solid var(--line);padding:calc(12px * var(--ts)) 0;overflow-wrap:anywhere; }
@@ -1495,26 +1511,28 @@
   <input id="ftp-unique-picker" type="file" hidden aria-label="File for server-generated FTP upload">
   <input id="folder-picker" class="hidden" type="file" multiple webkitdirectory directory>
   <iframe id="download-frame" class="hidden" title="File download"></iframe>
-  <div id="smb-overlay" role="dialog" aria-modal="true" aria-labelledby="smb-title" hidden style="position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
-    <form id="smb-form" style="max-width:calc(520px * var(--ts));margin:calc(20px * var(--ts)) auto;background:#101720;border:1px solid #344655;border-radius:8px;padding:calc(20px * var(--ts));display:grid;gap:calc(12px * var(--ts));">
+  <div id="smb-overlay" role="dialog" aria-modal="true" aria-labelledby="smb-title" hidden>
+    <form id="smb-form">
       <h2 id="smb-title">SMB Connections</h2>
-      <label>Saved connection <select id="smb-record"><option value="">New connection</option></select></label>
-      <label id="network-protocol-wrap" hidden>Connection type <select id="network-protocol"></select></label>
-      <label>Name <input id="smb-label" required maxlength="127" autocomplete="off"></label>
-      <label>Server <input id="smb-server" required maxlength="255" placeholder="hostname or IP, optional :port" autocomplete="off" spellcheck="false"></label>
-      <label id="network-base-wrap" hidden>Starting folder <input id="network-base" maxlength="1023" placeholder="/" autocomplete="off" spellcheck="false"></label>
-      <label>Username <input id="smb-user" maxlength="255" autocomplete="off" spellcheck="false"></label>
-      <label>Password <input id="smb-password" type="password" maxlength="255" autocomplete="new-password"></label>
-      <label><input id="smb-keep-password" type="checkbox"> Keep saved password when editing</label>
-      <div id="smb-options">
-        <label>Domain <input id="smb-domain" maxlength="127" autocomplete="off" spellcheck="false"></label>
-        <label>SMB dialect <select id="smb-dialect"><option value="0">SMB2 / SMB3 automatic</option><option value="2">SMB2</option><option value="3">SMB3</option></select></label>
-        <label><input id="smb-encrypt" type="checkbox"> Require SMB3 encryption</label>
-        <label><input id="smb-unsigned" type="checkbox"> Allow unsigned guest / older NAS connections</label>
+      <div id="smb-fields">
+        <label>Saved connection <select id="smb-record"><option value="">New connection</option></select></label>
+        <label id="network-protocol-wrap" hidden>Connection type <select id="network-protocol"></select></label>
+        <label>Name <input id="smb-label" required maxlength="127" autocomplete="off"></label>
+        <label>Server <input id="smb-server" required maxlength="255" placeholder="hostname or IP, optional :port" autocomplete="off" spellcheck="false"></label>
+        <label id="network-base-wrap" hidden>Starting folder <input id="network-base" maxlength="1023" placeholder="/" autocomplete="off" spellcheck="false"></label>
+        <label>Username <input id="smb-user" maxlength="255" autocomplete="off" spellcheck="false"></label>
+        <label>Password <input id="smb-password" type="password" maxlength="255" autocomplete="new-password"></label>
+        <label><input id="smb-keep-password" type="checkbox"> Keep saved password when editing</label>
+        <div id="smb-options">
+          <label>Domain <input id="smb-domain" maxlength="127" autocomplete="off" spellcheck="false"></label>
+          <label>SMB dialect <select id="smb-dialect"><option value="0">SMB2 / SMB3 automatic</option><option value="2">SMB2</option><option value="3">SMB3</option></select></label>
+          <label><input id="smb-encrypt" type="checkbox"> Require SMB3 encryption</label>
+          <label><input id="smb-unsigned" type="checkbox"> Allow unsigned guest / older NAS connections</label>
+        </div>
+        <p id="network-connection-note" class="muted"></p>
       </div>
-      <p id="network-connection-note" class="muted"></p>
       <p id="smb-message" role="status" aria-live="polite"></p>
-      <div style="display:flex;gap:calc(8px * var(--ts));flex-wrap:wrap;">
+      <div id="smb-actions">
         <button type="submit" id="smb-save" class="primary">Save and Browse</button>
         <button type="button" id="network-test">Test Saved Connection</button>
         <button type="button" id="smb-remove" class="danger">Remove</button>
@@ -1779,9 +1797,79 @@
         watch.observe(top);
       }
     })();
-    // English labels; interpolate parameters without touching file names/content.
+    // Capture only labels present in the template. Never translate user data,
+    // filenames, editor text, shortcuts or the contents of a newly drawn row.
+    const LANG_KEY = 'bfpilot:lang:v1';
+    const languages = [['en', 'English'], ['de', 'Deutsch'], ['fr', 'Français'], ['it', 'Italiano']];
+    const templateLabels = [];
+    let language = 'en', languageScript = null, languageRequest = 0;
+    function captureLabels() {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.parentElement.closest('script,style,textarea,svg')) continue;
+        const label = node.data.trim().replace(/\s+/g, ' ');
+        if (/[a-z]{2}/i.test(label)) templateLabels.push([node, '', label, node.data]);
+      }
+      for (const target of document.querySelectorAll('[title],[aria-label],[placeholder]')) {
+        for (const attr of ['title', 'aria-label', 'placeholder']) {
+          const label = target.getAttribute(attr);
+          if (label) templateLabels.push([target, attr, label, label]);
+        }
+      }
+    }
+    function loadLanguages() {
+      if (!languageScript) languageScript = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = '/languages.js';
+        script.onload = () => window.BFTranslate ? resolve() : script.onerror();
+        script.onerror = () => {
+          languageScript = null;
+          reject(new Error(formatText('Could not load languages.')));
+        };
+        document.head.appendChild(script);
+      });
+      return languageScript;
+    }
+    async function setLanguage(key, save) {
+      if (!languages.some(item => item[0] === key)) return;
+      const request = ++languageRequest;
+      if (key === language) return;
+      if (key !== 'en') await loadLanguages();
+      if (request !== languageRequest) return;
+      language = key;
+      document.documentElement.lang = key;
+      for (const [node, attr, label, source] of templateLabels) {
+        if (!node.parentNode) continue;
+        const translated = formatText(label);
+        if (attr) node.setAttribute(attr, translated);
+        else node.data = source.replace(/\S[\s\S]*\S|\S/, () => translated);
+      }
+      if (!save) return;
+      try { localStorage.setItem(LANG_KEY, key); }
+      catch (err) { toast(formatText('Could not save the language in this browser.'), 'err'); }
+      if (IS_PS5_BROWSER) {
+        const label = formatText(FULL ? 'Exit fullscreen' : 'Fullscreen');
+        el('fullscreen').title = label;
+        el('fullscreen').setAttribute('aria-label', label);
+      }
+      const status = el('status');
+      status.querySelector('span:last-child').textContent = formatText(status.classList.contains('ready') ? 'Ready' : 'Offline');
+      refreshPlaces(true);
+      refreshSearchStatus(true);
+      renderStorageSummary();
+      drawList();
+      updateSelection();
+      updateClipboard();
+      fitToolbar();
+    }
+    function translateMessage(value) {
+      return language === 'en' ? value : window.BFTranslate(language, value, true);
+    }
     function formatText(value, parameters) {
-      if (!parameters || typeof value !== 'string') return value;
+      if (typeof value !== 'string') return value;
+      if (language !== 'en') value = window.BFTranslate(language, value);
+      if (!parameters) return value;
       return value.replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (match, key) =>
         Object.prototype.hasOwnProperty.call(parameters, key) ? String(parameters[key]) : match);
     }
@@ -2080,7 +2168,7 @@
 
     function toast(message, kind) {
       const box = el('toast');
-      box.textContent = message;
+      box.textContent = translateMessage(message);
       box.className = 'toast show ' + (kind || '');
       clearTimeout(box._timer);
       // Long messages and errors stay long enough to read on a TV.
@@ -2406,7 +2494,7 @@
         const data = await api('/api/fs/places');
         state.networkProtocols = ['smb', 'ftp', 'webdav'].filter(
           protocol => (data.networkProtocols || ['smb']).includes(protocol));
-        const title = state.networkProtocols.length > 1 ? 'Network Connections' : 'SMB Connections';
+        const title = formatText(state.networkProtocols.length > 1 ? 'Network Connections' : 'SMB Connections');
         el('network-connections').textContent = title;
         el('smb-title').textContent = title;
         state.places = (data.places || []).map((place) => {
@@ -2437,18 +2525,18 @@
       el('smb-options').hidden = !smb;
       el('network-base-wrap').hidden = smb;
       el('smb-user').maxLength = smb ? 127 : 255;
-      el('network-connection-note').textContent = smb
+      el('network-connection-note').textContent = formatText(smb
         ? 'SMB uses signing or encryption unless unsigned access is enabled.'
         : el('network-protocol').value === 'webdav'
           ? 'HTTP WebDAV uses an unencrypted connection. Uploads require unused filenames.'
-          : 'FTP uses an unencrypted connection. Copies and uploads publish by server rename.';
+          : 'FTP uses an unencrypted connection. Copies and uploads publish by server rename.');
     }
 
     function entryPermissions(entry, compact = false) {
       if (!entry.remote) return formatMode(entry.mode);
       const label = networkProtocolLabels[state.networkProtocol];
       if (label && label !== 'SMB') return compact ? label : label + ' server permissions';
-      return compact ? formatText('SMB ACL') : 'SMB server ACL';
+      return compact ? formatText('SMB ACL') : formatText('SMB server ACL');
     }
 
     function updateNetworkActions() {
@@ -2529,7 +2617,7 @@
       for (const field of ['label', 'server', 'user', 'password']) fields[field] = el('smb-' + field).value;
       const keepPassword = el('smb-keep-password').checked;
       if (!smb && keepPassword && record && (fields.user !== record.user || fields.server !== record.server)) {
-        el('smb-message').textContent = 'Clear “Keep saved password” and enter the password for the new server or username.';
+        el('smb-message').textContent = formatText('Clear “Keep saved password” and enter the password for the new server or username.');
         el('smb-keep-password').focus();
         return;
       }
@@ -2546,13 +2634,13 @@
       }
       state.networkBusy = true;
       updateNetworkActions();
-      el('smb-message').textContent = 'Saving connection…';
+      el('smb-message').textContent = formatText('Saving connection…');
       try {
         const saved = await postForm('/api/fs/' + (smb ? 'smb' : 'net') + '/save', fields);
         closeNetworkConnections();
         await refreshPlaces(false);
         await openPath(smb ? '/smb/' + saved.id : saved.path);
-      } catch (err) { el('smb-message').textContent = err.message; }
+      } catch (err) { el('smb-message').textContent = translateMessage(err.message); }
       finally {
         fields.password = '';
         state.networkBusy = false;
@@ -2566,12 +2654,12 @@
       state.networkBusy = true;
       updateNetworkActions();
       const message = el('smb-message');
-      message.textContent = 'Testing saved connection…';
+      message.textContent = formatText('Testing saved connection…');
       try {
         await api('/api/fs/list?path=' + encodeURIComponent(record.path));
-        message.textContent = 'Connection available.';
+        message.textContent = formatText('Connection available.');
       } catch (err) {
-        message.textContent = err.message;
+        message.textContent = translateMessage(err.message);
       } finally {
         state.networkBusy = false;
         updateNetworkActions();
@@ -2580,7 +2668,7 @@
 
     async function removeNetworkConnection() {
       const record = selectedNetworkRecord();
-      if (!record || state.networkBusy || !confirm('Remove "' + displayFsText(record.label) + '"?')) return;
+      if (!record || state.networkBusy || !confirm(formatText('Remove "{name}"?', { name: displayFsText(record.label) }))) return;
       state.networkBusy = true;
       updateNetworkActions();
       try {
@@ -2590,7 +2678,7 @@
         await refreshPlaces(false);
         if (state.path === record.path || state.path.startsWith(record.path + '/')) await openPath('/' + kind);
       } catch (err) {
-        el('smb-message').textContent = err.message;
+        el('smb-message').textContent = translateMessage(err.message);
       } finally {
         state.networkBusy = false;
         updateNetworkActions();
@@ -2755,7 +2843,7 @@
       if (job.busy && job.cancelling) parts.push(formatText('Cancelling...'));
 
       if (job.current && (total > 0 || !known)) parts.push(displayFsText(job.current));
-      if (!parts.length) return job.error || formatText('Done');
+      if (!parts.length) return translateMessage(job.error) || formatText('Done');
       return parts.join(' | ');
     }
 
@@ -2845,7 +2933,7 @@
         parts.push(Number(job.filesDone || 0) + ' / ' + Number(job.totalFiles || 0) + formatText(' files'));
       }
       if (job.current) parts.push(displayFsText(job.current));
-      if (job.error) parts.push(displayFsText(job.error));
+      if (job.error) parts.push(translateMessage(displayFsText(job.error)));
       return parts.join(' | ');
     }
 
@@ -3413,8 +3501,8 @@
           '" data-sort="' + key + '" data-arrow="' +
           (state.sort.direction > 0 ? '\u25b2' : '\u25bc') + '">' + label + '</button>';
       };
-      head.innerHTML = `<span class="chk-col select-all-hit"><input type="checkbox" id="select-all-checkbox" aria-label="Select all visible items" ${allSelected ? 'checked' : ''} style="cursor: pointer;"></span>` +
-        '<span>Kind</span>' + sortHeader('name', state.search.active ? formatText('Path') : formatText('Name')) +
+      head.innerHTML = `<span class="chk-col select-all-hit"><input type="checkbox" id="select-all-checkbox" aria-label="${escHtml(formatText('Select all visible items'))}" ${allSelected ? 'checked' : ''} style="cursor: pointer;"></span>` +
+        '<span>' + escHtml(formatText('Kind')) + '</span>' + sortHeader('name', state.search.active ? formatText('Path') : formatText('Name')) +
         sortHeader('type', formatText('Type'), 'type-kind') + sortHeader('size', formatText('Size'), 'size') +
         sortHeader('mtime', formatText('Modified'), 'mtime') + sortHeader('mode', formatText('Permissions'), 'mode');
       list.appendChild(head);
@@ -3546,6 +3634,11 @@
       row.innerHTML = '<span class="chk-col"></span><span class="tag">...</span>' +
         '<span class="name">Loading</span><span class="type-kind"></span>' +
         '<span class="size"></span><span class="mtime"></span><span class="mode"></span>';
+      if (language !== 'en') {
+        head.querySelector('input').setAttribute('aria-label', formatText('Select all visible items'));
+        for (const span of head.querySelectorAll('span:not(.chk-col)')) span.textContent = formatText(span.textContent);
+        row.querySelector('.name').textContent = formatText('Loading');
+      }
       list.appendChild(head);
       list.appendChild(row);
     }
@@ -3568,18 +3661,18 @@
       }
       const parts = [Number(status.entries || 0).toLocaleString() +
         (status.running ? formatText(' seen') : formatText(' indexed'))];
-      parts.push(system ? 'system' : 'multi-root');
-      if (status.running) parts.push('indexing');
+      parts.push(formatText(system ? 'system' : 'multi-root'));
+      if (status.running) parts.push(formatText('indexing'));
       if (status.rootsSucceeded || status.rootsTried) {
         parts.push(formatText('roots ') + Number(status.rootsSucceeded || 0) + '/' +
           Number(status.rootsTried || status.rootsSucceeded || 0));
       }
       if (status.rootsFailed > 0) parts.push(status.rootsFailed + formatText(' root fails'));
-      if (status.stale) parts.push('stale');
-      if (status.truncated) parts.push('truncated');
+      if (status.stale) parts.push(formatText('stale'));
+      if (status.truncated) parts.push(formatText('truncated'));
       if (status.elapsedMs > 0) parts.push((Number(status.elapsedMs) / 1000).toFixed(1) + 's');
       if (status.lastQueryMs > 0) parts.push(formatText('query ') + Number(status.lastQueryMs).toFixed(0) + 'ms');
-      if (status.error) parts.push(status.error);
+      if (status.error) parts.push(translateMessage(status.error));
       return parts.join(' | ');
     }
 
@@ -3883,7 +3976,7 @@
           return false;
         }
         const action = verb === 'move' ? 'Move' : 'Copy';
-        if (!confirm(action + ' by FTP server rename? The server may replace a destination created by another client during the transfer.')) {
+        if (!confirm(formatText('{action} by FTP server rename? The server may replace a destination created by another client during the transfer.', { action: formatText(action) }))) {
           return false;
         }
       }
@@ -4340,7 +4433,7 @@
         let response = await fetch('/api/fs/pkg/install', options);
         let data = await response.json().catch(() => ({}));
         if (response.status === 409 && data.retryQueueId) {
-          if (!confirm('A previous package submission is unconfirmed. Have you checked your PS5 notifications and confirmed it is safe to replace this queue?')) return;
+          if (!confirm(formatText('A previous package submission is unconfirmed. Have you checked your PS5 notifications and confirmed it is safe to replace this queue?'))) return;
           body.append('retryAck', data.retryQueueId);
           options.body = body.toString();
           response = await fetch('/api/fs/pkg/install', options);
@@ -4385,7 +4478,10 @@
       for (const [label, value] of lines) {
         if (value === undefined || value === null || value === '') continue;
         const p = document.createElement('p'), strong = document.createElement('strong');
-        strong.textContent = label + ': '; p.append(strong, document.createTextNode(String(value)));box.append(p);
+        strong.textContent = formatText(label) + ': ';
+        const message = ['Error', 'Details', 'Status', 'State'].includes(label);
+        p.append(strong, document.createTextNode(message ? translateMessage(String(value)) : String(value)));
+        box.append(p);
       }
     }
     function renderPackageResults(page) {
@@ -4403,7 +4499,7 @@
       for (const item of page.items) {
         const row = document.createElement('li');
         const title = document.createElement('strong');
-        title.textContent = labels[item.state] || item.state;
+        title.textContent = formatText(labels[item.state] || item.state);
         const details = document.createElement('p');
         details.textContent = displayFsText(item.path) +
           (item.result !== '0x00000000' ? ' · ' + item.result : '');
@@ -4548,7 +4644,7 @@
           }
           el('archive-results').append(row);
         });
-      } catch (err) { el('archive-message').textContent = err.message; }
+      } catch (err) { el('archive-message').textContent = translateMessage(err.message); }
     }
     function retryArchiveItem(id, item) {
       archiveRetryBatch = id;
@@ -4679,7 +4775,7 @@
         el('archive-password').value = '';
         el('archive-form').hidden = true;
         pollArchiveBatch(accepted.id);
-      } catch (err) { el('archive-message').textContent = err.message; }
+      } catch (err) { el('archive-message').textContent = translateMessage(err.message); }
       finally { el('archive-start').disabled = false; }
     }
     function extractSelected() {
@@ -5542,7 +5638,7 @@
           el('editor-textarea').readOnly = !writable;
           el('editor-save').disabled = !writable;
           el('editor-save').title = writable ? '' : formatText('This file is read-only');
-          el('editor-title').textContent = (writable ? 'Editing ' : 'Viewing ') + displayFsText(path);
+          el('editor-title').textContent = formatText(writable ? 'Editing ' : 'Viewing ') + displayFsText(path);
           el('editor-textarea').focus();
         })
         .catch(err => {
@@ -5896,7 +5992,7 @@
 
     /* Helpers the sections script uses. */
     window.BF = {
-      api, toast, formatText, shortSize,
+      api, toast, formatText, shortSize, languages, setLanguage, getLanguage: () => language, translateMessage,
       showSection, setFeature, setCopyMode, featureOffReply,
       installPaths(paths) {
         return installSelectedPkgs(paths.map(path => ({ path, name: path.split('/').pop(), dir: false })));
@@ -6440,7 +6536,7 @@
       el('archive-stop').addEventListener('click', async () => {
         el('archive-stop').disabled = true;
         try { await api('/api/fs/job/cancel'); }
-        catch (err) { el('archive-message').textContent = err.message; el('archive-stop').disabled = false; }
+        catch (err) { el('archive-message').textContent = translateMessage(err.message); el('archive-stop').disabled = false; }
       });
       el('archive-overlay').addEventListener('keydown', event => {
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeArchiveDialog(); return; }
@@ -6772,7 +6868,12 @@
       el('terminate-top').addEventListener('click', requestShutdown);
     }
 
-    boot();
+    captureLabels();
+    let savedLanguage;
+    try { savedLanguage = localStorage.getItem(LANG_KEY); } catch (err) {}
+    if (savedLanguage && savedLanguage !== 'en') {
+      setLanguage(savedLanguage, false).catch(err => toast(err.message, 'err')).then(boot);
+    } else boot();
   </script>
 </body>
 </html>

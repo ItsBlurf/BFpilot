@@ -20,7 +20,7 @@ static void mode(const char *q) {
 }
 
 static int dl(const char *url, int policy, uint64_t max, char sha[65], bfpilot_https_info_t *info,
-              volatile int *cancel, bfpilot_https_progress_fn fn) {
+              atomic_int *cancel, bfpilot_https_progress_fn fn) {
   char path[] = "/tmp/bf-https-XXXXXX";
   int fd = mkstemp(path);
   int rc = bfpilot_https_download_fd(url, policy, fd, max, NULL, cancel, fn, (void *)cancel, sha, info);
@@ -29,7 +29,7 @@ static int dl(const char *url, int policy, uint64_t max, char sha[65], bfpilot_h
 }
 
 static void cancel_after(void *ctx, uint64_t done, uint64_t total) {
-  (void)total; if(done > 64 * 1024) *(volatile int *)ctx = 1;
+  (void)total; if(done > 64 * 1024) *(atomic_int *)ctx = 1;
 }
 
 int main(int argc, char **argv) {
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
   rc = dl("https://github.com/a/b/releases/download/v1/hello.elf", BFPILOT_HTTPS_GITHUB, 1 << 20, sha, &info, NULL, NULL);
   CHECK(rc == -EIO);
   mode("slow=1");
-  volatile int cancel = 0;
+  atomic_int cancel = 0;
   rc = dl("https://github.com/a/b/releases/download/v1/big.elf", BFPILOT_HTTPS_GITHUB, 8 << 20, sha, &info, &cancel, cancel_after);
   CHECK(rc == -ECANCELED && cancel == 1);
   mode("x=0");

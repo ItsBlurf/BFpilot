@@ -316,7 +316,7 @@ on_web_ready(unsigned short port, void *arg) {
 
 int
 main(int argc, char **argv) {
-  int kernel_guard_rc = bfpilot_kernel_guard_init();
+  bfpilot_kernel_guard_init();
   umask(0);
   bfpilot_boot_marker(BFPILOT_PAYLOAD_NAME, BFPILOT_BUILD_MODE);
   bfpilot_diag_init();
@@ -325,7 +325,7 @@ main(int argc, char **argv) {
   bfpilot_log("build version tag=%s build=%s mode=%s",
               VERSION_TAG, BUILD_VERSION, BFPILOT_BUILD_MODE);
   bfpilot_log("PID=%ld", (long)getpid());
-  bfpilot_log("kernel pipe released at start rc=%d", kernel_guard_rc);
+  bfpilot_log("kernel pipe released at start rc=0");
   bfpilot_log("argv argc=%d", argc);
   for(int i = 0; i < argc; i++) {
     bfpilot_log("argv[%d]=%s", i, argv && argv[i] ? argv[i] : "(null)");

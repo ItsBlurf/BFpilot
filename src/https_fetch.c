@@ -106,7 +106,7 @@ typedef struct {
   int hashing;
   uint64_t max_bytes, received, total;
   int too_big, write_failed;
-  volatile int *cancel;
+  atomic_int *cancel;
   bfpilot_https_progress_fn progress;
   void *context;
   bfpilot_https_info_t *info;
@@ -298,13 +298,13 @@ static int fetch_with_ca(const char *start_url, int policy, const char *accept, 
       if(rc == CURLE_PEER_FAILED_VERIFICATION || rc == CURLE_SSL_CACERT_BADFILE ||
          rc == CURLE_SSL_CONNECT_ERROR)
         snprintf(info->error, sizeof(info->error), "Secure connection failed: %s", curl_error);
-      else if(rc == CURLE_COULDNT_RESOLVE_HOST)
-        /* BFpilot uses the console's DNS only. Consoles set to DNS 127.0.0.1
-         * to block Sony updates need a local DNS payload such as nanoDNS. */
-        snprintf(info->error, sizeof(info->error), "%s",
-                 "The console could not look up the server name. If its DNS is 127.0.0.1, start nanoDNS "
-                 "or turn on GitHub-only DNS in Settings.");
-      else
+      else if(rc == CURLE_COULDNT_RESOLVE_HOST) {
+        char host[256];
+        int github = !url_host(url, host, sizeof(host)) && bfpilot_github_dns_host(host);
+        snprintf(info->error, sizeof(info->error),
+                 "The console could not look up the server name. If its DNS is 127.0.0.1, check that nanoDNS is running.%s",
+                 github ? " GitHub-only DNS is also available in Settings." : "");
+      } else
         snprintf(info->error, sizeof(info->error), "Network error: %s", curl_error);
       return -EIO;
     }
@@ -388,7 +388,7 @@ static void hex(const unsigned char digest[32], char out[65]) {
 }
 
 int bfpilot_https_download_fd(const char *url, int policy, int fd, uint64_t max_bytes,
-                              const char *accept, volatile int *cancel,
+                              const char *accept, atomic_int *cancel,
                               bfpilot_https_progress_fn progress, void *context,
                               char sha256_hex[65], bfpilot_https_info_t *info) {
   bfpilot_https_info_t local;

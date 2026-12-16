@@ -132,6 +132,17 @@ check(post("/api/settings/fullscreen", on=1)[0] == 409, "a second request while 
 t.join()
 check(slow[0][0] == 500 and 7 < time.time() - t0 < 12 and values() == AFTER, f"no page: reported and sizes put back {slow[0]}")
 
+# Simulate the menu becoming read-only while the new page opens.
+readonly = os.path.join(FAKE, "menu_readonly")
+def refuse_restore():
+    open(readonly, "w").close()
+    post("/api/settings/fullscreen/ready")
+
+threading.Timer(.5, refuse_restore).start()
+s, j = post("/api/settings/fullscreen", on=1)
+os.remove(readonly)
+check(s == 500 and "restore" in j["error"] and values() == OPEN, "failed menu restore is never reported as success")
+
 # The menu restarted: a new process with fresh memory at other places.
 open(procs, "w").write("77 1 0 900000 SceShellUI stuck 1\n")
 menu({1: browser, 12: other, 14: link})

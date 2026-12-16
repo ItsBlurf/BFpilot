@@ -19,7 +19,7 @@ typedef struct bfpilot_title_info {
   char icon[128];     /* icon0.png path, empty when none exists */
 } bfpilot_title_info_t;
 
-/* Fills info for a valid title ID. Returns 0 (info->installed tells if found). */
+/* Fills info for a valid title ID. Returns 0 or negative errno on fatal I/O. */
 int bfpilot_title_lookup(const char *title_id, bfpilot_title_info_t *info);
 /* Name/version from an appmeta param.json path. 0 or negative errno. */
 int bfpilot_title_read_param(const char *path, char *name, size_t name_size, char *version, size_t version_size);

@@ -19,22 +19,26 @@
 int ex_mkdirs(const char *path) {
   char tmp[1024];
   if(!path || snprintf(tmp, sizeof(tmp), "%s", path) >= (int)sizeof(tmp)) return -ENAMETOOLONG;
-  for(char *p = tmp + 1; *p; p++) {
-    if(*p != '/') continue;
+  if(!tmp[0]) return -EINVAL;
+  for(char *p = tmp + 1; ; p++) {
+    if(*p && *p != '/') continue;
+    char end = *p;
     *p = 0;
-    if(mkdir(tmp, 0755) && errno != EEXIST) return -errno;
+    if(mkdir(tmp, 0755)) {
+      if(errno != EEXIST) return -errno;
+      struct stat st;
+      if(lstat(tmp, &st)) return -errno;
+      if(!S_ISDIR(st.st_mode)) return -ENOTDIR;
+    }
+    if(!end) return 0;
     *p = '/';
   }
-  if(mkdir(tmp, 0755) && errno != EEXIST) return -errno;
-  struct stat st;
-  if(stat(tmp, &st)) return -errno;
-  return S_ISDIR(st.st_mode) ? 0 : -ENOTDIR;
 }
 
 int ex_read_file(const char *path, size_t max, char **out, size_t *size) {
   *out = NULL;
   if(size) *size = 0;
-  int fd = open(path, O_RDONLY);
+  int fd = open(path, O_RDONLY | O_NOFOLLOW);
   if(fd < 0) return -errno;
   struct stat st;
   if(fstat(fd, &st)) { int e = errno; close(fd); return -e; }
@@ -67,7 +71,7 @@ int ex_write_file_atomic(const char *path, const void *data, size_t size) {
   *slash = 0;
   int rc = ex_mkdirs(dir);
   if(rc) return rc;
-  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
   if(fd < 0) return -errno;
   const char *p = data;
   size_t done = 0;
@@ -168,7 +172,7 @@ int ex_send_ok(const http_request_t *req, const char *message) {
 
 int ex_safe_name(const char *name) {
   size_t n = name ? strlen(name) : 0;
-  if(!n || n > 200 || name[0] == '.') return 0;
+  if(!n || n >= EX_NAME_CAP || name[0] == '.') return 0;
   for(size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)name[i];
     if(c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':') return 0;

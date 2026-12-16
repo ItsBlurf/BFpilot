@@ -1,4 +1,5 @@
 #include "fs_at.h"
+#include "fs_errors.h"
 /*
  * BFpilot - direct file and directory serving.
  */
@@ -244,11 +245,16 @@ dir_json_request(const http_request_t *req, const char *path, DIR *dir,
   int first = 1;
 
   if(buf_grow(&b, 64U * 1024U) != 0 || buf_append(&b, "[") != 0) goto fail;
-  while((entry = readdir(dir))) {
+  for(unsigned seen = 0;; seen++) {
+    errno = 0;
+    entry = readdir(dir);
+    if(!entry) { if(errno) goto read_error; break; }
+    if(seen >= 200000) { errno = E2BIG; goto read_error; }
     if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
 
     struct stat st;
     if(bfpilot_fs_fstatat(dirfd(dir), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      if(bfpilot_fs_fatal(errno)) goto read_error;
       continue;
     }
 
@@ -266,6 +272,10 @@ dir_json_request(const http_request_t *req, const char *path, DIR *dir,
   free(b.data);
   return rc;
 
+read_error:
+  rc = websrv_send_error_json(req->fd, 500, strerror(errno));
+  free(b.data);
+  return rc;
 fail:
   free(b.data);
   return websrv_send_error_json(req->fd, 500, "out of memory");
@@ -283,7 +293,11 @@ dir_html_request(const http_request_t *req, const char *path, DIR *dir) {
   if(buf_html(&b, path) != 0) goto fail;
   if(buf_append(&b, "</h1><ul>") != 0) goto fail;
 
-  while((entry = readdir(dir))) {
+  for(unsigned seen = 0;; seen++) {
+    errno = 0;
+    entry = readdir(dir);
+    if(!entry) { if(errno) goto read_error; break; }
+    if(seen >= 200000) { errno = E2BIG; goto read_error; }
     if(!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
     if(buf_append(&b, "<li><a href=\"/fs") != 0) goto fail;
     if(buf_html(&b, path) != 0) goto fail;
@@ -299,6 +313,10 @@ dir_html_request(const http_request_t *req, const char *path, DIR *dir) {
   free(b.data);
   return rc;
 
+read_error:
+  rc = websrv_send_error_json(req->fd, 500, strerror(errno));
+  free(b.data);
+  return rc;
 fail:
   free(b.data);
   return websrv_send_error_json(req->fd, 500, "out of memory");
@@ -310,7 +328,7 @@ dir_request(const http_request_t *req, const char *path) {
   char fmt[32];
   struct stat st;
 
-  DIR *dir = opendir(path);
+  DIR *dir = bfpilot_open_dir(path, NULL);
   if(!dir) return websrv_send_error_json(req->fd, 404, strerror(errno));
 
   int fd = dirfd(dir);
@@ -331,7 +349,7 @@ dir_request(const http_request_t *req, const char *path) {
 static int
 file_request(const http_request_t *req, const char *path) {
   struct stat st;
-  int fd = open(path, O_RDONLY);
+  int fd = open(path, O_RDONLY | O_NOFOLLOW);
   if(fd < 0) return websrv_send_error_json(req->fd, 404, strerror(errno));
 
   if(fstat(fd, &st) != 0) {
@@ -456,11 +474,12 @@ fs_request(const http_request_t *req, const char *url) {
 
   if(bfpilot_io_virtual_path(path)) return transfer_remote_file_request(req, path);
 
-  if(stat(path, &st) != 0) {
+  if(lstat(path, &st) != 0) {
     return websrv_send_error_json(req->fd, 404, strerror(errno));
   }
 
   if(S_ISDIR(st.st_mode)) return dir_request(req, path);
+  if(!S_ISREG(st.st_mode)) return websrv_send_error_json(req->fd, 400, "Not a regular file");
   return file_request(req, path);
 }
 

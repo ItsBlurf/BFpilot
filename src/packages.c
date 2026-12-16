@@ -3,13 +3,15 @@
  *
  * The scan follows BFpilot's filesystem rules: lstat only, no symlinks, no
  * crossing into another mounted filesystem, bounded depth and counts, and it
- * stops at the first fatal I/O error on a root.
+ * stops the entire scan at the first fatal drive error.
  */
 #include "packages.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include "fs_errors.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +57,7 @@ static struct {
   int count;
   int scanning;
   int network; /* the running scan looks at network connections */
-  volatile int cancel;
+  atomic_int cancel;
   int forget; /* free the list when the cancelled scan ends */
   int64_t scanned_at;
   int truncated;
@@ -103,6 +105,7 @@ typedef struct {
   int entries; /* looked at, accepted or not */
   int errors;
   int truncated;
+  int fatal;
 } scan_t;
 
 static int has_pkg_ext(const char *name) {
@@ -120,7 +123,12 @@ static int installed_or_system(const char *path) {
   return 0;
 }
 
-static int fatal_errno(int e) { return e == EIO || e == ESTALE || e == EBADF || e == EFAULT; }
+static int stop_on_error(scan_t *s, int error) {
+  if(!bfpilot_fs_fatal(error)) return 0;
+  s->fatal = error;
+  s->errors++;
+  return 1;
+}
 
 static void add_pkg(scan_t *s, const char *path, const struct stat *st) {
   for(int i = 0; i < s->count; i++) if(!strcmp(s->items[i].path, path)) return;
@@ -139,24 +147,24 @@ static void add_pkg(scan_t *s, const char *path, const struct stat *st) {
   it->mtime = (int64_t)st->st_mtime;
 }
 
-/* Returns -1 to stop this root (fatal I/O). */
+/* Propagate a stop up the walk. A fatal error also stops later roots. */
 static int walk(scan_t *s, const char *dir, dev_t dev, int depth, int recursive) {
   if(cache.cancel) return -1;
   if(++s->dirs > SCAN_DIRS_MAX) { s->truncated = 1; return -1; }
-  DIR *d = opendir(dir);
-  if(!d) { if(fatal_errno(errno)) { s->errors++; return -1; } return 0; }
+  DIR *d = bfpilot_open_dir(dir, &dev);
+  if(!d) return stop_on_error(s, errno) ? -1 : 0;
   struct dirent *e;
   int rc = 0;
   char path[1024];
   for(;;) {
     errno = 0;
     e = readdir(d);
-    if(!e) { if(errno && fatal_errno(errno)) { s->errors++; rc = -1; } break; }
+    if(!e) { if(stop_on_error(s, errno)) rc = -1; break; }
     if(++s->entries > SCAN_ENTRIES_MAX) { s->truncated = 1; rc = -1; break; }
     if(e->d_name[0] == '.') continue;
     if(snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path)) continue;
     struct stat st;
-    if(lstat(path, &st)) { if(fatal_errno(errno)) { s->errors++; rc = -1; break; } continue; }
+    if(lstat(path, &st)) { if(stop_on_error(s, errno)) { rc = -1; break; } continue; }
     /* Another drive mounted here is scanned through its own folder. */
     if(S_ISLNK(st.st_mode) || st.st_dev != dev) continue;
     if(S_ISREG(st.st_mode) && has_pkg_ext(e->d_name)) add_pkg(s, path, &st);
@@ -165,13 +173,14 @@ static int walk(scan_t *s, const char *dir, dev_t dev, int depth, int recursive)
     }
     if(cache.cancel || s->truncated) { rc = -1; break; }
   }
-  closedir(d);
+  if(closedir(d) && stop_on_error(s, errno)) rc = -1;
   return rc;
 }
 
 static void scan_root(scan_t *s, const char *root, int recursive) {
   struct stat st;
-  if(lstat(root, &st)) { if(fatal_errno(errno)) s->errors++; return; }
+  if(cache.cancel || s->fatal || s->truncated) return;
+  if(lstat(root, &st)) { stop_on_error(s, errno); return; }
   if(!S_ISDIR(st.st_mode)) return;
   walk(s, root, st.st_dev, 0, recursive);
 }
@@ -310,13 +319,14 @@ static int scan_network(scan_t *s, char *failed, size_t failed_size) {
   return count;
 }
 
-/* Returns -1 when the package could not be read. */
+/* Report local I/O errors separately from unreachable network shares. */
 static int fill_details(pkg_item_t *it) {
   bfpilot_pkg_details_t *d = calloc(1, sizeof(*d));
   snprintf(it->state, sizeof(it->state), "unknown");
   snprintf(it->kind, sizeof(it->kind), "app");
   if(!d) return 0;
-  int rc = bfpilot_pkg_parse_details(it->path, d) ? -1 : 0;
+  int rc = bfpilot_pkg_parse_details(it->path, d);
+  if(rc && it->place[0]) rc = -1;
   if(!rc) {
     snprintf(it->title, sizeof(it->title), "%s", d->title_name);
     snprintf(it->title_id, sizeof(it->title_id), "%s", d->title_id);
@@ -332,7 +342,8 @@ static int fill_details(pkg_item_t *it) {
   free(d);
   if(!bfpilot_title_id_valid(it->title_id)) return rc;
   bfpilot_title_info_t info;
-  bfpilot_title_lookup(it->title_id, &info);
+  int lookup = bfpilot_title_lookup(it->title_id, &info);
+  if(lookup) return lookup;
   snprintf(it->installed_version, sizeof(it->installed_version), "%s", info.version);
   if(!info.installed) { snprintf(it->state, sizeof(it->state), "not_installed"); return rc; }
   if(!strcmp(it->kind, "addon")) {
@@ -343,7 +354,9 @@ static int fill_details(pkg_item_t *it) {
     for(int i = 0; label && i < BFPILOT_TITLE_BASES && !found; i++) {
       snprintf(path, sizeof(path), "%s/addcont/%s/%s", bfpilot_title_bases[i], it->title_id, label + 1);
       struct stat st;
-      found = !lstat(path, &st) && S_ISDIR(st.st_mode);
+      if(lstat(path, &st)) {
+        if(bfpilot_fs_fatal(errno)) return -errno;
+      } else found = S_ISDIR(st.st_mode);
     }
     snprintf(it->state, sizeof(it->state), "%s", found ? "same" : "not_installed");
     return rc;
@@ -368,7 +381,9 @@ static void fill_all_details(scan_t *s) {
       continue;
     }
     int64_t started = ex_now();
-    if(fill_details(it) && root && root < sizeof(silent) && ex_now() - started >= 8) {
+    int rc = fill_details(it);
+    if(stop_on_error(s, -rc)) break;
+    if(rc && root && root < sizeof(silent) && ex_now() - started >= 8) {
       snprintf(silent, sizeof(silent), "%.*s", (int)root, it->path);
       s->errors++;
       bfpilot_log("packages: %s stopped answering, its package details are skipped", silent);
@@ -377,44 +392,46 @@ static void fill_all_details(scan_t *s) {
 }
 
 static void scan_drives(scan_t *scan) {
-  scan_t s = *scan;
   char root[64];
   /* Drives: the root itself (not recursive) and <root>/pkg (recursive). */
   for(int i = 0; i < 8 && !cache.cancel; i++) {
     snprintf(root, sizeof(root), "/mnt/usb%d", i);
-    scan_root(&s, root, 0);
+    scan_root(scan, root, 0);
     snprintf(root, sizeof(root), "/mnt/usb%d/pkg", i);
-    scan_root(&s, root, 1);
+    scan_root(scan, root, 1);
   }
   static const char *const others[] = {"/mnt/ext0", "/mnt/ext1", "/mnt/disc"};
   for(int i = 0; i < 3 && !cache.cancel; i++) {
-    scan_root(&s, others[i], 0);
+    scan_root(scan, others[i], 0);
     snprintf(root, sizeof(root), "%s/pkg", others[i]);
-    scan_root(&s, root, 1);
+    scan_root(scan, root, 1);
   }
-  scan_root(&s, "/data/pkg", 1);
+  scan_root(scan, "/data/pkg", 1);
+  if(cache.cancel || scan->fatal || scan->truncated) return;
   /* A copy, so the folder list stays usable during a long scan. */
   int fc = 0;
   char (*extra)[512] = NULL;
   pthread_mutex_lock(&folders_lock);
-  if(folders_load(&fc)) s.errors++;
+  int rc = folders_load(&fc);
+  if(rc && !stop_on_error(scan, -rc)) scan->errors++;
   if(fc && (extra = malloc((size_t)fc * sizeof(*extra)))) memcpy(extra, folders, (size_t)fc * sizeof(*extra));
   pthread_mutex_unlock(&folders_lock);
-  for(int i = 0; extra && i < fc && !cache.cancel; i++) scan_root(&s, extra[i], 1);
+  for(int i = 0; extra && i < fc && !cache.cancel; i++) scan_root(scan, extra[i], 1);
   free(extra);
   /* PKGs the search index already knows about elsewhere (no index is
    * built for this). Each is checked again: regular file, no symlink. */
   char **indexed = NULL;
-  size_t ic = cache.cancel ? 0 : bfpilot_search_pkg_paths(&indexed, BFPILOT_PACKAGES_MAX);
+  if(cache.cancel || scan->fatal || scan->truncated) return;
+  size_t ic = bfpilot_search_pkg_paths(&indexed, BFPILOT_PACKAGES_MAX);
   for(size_t i = 0; i < ic; i++) {
     struct stat st;
-    if(!cache.cancel && !s.truncated && !installed_or_system(indexed[i]) &&
-       !lstat(indexed[i], &st) && S_ISREG(st.st_mode))
-      add_pkg(&s, indexed[i], &st);
+    if(!cache.cancel && !scan->fatal && !scan->truncated && !installed_or_system(indexed[i])) {
+      if(lstat(indexed[i], &st)) stop_on_error(scan, errno);
+      else if(S_ISREG(st.st_mode)) add_pkg(scan, indexed[i], &st);
+    }
     free(indexed[i]);
   }
   free(indexed);
-  *scan = s;
 }
 
 /* Caller holds cache.lock. */
@@ -440,13 +457,15 @@ static void *scan_thread(void *arg) {
   int64_t started = ex_now();
   if(network) (void)scan_network(&s, failed, sizeof(failed));
   else scan_drives(&s);
-  fill_all_details(&s);
+  if(!s.fatal) fill_all_details(&s);
   bfpilot_log("packages: %s scan found %d (dirs %d, errors %d, %llds)", network ? "network" : "drive", s.count, s.dirs, s.errors,
               (long long)(ex_now() - started));
   pthread_mutex_lock(&cache.lock);
-  if(cache.cancel) {
+  if(cache.cancel || s.fatal) {
     free(s.items);
-    snprintf(cache.note, sizeof(cache.note), "Scan cancelled");
+    if(s.fatal) cache.errors = s.errors;
+    snprintf(cache.note, sizeof(cache.note), "%s", s.fatal ?
+             "Scan stopped. Check the drive. The previous list is unchanged." : "Scan cancelled");
   } else {
     /* The other kind of scan keeps its results. */
     int found = s.count;
@@ -499,7 +518,8 @@ static int start_scan(int network) {
 static int list_request(const http_request_t *req) {
   int refresh = ex_arg_int(req, "refresh", 0) != 0;
   pthread_mutex_lock(&cache.lock);
-  int need = refresh || (!cache.scanned_at && !cache.scanning);
+  /* Polling a failed first scan must not automatically hit that drive again. */
+  int need = refresh || (!cache.scanned_at && !cache.scanning && !cache.errors);
   pthread_mutex_unlock(&cache.lock);
   if(need && start_scan(0)) return ex_send_error(req, 500, "Could not start the scan");
   jw_buf b = {0};

@@ -148,7 +148,6 @@ for name in ("Top.pkg", "PKG/a/Deep.pkg", "other/Hidden.pkg", "PKG/a/b/c/d/TooDe
     os.makedirs(os.path.dirname(os.path.join(share, name)), exist_ok=True)
     shutil.copy(f"{fix}/data/pkg/Fixture Data Game.pkg", os.path.join(share, name))
 os.system(f"chmod -R a+rX {root}")
-subprocess.run(["pkill", "-x", "bfpilot-host"])
 time.sleep(0.5)
 web = http.server.ThreadingHTTPServer(("127.0.0.1", 8088), Dav)
 threading.Thread(target=web.serve_forever, daemon=True).start()
@@ -231,7 +230,7 @@ try:
 finally:
     if link:
         subprocess.run(["tc", "qdisc", "del", "dev", "lo", "root"])
-    subprocess.run(["pkill", "-x", "bfpilot-host"])
+    server.terminate()
     ftp.kill()
     server.wait(timeout=10)
     log = open(os.path.join(root, "server.log"), errors="replace").read()

@@ -9,7 +9,7 @@ for obj in "$out"/obj/*.o; do
   if [[ "$obj" != */large_alloc.o ]]; then objects+=("$obj"); fi
 done
 gcc -Wall -Werror -I"$repo/src" "$repo/scripts/host/test_lifecycle.c" \
-  -Wl,--wrap=main,--wrap=calloc,--wrap=bfpilot_log,--wrap=connect \
+  -Wl,--wrap=main,--wrap=calloc,--wrap=bfpilot_log,--wrap=connect,--wrap=setsockopt \
   "${objects[@]}" "$out/smb/libsmb2.a" "$tls"/lib/lib{curl,mbedtls,mbedx509,mbedcrypto}.a \
   -pthread -o "$out/test_lifecycle"
 timeout 10 "$out/test_lifecycle"

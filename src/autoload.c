@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,7 @@
 #define STATE_PATH BFPILOT_DATA_DIR "/autoload-state.json"
 
 typedef struct {
-  char name[160];
+  char name[EX_NAME_CAP];
   int delay_ms;
   int enabled;
 } entry_t;
@@ -44,8 +45,8 @@ static struct {
   int manual;
   int64_t started_at, countdown_until_ms;
   int count;
-  struct { char name[160]; char status[12]; char message[96]; } items[BFPILOT_AUTOLOAD_MAX];
-  volatile int cancel;
+  struct { char name[EX_NAME_CAP]; char status[12]; char message[96]; } items[BFPILOT_AUTOLOAD_MAX];
+  atomic_int cancel;
   int busy;
 } run = {.lock = PTHREAD_MUTEX_INITIALIZER, .state = "idle"};
 
@@ -103,6 +104,15 @@ static int config_parse(const char *text, size_t size, config_t *c, char *error,
     e->delay_ms = (int)delay;
     e->enabled = jl_get_bool(&d, n, "enabled", 1);
     c->count++;
+  }
+  /* Keep the full list visible so an old duplicate can be removed in the UI. */
+  for(int i = 0; !rc && i < c->count; i++) {
+    for(int j = 0; j < i; j++) {
+      if(strcmp(c->entries[i].name, c->entries[j].name)) continue;
+      snprintf(error, error_size, "Each payload can appear only once in the autoload list");
+      rc = -EINVAL;
+      break;
+    }
   }
   if(rc == -EINVAL && !error[0]) snprintf(error, error_size, "The autoload list is malformed");
   jl_free(&d);
@@ -246,13 +256,13 @@ static void *run_thread(void *arg) {
       failed++;
       set_item(i, "failed", rc == -ECONNREFUSED ? "The payload loader did not answer" : "Could not send");
     } else {
-      set_item(i, "launched", "");
+      set_item(i, "sent", "");
     }
   }
-  set_state("done", failed ? "Some payloads did not start" : "");
+  set_state("done", failed ? "Some payloads could not be sent" : "");
   /* Nobody has the page open after a console start: always worth a notice. */
   if(!a->manual) bfpilot_notify_job(failed ? "Autoload finished with problems" : "Autoload finished",
-                                    failed ? "Open BFpilot to see which payloads did not start" : "", LONG_MAX);
+                                    failed ? "Open BFpilot to see which payloads could not be sent" : "", LONG_MAX);
 out:
   pthread_mutex_lock(&run.lock);
   run.busy = 0;
@@ -395,7 +405,7 @@ int bfpilot_autoload_route(const http_request_t *req, const char *body, size_t b
     int rc = start_run(1, error, sizeof(error));
     if(rc == -EBUSY) return ex_send_error(req, 409, "Autoload is already running");
     if(rc == -ENOENT) return ex_send_error(req, 400, "The list is empty");
-    if(rc) return ex_send_error(req, 500, error[0] ? error : "Could not start");
+    if(rc) return ex_send_error(req, rc == -EINVAL ? 400 : 500, error[0] ? error : "Could not start");
     return ex_send_ok(req, "Running the list now");
   }
   *handled = 0;

@@ -35,6 +35,16 @@ int __wrap_connect(int fd, const struct sockaddr *sa, socklen_t n) {
   return -1;
 }
 
+static int refuse_timeout;
+int __real_setsockopt(int, int, int, const void *, socklen_t);
+int __wrap_setsockopt(int fd, int level, int option, const void *value, socklen_t len) {
+  if(refuse_timeout == option && level == SOL_SOCKET) {
+    errno = EINVAL;
+    return -1;
+  }
+  return __real_setsockopt(fd, level, option, value, len);
+}
+
 static void exit_before_accept(unsigned short port, void *arg) {
   (void)port; (void)arg;
   websrv_request_exit();
@@ -47,11 +57,17 @@ int __wrap_main(void) {
   fail_alloc = 1;
   bfpilot_autoload_start();
   int oom_ok = !fail_alloc && strstr(message, "Out of memory");
+  refuse_timeout = SO_RCVTIMEO;
+  int bounded = bfpilot_pkg_worker_stop() == -EINVAL && connections == 0;
+  refuse_timeout = SO_SNDTIMEO;
+  bounded = bounded && bfpilot_pkg_worker_stop() == -EINVAL && connections == 0;
+  refuse_timeout = 0;
+  printf("refused worker socket timeout prevents connection=%d\n", bounded);
   int ping_ok = bfpilot_pkg_worker_stop() == -EIO && connections == 1;
   int rc = websrv_listen(0, 0, exit_before_accept, NULL);
   int fd_ok = rc == 0 && fcntl(replacement, F_GETFD) >= 0;
   if(fd_ok) close(replacement);
   printf("autoload error initialized=%d, failed ping no STOP=%d, reused fd intact=%d\n",
          oom_ok, ping_ok, fd_ok);
-  return !(oom_ok && ping_ok && fd_ok);
+  return !(oom_ok && bounded && ping_ok && fd_ok);
 }

@@ -653,7 +653,8 @@ bfpilot_pkg_parse_details(const char *path, bfpilot_pkg_details_t *details) {
   memset(details, 0, sizeof(*details));
 
   struct stat st;
-  if(lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
+  if(lstat(path, &st) != 0) return -errno;
+  if(!S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
     return -EINVAL;
   }
 
@@ -664,7 +665,8 @@ bfpilot_pkg_parse_details(const char *path, bfpilot_pkg_details_t *details) {
   int fd = open(path, flags);
   if(fd < 0) return -errno;
   /* Use what was opened, not what the name meant a moment ago. */
-  if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
+  if(fstat(fd, &st)) { int e = errno; close(fd); return -e; }
+  if(!S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
     close(fd);
     return -EINVAL;
   }
@@ -685,7 +687,8 @@ bfpilot_pkg_read_icon(const char *path, void **icon_buf, size_t *icon_size) {
   *icon_size = 0;
 
   struct stat st;
-  if(lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
+  if(lstat(path, &st) != 0) return -errno;
+  if(!S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
     return -EINVAL;
   }
 
@@ -696,7 +699,8 @@ bfpilot_pkg_read_icon(const char *path, void **icon_buf, size_t *icon_size) {
   int fd = open(path, flags);
   if(fd < 0) return -errno;
   /* Use what was opened, not what the name meant a moment ago. */
-  if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
+  if(fstat(fd, &st)) { int e = errno; close(fd); return -e; }
+  if(!S_ISREG(st.st_mode) || st.st_size < (off_t)PKG_HEADER_SIZE) {
     close(fd);
     return -EINVAL;
   }
@@ -714,7 +718,8 @@ bfpilot_sfo_read_file(const char *path, char *title, size_t title_size, char *ve
   int fd = open(path, O_RDONLY | O_NOFOLLOW);
   if(fd < 0) return -errno;
   struct stat st;
-  if(fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 20 || st.st_size > 64 * 1024) {
+  if(fstat(fd, &st)) { int e = errno; close(fd); return -e; }
+  if(!S_ISREG(st.st_mode) || st.st_size < 20 || st.st_size > 64 * 1024) {
     close(fd);
     return -EINVAL;
   }

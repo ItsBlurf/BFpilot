@@ -34,10 +34,6 @@ def check(ok, label):
         failures.append(label)
 
 
-def stop_server():
-    subprocess.run(["pkill", "-x", os.path.basename(BIN)[:15]])
-
-
 def idle():
     while call("/api/fs/job/status")[1].get("busy"):
         time.sleep(0.05)
@@ -132,7 +128,6 @@ with open(big, "wb") as f:
 os.chmod(big, 0o666)
 open(os.path.join(share, "small.bin"), "wb").write(b"small")
 want = digest(big)
-stop_server()
 smbd = samba()
 server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, fix, os.path.join(root, "server.log")])
 try:
@@ -235,7 +230,6 @@ try:
             if not state and int(j.get("copiedBytes", j.get("copied_bytes", 0)) or 0) > 4 << 20:
                 state["cut"] = True
                 kill(smbd)
-                subprocess.run(["pkill", "-9", "-f", conf])
         j, t = job(src, dst, cut)
         check(state and j.get("error"), f"lost server during {label} is an error after {t:.1f} s: {j.get('error')}")
         check(call("/api/status")[0] == 200, "BFpilot still answers")
@@ -263,10 +257,9 @@ try:
 finally:
     if DELAY:
         subprocess.run(["tc", "qdisc", "del", "dev", "lo", "root"])
-    stop_server()
+    server.terminate()
     server.wait(timeout=10)
     kill(smbd)
-    subprocess.run(["pkill", "-9", "-f", conf])
     log = open(os.path.join(root, "server.log"), errors="replace").read()
     for line in [l for l in log.splitlines() if "ERROR: " in l or "runtime error" in l][:5]:
         check(False, line)

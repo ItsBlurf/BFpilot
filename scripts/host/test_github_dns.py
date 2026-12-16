@@ -49,6 +49,9 @@ def reset():
 # Off (the default): nothing is looked up, and GitHub still answers here
 # because the test maps its hosts to the fixture.
 reset()
+with urllib.request.urlopen(BASE + "/", timeout=5) as r:
+    check(r.status == 200 and b"BFpilot" in r.read(), "local page opens on numeric loopback during DNS failure")
+check(call("/api/payloads/library")[0] == 200 and asked() == [], "local library needs no public DNS")
 s, j = call("/api/settings/system")
 check(s == 200 and j["github_dns"]["enabled"] is False and j["github_dns"]["servers"] == ["1.1.1.1", "8.8.8.8"],
       "off by default, servers reported")

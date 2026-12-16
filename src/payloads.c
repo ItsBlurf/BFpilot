@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,7 @@
 #include "app_settings.h"
 #include "diag.h"
 #include "extras_util.h"
+#include "fs_errors.h"
 #include "payload_catalog.h"
 #include "payload_launch.h"
 #include "paths.h"
@@ -44,6 +46,7 @@
 #define REPOS_PATH BFPILOT_DATA_DIR "/github-repos.json"
 #define CATALOGS_PATH BFPILOT_DATA_DIR "/catalogs.json"
 #define CACHE_DIR BFPILOT_DATA_DIR "/cache"
+#define LIBRARY_MAX_ENTRIES 2000
 #define PAYLOAD_MAX_BYTES (512ull << 20)
 #define GH_CACHE_TTL_SEC 3600
 #define CATALOG_TTL_SEC (24 * 3600)
@@ -89,9 +92,9 @@ static int file_size(const char *path, uint64_t *size, int64_t *mtime) {
 /* Sidecar metadata: where a library file came from. */
 typedef struct {
   char source[16];   /* github | catalog | import */
-  char repo[128], tag[96], asset[128];
+  char repo[128], tag[96], asset[EX_NAME_CAP];
   char catalog_url[1024], catalog_id[96], catalog_name[128];
-  char version[64];
+  char version[96];
   char sha256[65];
   char origin[1024]; /* imported from */
   long long added_at;
@@ -144,7 +147,7 @@ static void meta_json(jw_buf *b, const payload_meta_t *m) {
 
 /* Favorites: {"favorites":["a.elf",...]} */
 #define FAV_MAX 256
-typedef struct { char names[FAV_MAX][128]; int count; } favorites_t;
+typedef struct { char names[FAV_MAX][EX_NAME_CAP]; int count; } favorites_t;
 
 static void favorites_load(favorites_t *f) {
   memset(f, 0, sizeof(*f));
@@ -177,40 +180,65 @@ static int favorite_index(const favorites_t *f, const char *name) {
   return -1;
 }
 
+/* Remember exactly what the user agreed to replace. A new or edited file
+ * must survive even if it appears while we are downloading or importing. */
+static int target_snapshot(const char *path, struct stat *st) {
+  if(!lstat(path, st)) return S_ISREG(st->st_mode) ? 0 : -EINVAL;
+  if(errno != ENOENT) return -errno;
+  memset(st, 0, sizeof(*st));
+  return 0;
+}
+
+static int target_unchanged(const char *path, const struct stat *old) {
+  struct stat now;
+  int rc = target_snapshot(path, &now);
+  if(rc) return rc;
+  return now.st_mode == old->st_mode && now.st_dev == old->st_dev && now.st_ino == old->st_ino &&
+         now.st_size == old->st_size && now.st_mtim.tv_sec == old->st_mtim.tv_sec &&
+         now.st_mtim.tv_nsec == old->st_mtim.tv_nsec && now.st_ctim.tv_sec == old->st_ctim.tv_sec &&
+         now.st_ctim.tv_nsec == old->st_ctim.tv_nsec ? 0 : -EAGAIN;
+}
+
 /* Pick the final library name for an incoming file.
  * mode: "" or "ask" -> -EEXIST on clash; "replace"; "keep" -> "name (2).elf". */
-static int choose_name(const char *wanted, const char *mode, char *out, size_t size) {
+static int choose_name(const char *wanted, const char *mode, char *out, size_t size, struct stat *before) {
+  if(!ex_payload_name(wanted) || strlen(wanted) >= size) return -EINVAL;
   char path[1024];
   lib_path(path, sizeof(path), wanted);
-  struct stat st;
-  int missing = lstat(path, &st) != 0;
-  if(missing && errno != ENOENT) return -errno; /* unknown is not "free" */
-  if(missing || !strcmp(mode, "replace")) {
+  int rc = target_snapshot(path, before);
+  if(rc) return rc;
+  if(!before->st_mode || !strcmp(mode, "replace")) {
     snprintf(out, size, "%s", wanted);
     return 0;
   }
   if(strcmp(mode, "keep")) return -EEXIST;
   const char *dot = strrchr(wanted, '.');
-  size_t stem = dot ? (size_t)(dot - wanted) : strlen(wanted);
   for(int i = 2; i < 100; i++) {
-    snprintf(out, size, "%.*s (%d)%s", (int)stem, wanted, i, dot ? dot : "");
+    if(snprintf(out, size, "%.*s (%d)%s", (int)(dot - wanted), wanted, i, dot) >= (int)size)
+      return -ENAMETOOLONG;
     lib_path(path, sizeof(path), out);
-    if(lstat(path, &st) != 0) return errno == ENOENT ? 0 : -errno;
+    rc = target_snapshot(path, before);
+    if(rc || !before->st_mode) return rc;
   }
   return -EEXIST;
 }
 
+#define DETAILS_FAILED 1 /* payload saved, details could not be installed */
+
 /* Move a finished temporary file into the library and write its metadata. */
 /* The details are written completely before the payload is replaced, so a full
  * disk changes nothing. */
-static int commit_file(const char *tmp, const char *final_name, payload_meta_t *meta) {
+static int commit_file(const char *tmp, const char *final_name, const struct stat *before, payload_meta_t *meta) {
   char path[1024], details[1024], staged[1100];
   lib_path(path, sizeof(path), final_name);
   meta_path(details, sizeof(details), final_name);
   snprintf(staged, sizeof(staged), "%s.new", details);
   int rc = ex_mkdirs(META_DIR);
   if(rc) return rc;
-  int fd = open(tmp, O_RDONLY);
+  struct stat details_before;
+  rc = target_snapshot(details, &details_before);
+  if(rc) return rc;
+  int fd = open(tmp, O_RDONLY | O_NOFOLLOW);
   if(fd < 0) return -errno;
   if(fsync(fd)) rc = -errno;
   close(fd);
@@ -221,7 +249,10 @@ static int commit_file(const char *tmp, const char *final_name, payload_meta_t *
   rc = ex_write_json_atomic(staged, &b);
   jw_free(&b);
   if(rc) return rc;
-  if(rename(tmp, path)) { rc = -errno; unlink(staged); return rc; }
+  rc = target_unchanged(path, before);
+  if(!rc) rc = target_unchanged(details, &details_before);
+  if(!rc && rename(tmp, path)) rc = -errno;
+  if(rc) { unlink(staged); return rc; }
   icon_path(details, sizeof(details), final_name);
   (void)unlink(details); /* the old picture belongs to the replaced file */
   meta_path(details, sizeof(details), final_name);
@@ -230,6 +261,7 @@ static int commit_file(const char *tmp, const char *final_name, payload_meta_t *
     bfpilot_log("payloads: details of %s could not be replaced (%d)", final_name, errno);
     unlink(staged);
     unlink(details);
+    return DETAILS_FAILED;
   }
   return 0;
 }
@@ -238,7 +270,7 @@ static int commit_file(const char *tmp, const char *final_name, payload_meta_t *
 
 static int library_request(const http_request_t *req) {
   if(ex_mkdirs(BFPILOT_PAYLOAD_DIR)) return ex_send_error(req, 500, "Cannot create the payload folder");
-  DIR *dir = opendir(BFPILOT_PAYLOAD_DIR);
+  DIR *dir = bfpilot_open_dir(BFPILOT_PAYLOAD_DIR, NULL);
   if(!dir) return ex_send_error(req, 500, "Cannot read the payload folder");
   pthread_mutex_lock(&cfg_lock);
   favorites_t *fav = calloc(1, sizeof(*fav));
@@ -248,28 +280,38 @@ static int library_request(const http_request_t *req) {
   jw_raw(&b, "{\"ok\":true,\"folder\":");
   jw_str(&b, BFPILOT_PAYLOAD_DIR);
   jw_raw(&b, ",\"payloads\":[");
-  int first = 1, count = 0;
-  struct dirent *e;
-  while((e = readdir(dir)) && count < 2000) {
+  int first = 1, count = 0, rc = 0;
+  while(1) {
+    errno = 0;
+    struct dirent *e = readdir(dir);
+    if(!e) { rc = -errno; break; }
+    if(++count > LIBRARY_MAX_ENTRIES + 3) { rc = -E2BIG; break; }
     if(!ex_payload_name(e->d_name)) continue;
     char path[1024];
     uint64_t size;
     int64_t mtime;
     lib_path(path, sizeof(path), e->d_name);
-    if(file_size(path, &size, &mtime)) continue;
+    int err = file_size(path, &size, &mtime);
+    if(bfpilot_fs_fatal(-err)) { rc = err; break; }
+    if(err) continue;
     payload_meta_t m;
-    if(meta_load(e->d_name, &m)) snprintf(m.source, sizeof(m.source), "import");
+    err = meta_load(e->d_name, &m);
+    if(bfpilot_fs_fatal(-err)) { rc = err; break; }
+    if(err) snprintf(m.source, sizeof(m.source), "import");
     if(!first) jw_raw(&b, ",");
     first = 0;
-    count++;
     jw_raw(&b, "{\"name\":");
     jw_str(&b, e->d_name);
     int picture = 0;
 #ifdef BFPILOT_ENABLE_HTTPS
     char icon[1024];
-    struct stat icon_st; /* stat, not access(): only functions in required_functions.txt */
+    struct stat icon_st;
     icon_path(icon, sizeof(icon), e->d_name);
-    picture = !stat(icon, &icon_st) || !strcmp(m.source, "catalog") || !strcmp(m.source, "github");
+    picture = !strcmp(m.source, "catalog") || !strcmp(m.source, "github");
+    if(!picture) {
+      if(!lstat(icon, &icon_st)) picture = S_ISREG(icon_st.st_mode);
+      else if(bfpilot_fs_fatal(errno)) { rc = -errno; break; }
+    }
 #endif
     jw_fmt(&b, ",\"size\":%llu,\"mtime\":%lld,\"favorite\":%s,\"icon\":%s,\"meta\":", (unsigned long long)size,
            (long long)mtime, fav && favorite_index(fav, e->d_name) >= 0 ? "true" : "false", picture ? "true" : "false");
@@ -278,6 +320,10 @@ static int library_request(const http_request_t *req) {
   }
   closedir(dir);
   free(fav);
+  if(rc) {
+    jw_free(&b);
+    return ex_send_error(req, 500, rc == -E2BIG ? "Too many files in the payload folder" : "Cannot read the payload folder");
+  }
 #ifdef BFPILOT_ENABLE_HTTPS
   jw_raw(&b, "],\"https\":true}");
 #else
@@ -287,7 +333,7 @@ static int library_request(const http_request_t *req) {
 }
 
 static int copy_into(const char *src, int dst_fd, uint64_t *copied) {
-  int fd = open(src, O_RDONLY);
+  int fd = open(src, O_RDONLY | O_NOFOLLOW);
   if(fd < 0) return -errno;
   char *buf = malloc(1 << 16);
   int rc = buf ? 0 : -ENOMEM;
@@ -320,14 +366,20 @@ static int import_request(const http_request_t *req) {
   if(!ex_payload_name(base)) return ex_send_error(req, 400, "Only .elf, .bin and .js files can be added");
   if(!strncmp(src, BFPILOT_PAYLOAD_DIR "/", strlen(BFPILOT_PAYLOAD_DIR) + 1))
     return ex_send_error(req, 409, "That file is already in the payload library");
-  uint64_t size;
-  int rc = file_size(src, &size, NULL);
-  if(rc) return ex_send_error(req, 404, "The file is missing or is not a regular file");
+  struct stat source;
+  int rc = target_snapshot(src, &source);
+  if(rc || !source.st_mode) return ex_send_error(req, 404, "The file is missing or is not a regular file");
+  uint64_t size = (uint64_t)source.st_size;
   if(size == 0 || size > PAYLOAD_MAX_BYTES) return ex_send_error(req, 413, "Payloads must be 1 byte to 512 MiB");
   if(ex_mkdirs(META_DIR)) return ex_send_error(req, 500, "Cannot create the payload folder");
   pthread_mutex_lock(&cfg_lock);
-  char final_name[160];
-  rc = choose_name(base, mode, final_name, sizeof(final_name));
+  char final_name[EX_NAME_CAP];
+  struct stat before;
+  rc = choose_name(base, mode, final_name, sizeof(final_name), &before);
+  if(rc == -ENAMETOOLONG) {
+    pthread_mutex_unlock(&cfg_lock);
+    return ex_send_error(req, 400, "The name is too long for a numbered copy");
+  }
   if(rc == -EEXIST) {
     pthread_mutex_unlock(&cfg_lock);
     jw_buf b = {0};
@@ -352,9 +404,13 @@ static int import_request(const http_request_t *req) {
 #ifdef BFPILOT_ENABLE_HTTPS
   if(!rc) rc = bfpilot_sha256_file(tmp, m.sha256);
 #endif
-  if(!rc) rc = commit_file(tmp, final_name, &m);
+  if(!rc && copied != size) rc = -EAGAIN;
+  if(!rc) rc = target_unchanged(src, &source);
+  if(!rc) rc = commit_file(tmp, final_name, &before, &m);
   if(rc) unlink(tmp);
   pthread_mutex_unlock(&cfg_lock);
+  if(rc == DETAILS_FAILED) return ex_send_error(req, 500, "Payload saved, but its details could not be saved");
+  if(rc == -EAGAIN) return ex_send_error(req, 409, "A file changed while adding the payload");
   if(rc) return ex_send_error(req, 500, rc == -ENOSPC ? "Not enough space" : "Could not add the payload");
   bfpilot_log("payloads: imported %s as %s", src, final_name);
   jw_buf b = {0};
@@ -366,7 +422,7 @@ static int import_request(const http_request_t *req) {
 
 static int delete_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Delete needs a confirmed request");
-  char name[160], path[1024];
+  char name[EX_NAME_CAP], path[1024];
   if(!ex_arg(req, "name", name, sizeof(name)) || !ex_payload_name(name)) return ex_send_error(req, 400, "Invalid payload");
   pthread_mutex_lock(&cfg_lock);
   lib_path(path, sizeof(path), name);
@@ -397,7 +453,7 @@ static int delete_request(const http_request_t *req) {
 
 static int favorite_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
-  char name[160];
+  char name[EX_NAME_CAP];
   if(!ex_arg(req, "name", name, sizeof(name)) || !ex_payload_name(name)) return ex_send_error(req, 400, "Invalid payload");
   int on = ex_arg_int(req, "on", 1) != 0;
   pthread_mutex_lock(&cfg_lock);
@@ -435,7 +491,7 @@ int bfpilot_payloads_launch(const char *name) {
 
 static int launch_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Launch needs a confirmed request");
-  char name[160];
+  char name[EX_NAME_CAP];
   if(!ex_arg(req, "name", name, sizeof(name)) || !ex_payload_name(name)) return ex_send_error(req, 400, "Invalid payload");
   int rc = bfpilot_payloads_launch(name);
   if(rc == -ENOENT) return ex_send_error(req, 404, "That payload is no longer in the library");
@@ -451,18 +507,20 @@ typedef struct {
   char url[1024];
   int policy;
   char accept[64];
-  char wanted[160];
+  char wanted[EX_NAME_CAP];
   char mode[16];
   char expect_sha[65];
+  struct stat before;
+  struct stat details_before;
   payload_meta_t meta;
 } job_spec_t;
 
 static struct {
   pthread_mutex_t lock;
-  int running;
-  volatile int cancel;
+  int running, saving;
+  atomic_int cancel;
   char state[16]; /* idle running done failed cancelled */
-  char name[160];
+  char name[EX_NAME_CAP];
   char message[256];
   uint64_t done, total;
   int64_t started_at, finished_at;
@@ -500,6 +558,23 @@ static void job_finish(const char *state, const char *message, const char *name)
   if(!cancelled) bfpilot_notify_job(done ? "Payload download finished" : "Payload download failed", detail, elapsed_ms);
 }
 
+/* Updates belong to the chosen library entry, even for a numbered copy.
+ * An explicit replace from the conflict dialog is a separate operation. */
+static int check_update(job_spec_t *s) {
+  if(!s->before.st_mode) return -ENOENT;
+  char path[1024];
+  meta_path(path, sizeof(path), s->wanted);
+  int rc = target_snapshot(path, &s->details_before);
+  if(rc) return rc;
+  payload_meta_t old;
+  rc = meta_load(s->wanted, &old);
+  if(rc) return rc;
+  if(strcmp(old.source, s->meta.source)) return -EINVAL;
+  if(!strcmp(old.source, "github"))
+    return strcasecmp(old.repo, s->meta.repo) || strcmp(old.asset, s->meta.asset) ? -EINVAL : 0;
+  return strcmp(old.catalog_url, s->meta.catalog_url) || strcmp(old.catalog_id, s->meta.catalog_id) ? -EINVAL : 0;
+}
+
 static void *job_thread(void *arg) {
   job_spec_t *s = arg;
   char tmp[1024], sha[65] = "", msg[256];
@@ -516,7 +591,7 @@ static void *job_thread(void *arg) {
     free(s);
     return NULL;
   }
-  bfpilot_log("payloads: downloading %s", s->url);
+  bfpilot_log("payloads: downloading %s from %s", s->wanted, s->meta.source);
   rc = bfpilot_https_download_fd(s->url, s->policy, fd, PAYLOAD_MAX_BYTES, s->accept[0] ? s->accept : NULL,
                                  &job.cancel, job_progress, NULL, sha, &info);
   if(!rc && fsync(fd)) rc = -errno;
@@ -534,17 +609,27 @@ static void *job_thread(void *arg) {
     return NULL;
   }
   pthread_mutex_lock(&cfg_lock);
-  char final_name[160];
-  rc = choose_name(s->wanted, s->mode, final_name, sizeof(final_name));
+  const char *final_name = s->wanted;
+  if(!strcmp(s->mode, "update")) {
+    char path[1024];
+    meta_path(path, sizeof(path), final_name);
+    rc = target_unchanged(path, &s->details_before);
+  }
+  pthread_mutex_lock(&job.lock);
+  if(!rc && job.cancel) rc = -ECANCELED;
+  if(!rc) job.saving = 1;
+  pthread_mutex_unlock(&job.lock);
   if(!rc) {
     snprintf(s->meta.sha256, sizeof(s->meta.sha256), "%s", sha);
-    rc = commit_file(tmp, final_name, &s->meta);
+    rc = commit_file(tmp, final_name, &s->before, &s->meta);
   }
   pthread_mutex_unlock(&cfg_lock);
   if(rc) {
     unlink(tmp);
-    job_finish("failed", rc == -EEXIST ? "A payload with this name appeared meanwhile; nothing was replaced"
-                                       : "Could not save the payload", NULL);
+    if(rc == -ECANCELED) job_finish("cancelled", "Cancelled", NULL);
+    else job_finish("failed", rc == DETAILS_FAILED ? "Payload saved, but its details could not be saved" :
+                    rc == -EAGAIN ? "The library changed during the download. Nothing was replaced." :
+                    "Could not save the payload", NULL);
   } else {
     snprintf(msg, sizeof(msg), "Saved %s", final_name);
     bfpilot_log("payloads: saved %s (%s)", final_name, sha);
@@ -557,11 +642,31 @@ static void *job_thread(void *arg) {
 
 /* Starts the job or sends the reason it cannot start. */
 static int job_start(const http_request_t *req, job_spec_t *s) {
+  int update = !strcmp(s->mode, "update");
+  char target[EX_NAME_CAP], final_name[EX_NAME_CAP];
+  if(update && (!ex_arg(req, "target", target, sizeof(target)) || !ex_payload_name(target) ||
+                !ex_payload_name(s->wanted) || strcasecmp(strrchr(target, '.'), strrchr(s->wanted, '.')))) {
+    free(s);
+    return ex_send_error(req, 400, "Invalid update target or file type");
+  }
   pthread_mutex_lock(&cfg_lock);
-  char probe[160];
-  int clash = choose_name(s->wanted, s->mode, probe, sizeof(probe)) == -EEXIST;
+  int pick = choose_name(update ? target : s->wanted, update ? "replace" : s->mode,
+                         final_name, sizeof(final_name), &s->before);
+  if(!pick) {
+    snprintf(s->wanted, sizeof(s->wanted), "%s", final_name);
+    if(update) pick = check_update(s);
+  }
   pthread_mutex_unlock(&cfg_lock);
-  if(clash) {
+  if(pick && update) {
+    free(s);
+    return ex_send_error(req, 409, "The library entry has changed. Check for updates again.");
+  }
+  if(pick && pick != -EEXIST) {
+    free(s);
+    if(pick == -ENAMETOOLONG) return ex_send_error(req, 400, "The name is too long for a numbered copy");
+    return ex_send_error(req, 500, "Cannot use that payload name");
+  }
+  if(pick) {
     free(s);
     jw_buf b = {0};
     jw_raw(&b, "{\"ok\":false,\"conflict\":true,\"error\":\"A payload with this name is already in the library\"}");
@@ -576,6 +681,7 @@ static int job_start(const http_request_t *req, job_spec_t *s) {
   job.running = 1;
   job.started_at = ex_now();
   job.cancel = 0;
+  job.saving = 0;
   job.done = job.total = 0;
   snprintf(job.state, sizeof(job.state), "running");
   snprintf(job.name, sizeof(job.name), "%s", s->wanted);
@@ -614,9 +720,10 @@ static int job_request(const http_request_t *req) {
 static int job_cancel_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Needs a confirmed request");
   pthread_mutex_lock(&job.lock);
-  int running = job.running;
-  if(running) job.cancel = 1;
+  int running = job.running, saving = running && job.saving;
+  if(running && !saving) job.cancel = 1;
   pthread_mutex_unlock(&job.lock);
+  if(saving) return ex_send_error(req, 409, "Already saving the payload");
   return ex_send_ok(req, running ? "Cancelling" : "No download is running");
 }
 
@@ -787,7 +894,7 @@ static int gh_normalize(const char *repo, const char *raw, size_t raw_size, jw_b
     int assets = 0;
     const jl_node *list = jl_get(&d, r, "assets");
     for(const jl_node *a = jl_first(&d, list); a && assets < 24; a = jl_next(&d, a)) {
-      char name[160], url[1024], api[1024] = "", digest[80] = "", checksum[65] = "";
+      char name[EX_NAME_CAP], url[1024], api[1024] = "", digest[80] = "", checksum[65] = "";
       if(jl_get_string(&d, a, "name", name, sizeof(name)) || !ex_payload_name(name) || is_self_asset(name)) continue;
       if(jl_get_string(&d, a, "browser_download_url", url, sizeof(url)) ||
          strncmp(url, "https://github.com/", 19)) continue;
@@ -848,8 +955,13 @@ static int gh_releases(const char *repo, int refresh, char **doc, size_t *doc_si
   free(raw);
   if(!rc) {
     (void)ex_mkdirs(CACHE_DIR "/github");
-    if(ex_write_json_atomic(path, &b)) bfpilot_log("payloads: cache write failed for %s", repo);
+    int saved = ex_write_json_atomic(path, &b);
     free(cached);
+    if(saved && refresh) {
+      jw_free(&b);
+      snprintf(error, error_size, "Cannot save the release list");
+      return saved;
+    }
     *doc = b.data;
     *doc_size = b.len;
     return 0;
@@ -898,7 +1010,7 @@ static int releases_request(const http_request_t *req) {
 
 static int github_download_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Download needs a confirmed request");
-  char input[300], repo[128], tag[96], asset[160], mode[16], error[192] = "";
+  char input[300], repo[128], tag[96], asset[EX_NAME_CAP], mode[16], error[192] = "";
   if(!ex_arg(req, "repo", input, sizeof(input)) || normalize_slug(input, repo, sizeof(repo)) ||
      !ex_arg(req, "tag", tag, sizeof(tag)) || !tag[0] || !ex_arg(req, "asset", asset, sizeof(asset)) ||
      !ex_payload_name(asset))
@@ -918,7 +1030,7 @@ static int github_download_request(const http_request_t *req) {
       char t[96];
       if(jl_get_string(&d, r, "tag", t, sizeof(t)) || strcmp(t, tag)) continue;
       for(const jl_node *a = jl_first(&d, jl_get(&d, r, "assets")); a && !found; a = jl_next(&d, a)) {
-        char name[160], url[1024], api[1024];
+        char name[EX_NAME_CAP], url[1024], api[1024];
         if(jl_get_string(&d, a, "name", name, sizeof(name)) || strcmp(name, asset)) continue;
         jl_get_string(&d, a, "url", url, sizeof(url));
         jl_get_string(&d, a, "api_url", api, sizeof(api));
@@ -1115,11 +1227,16 @@ static int catalog_load(const char *url, int refresh, char **doc, size_t *doc_si
       jw_rawn(&b, raw, raw_size);
       jw_raw(&b, "}");
       free(raw);
-      if(b.failed) { jw_free(&b); rc = -ENOMEM; }
+      if(b.failed) { jw_free(&b); free(cached); return -ENOMEM; }
       else {
         (void)ex_mkdirs(CACHE_DIR);
-        if(ex_write_json_atomic(path, &b)) bfpilot_log("payloads: catalog cache write failed");
+        int saved = ex_write_json_atomic(path, &b);
         free(cached);
+        if(saved && refresh) {
+          jw_free(&b);
+          snprintf(error, error_size, "Cannot save the catalog");
+          return saved;
+        }
         cached = b.data;
         cached_size = b.len;
         *fetched_at = ex_now();
@@ -1142,35 +1259,53 @@ static int catalog_load(const char *url, int refresh, char **doc, size_t *doc_si
   return 0;
 }
 
-typedef struct { char name[160]; char id[96]; char version[64]; } local_item_t;
+typedef struct { char name[EX_NAME_CAP]; char id[96]; char version[64]; char sha256[65]; } local_item_t;
+
+static int catalog_newer(const bfpilot_catalog_item_t *it, const char *version, const char *sha256) {
+  int cmp = bfpilot_version_compare(it->version, version);
+  return cmp > 0 || (cmp == 0 && it->checksum[0] && sha256[0] && strcasecmp(it->checksum, sha256));
+}
 
 /* Library files that came from this catalog, read once per request. */
 static int local_items(const char *catalog_url, local_item_t **out) {
   int count = 0, cap = 0;
   *out = NULL;
-  DIR *dir = opendir(META_DIR);
-  struct dirent *e;
-  while(dir && (e = readdir(dir))) {
+  DIR *dir = bfpilot_open_dir(META_DIR, NULL);
+  if(!dir) return errno == ENOENT ? 0 : -errno;
+  int rc = 0;
+  for(int entries = 0; ; entries++) {
+    errno = 0;
+    struct dirent *e = readdir(dir);
+    if(!e) { rc = -errno; break; }
+    if(entries >= 2 * LIBRARY_MAX_ENTRIES + 2) { rc = -E2BIG; break; }
     size_t n = strlen(e->d_name);
-    if(n < 6 || strcmp(e->d_name + n - 5, ".json")) continue;
+    if(n < 6 || n - 5 >= EX_NAME_CAP || strcmp(e->d_name + n - 5, ".json")) continue;
     local_item_t item;
     snprintf(item.name, sizeof(item.name), "%.*s", (int)(n - 5), e->d_name);
+    if(!ex_payload_name(item.name)) continue;
     payload_meta_t m;
-    if(meta_load(item.name, &m) || strcmp(m.source, "catalog") || strcmp(m.catalog_url, catalog_url) ||
-       !bfpilot_payloads_exists(item.name)) continue;
+    int err = meta_load(item.name, &m);
+    if(bfpilot_fs_fatal(-err)) { rc = err; break; }
+    if(err || strcmp(m.source, "catalog") || strcmp(m.catalog_url, catalog_url)) continue;
+    char path[1024];
+    lib_path(path, sizeof(path), item.name);
+    err = file_size(path, NULL, NULL);
+    if(bfpilot_fs_fatal(-err)) { rc = err; break; }
+    if(err) continue;
+    snprintf(item.sha256, sizeof(item.sha256), "%s", m.sha256);
     snprintf(item.id, sizeof(item.id), "%s", m.catalog_id);
     snprintf(item.version, sizeof(item.version), "%s", m.version);
     if(count == cap) {
       int want = cap ? cap * 2 : 16;
       local_item_t *more = realloc(*out, (size_t)want * sizeof(*more));
-      if(!more) break;
+      if(!more) { rc = -ENOMEM; break; }
       *out = more;
       cap = want;
     }
     (*out)[count++] = item;
   }
-  if(dir) closedir(dir);
-  return count;
+  closedir(dir);
+  return rc ? rc : count;
 }
 
 static int catalog_request(const http_request_t *req) {
@@ -1192,6 +1327,11 @@ static int catalog_request(const http_request_t *req) {
   bfpilot_catalog_set_base(&cat, src.url);
   local_item_t *local;
   int local_count = local_items(src.url, &local);
+  if(local_count < 0) {
+    free(local);
+    bfpilot_catalog_free(&cat);
+    return ex_send_error(req, 500, "Could not read the installed payload list");
+  }
   jw_buf b = {0};
   jw_raw(&b, "{\"ok\":true,\"source\":");
   jw_str(&b, src.name);
@@ -1204,11 +1344,13 @@ static int catalog_request(const http_request_t *req) {
   for(int i = 0; i < cat.count; i++) {
     const bfpilot_catalog_item_t *it = &cat.items[i];
     /* Library status: which local file came from this catalog item. */
-    const char *installed = "", *installed_version = "";
+    const char *installed = "", *installed_version = "", *installed_sha = "";
     for(int k = 0; k < local_count; k++) {
       if(strcmp(local[k].id, it->id)) continue;
       installed = local[k].name;
       installed_version = local[k].version;
+      installed_sha = local[k].sha256;
+      if(!strcmp(installed, it->filename)) break;
     }
     jw_raw(&b, i ? ",{" : "{");
     int f = 1;
@@ -1226,7 +1368,7 @@ static int catalog_request(const http_request_t *req) {
     jw_key(&b, &f, "installed"); jw_str(&b, installed);
     jw_key(&b, &f, "installed_version"); jw_str(&b, installed_version);
     jw_key(&b, &f, "update");
-    jw_raw(&b, installed[0] && bfpilot_version_compare(it->version, installed_version) > 0 ? "true" : "false");
+    jw_raw(&b, installed[0] && catalog_newer(it, installed_version, installed_sha) ? "true" : "false");
     jw_raw(&b, "}");
   }
   jw_raw(&b, "]}");
@@ -1241,7 +1383,7 @@ static int icons_doc(const char *icons_url, int fetch, int refresh, char **doc, 
   char path[512];
   catalog_cache_path(icons_url, "icons", path, sizeof(path));
   struct stat st;
-  int fresh = !stat(path, &st) && ex_now() - (int64_t)st.st_mtime < CATALOG_TTL_SEC;
+  int fresh = !lstat(path, &st) && ex_now() - (int64_t)st.st_mtime < CATALOG_TTL_SEC;
   if(fetch && (!fresh || refresh)) {
     char *raw = NULL, *clean = NULL;
     size_t raw_size = 0, clean_size = 0;
@@ -1361,7 +1503,7 @@ static int catalog_picture(const char *catalog_url, int fetch, item_match_fn mat
   char path[512], error[192];
   struct stat st;
   catalog_cache_path(catalog_url, "list", path, sizeof(path));
-  if(!fetch && stat(path, &st)) return -ENOENT;
+  if(!fetch && lstat(path, &st)) return -ENOENT;
   char *doc = NULL;
   const char *body = NULL;
   size_t doc_size = 0, body_size = 0;
@@ -1421,9 +1563,9 @@ static int repo_picture_locked(const char *repo, int fetch, unsigned char **pic,
   struct stat st;
   repo_icon_file(repo, ".icon", path, sizeof(path));
   repo_icon_file(repo, ".none", miss, sizeof(miss));
-  int have = !stat(path, &st), fresh = have && ex_now() - (int64_t)st.st_mtime < ICON_TTL_SEC;
+  int have = !lstat(path, &st), fresh = have && ex_now() - (int64_t)st.st_mtime < ICON_TTL_SEC;
   if(fresh || (have && !fetch)) return read_picture(path, pic, size);
-  if(!fetch || (!stat(miss, &st) && ex_now() - (int64_t)st.st_mtime < ICON_MISS_TTL_SEC))
+  if(!fetch || (!lstat(miss, &st) && ex_now() - (int64_t)st.st_mtime < ICON_MISS_TTL_SEC))
     return have ? read_picture(path, pic, size) : -ENOENT;
   int rc = -ENOENT, offline = 0;
   catalog_source_t *sources = malloc(sizeof(catalog_source_t) * CATALOG_MAX_SOURCES);
@@ -1495,7 +1637,7 @@ static int send_picture(const http_request_t *req, unsigned char *pic, size_t si
 }
 
 static int payload_icon_request(const http_request_t *req) {
-  char name[160], path[1024];
+  char name[EX_NAME_CAP], path[1024];
   if(!ex_arg(req, "name", name, sizeof(name)) || !ex_payload_name(name)) return ex_send_error(req, 400, "Invalid payload");
   unsigned char *pic = NULL;
   size_t size = 0;
@@ -1529,34 +1671,67 @@ static int updates_request(const http_request_t *req) {
   /* refresh=1 is the user's "Check for updates": fetch each source once. */
   int refresh = ex_arg_int(req, "refresh", 0) ? 1 : 0;
   char (*seen)[1024] = calloc(64, 1024);
-  int seen_count = 0;
+  int seen_count = 0, unavailable[64] = {0};
   if(!seen) return ex_send_error(req, 500, "Out of memory");
-  DIR *dir = opendir(BFPILOT_PAYLOAD_DIR);
+  DIR *dir = bfpilot_open_dir(BFPILOT_PAYLOAD_DIR, NULL);
+  int first = 1, checked = 0, failed = !dir && errno != ENOENT;
   jw_buf b = {0};
   jw_raw(&b, "{\"ok\":true,\"updates\":[");
-  int first = 1, checked = 0, failed = 0;
-  struct dirent *e;
-  while(dir && (e = readdir(dir))) {
+  for(int entries = 0; dir; entries++) {
+    errno = 0;
+    struct dirent *e = readdir(dir);
+    if(!e) { if(errno) failed++; break; }
+    if(entries >= LIBRARY_MAX_ENTRIES + 3) { failed++; break; }
     if(!ex_payload_name(e->d_name)) continue;
     payload_meta_t m;
-    if(meta_load(e->d_name, &m)) continue;
-    char latest[96] = "", error[192];
-    int newer = 0;
-    if(!strcmp(m.source, "github") && m.repo[0]) {
-      char *doc = NULL;
-      size_t size = 0;
-      int stale = 0;
-      checked++;
-      int again = 0;
-      for(int i = 0; i < seen_count; i++) again |= !strcasecmp(seen[i], m.repo);
-      if(!again && seen_count < 64) snprintf(seen[seen_count++], sizeof(seen[0]), "%s", m.repo);
-      if(gh_releases(m.repo, again ? 0 : refresh, &doc, &size, &stale, error, sizeof(error), NULL)) { failed++; continue; }
+    int err = meta_load(e->d_name, &m);
+    if(bfpilot_fs_fatal(-err)) { failed++; break; }
+    if(err) { if(err != -ENOENT) failed++; continue; }
+    int github = !strcmp(m.source, "github");
+    if(!github && strcmp(m.source, "catalog")) continue;
+    const char *key = github ? m.repo : m.catalog_url;
+    if(!key[0]) { failed++; continue; }
+    /* A stale source stays unavailable for every entry in this check. */
+    int slot = 0;
+    for(; slot < seen_count; slot++)
+      if(!(github ? strcasecmp(seen[slot], key) : strcmp(seen[slot], key))) break;
+    if(slot >= 64 || unavailable[slot]) { failed++; continue; }
+    int fetch = slot == seen_count ? refresh : 0;
+    if(slot == seen_count) snprintf(seen[seen_count++], sizeof(seen[0]), "%s", key);
+    char latest[96] = "", error[192], *doc = NULL;
+    int newer = 0, stale = 0;
+    size_t size = 0;
+    if(github) {
+      err = gh_releases(m.repo, fetch, &doc, &size, &stale, error, sizeof(error), NULL);
+    } else {
+      const char *body = NULL;
+      size_t body_size = 0;
+      long long fetched = 0;
+      err = catalog_load(m.catalog_url, fetch, &doc, &size, &body, &body_size, &fetched, &stale, error, sizeof(error));
+      if(!err && !stale) {
+        bfpilot_catalog_t cat;
+        err = bfpilot_catalog_parse(body, body_size, &cat, error, sizeof(error));
+        if(!err) {
+          for(int i = 0; i < cat.count; i++) {
+            const bfpilot_catalog_item_t *it = &cat.items[i];
+            if(strcmp(it->id, m.catalog_id)) continue;
+            if(it->version[0]) snprintf(latest, sizeof(latest), "%s", it->version);
+            else if(it->checksum[0] && m.sha256[0]) snprintf(latest, sizeof(latest), "SHA-256");
+            newer = catalog_newer(it, m.version, m.sha256);
+            break;
+          }
+          bfpilot_catalog_free(&cat);
+        }
+      }
+    }
+    if(github && !err && !stale) {
       jl_doc d;
-      if(!jl_parse(&d, doc, size, 200000)) {
+      err = jl_parse(&d, doc, size, 200000);
+      if(!err) {
         /* Newest release (GitHub lists newest first) that still ships this file. */
         for(const jl_node *r = jl_first(&d, jl_get(&d, jl_root(&d), "releases")); r && !latest[0]; r = jl_next(&d, r)) {
           for(const jl_node *a = jl_first(&d, jl_get(&d, r, "assets")); a; a = jl_next(&d, a)) {
-            char name[160];
+            char name[EX_NAME_CAP];
             if(!jl_get_string(&d, a, "name", name, sizeof(name)) && !strcmp(name, m.asset)) {
               jl_get_string(&d, r, "tag", latest, sizeof(latest));
               break;
@@ -1565,36 +1740,16 @@ static int updates_request(const http_request_t *req) {
         }
       }
       jl_free(&d);
-      free(doc);
-      newer = latest[0] && strcmp(latest, m.tag) && bfpilot_version_compare(latest, m.tag) > 0;
-    } else if(!strcmp(m.source, "catalog") && m.catalog_url[0]) {
-      char *doc = NULL;
-      const char *body = NULL;
-      size_t doc_size = 0, body_size = 0;
-      long long fetched = 0;
-      int stale = 0;
-      checked++;
-      int again = 0;
-      for(int i = 0; i < seen_count; i++) again |= !strcmp(seen[i], m.catalog_url);
-      if(!again && seen_count < 64) snprintf(seen[seen_count++], sizeof(seen[0]), "%s", m.catalog_url);
-      if(catalog_load(m.catalog_url, again ? 0 : refresh, &doc, &doc_size, &body, &body_size, &fetched, &stale, error, sizeof(error))) {
-        failed++;
-        continue;
-      }
-      bfpilot_catalog_t cat;
-      char perr[128];
-      if(!bfpilot_catalog_parse(body, body_size, &cat, perr, sizeof(perr))) {
-        for(int i = 0; i < cat.count; i++) {
-          const bfpilot_catalog_item_t *it = &cat.items[i];
-          if(strcmp(it->id, m.catalog_id)) continue;
-          snprintf(latest, sizeof(latest), "%s", it->version);
-          int cmp = bfpilot_version_compare(it->version, m.version);
-          newer = cmp > 0 || (cmp == 0 && it->checksum[0] && m.sha256[0] && strcasecmp(it->checksum, m.sha256));
-        }
-        bfpilot_catalog_free(&cat);
-      }
-      free(doc);
+      newer = latest[0] && bfpilot_version_compare(latest, m.tag) > 0;
     }
+    free(doc);
+    if(err || stale) {
+      unavailable[slot] = 1;
+      failed++;
+      continue;
+    }
+    if(!latest[0]) { failed++; continue; }
+    checked++;
     if(!newer) continue;
     jw_raw(&b, first ? "{" : ",{");
     first = 0;

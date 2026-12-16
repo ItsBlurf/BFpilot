@@ -58,8 +58,8 @@ def switch(name, on, **more):
 
 def stop():
     global server
-    subprocess.run(["pkill", "-x", "bfpilot-host"])
     if server:
+        server.terminate()
         server.wait(timeout=10)
     server = None
     time.sleep(0.3)
@@ -68,7 +68,7 @@ def stop():
 def start():
     global server
     stop()
-    server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, FIX, "/tmp/bfextras/features-server.log"])
+    server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, FIX, f"{FIX}/../features-server.log"])
     for _ in range(50):
         try:
             urllib.request.urlopen(BASE + "/api/status", timeout=2).read()
@@ -179,7 +179,6 @@ check(len(j["packages"]) == found, f"same packages after turning it off and on (
 pkg = j["packages"][0]["path"]
 
 # The autoload test stops the fake loader; this one needs it.
-subprocess.run(["pkill", "-f", "fake_elfldr.py"])
 time.sleep(0.5)
 loader = subprocess.Popen(["python3", f"{REPO}/scripts/host/fake_elfldr.py", FAKE, "9021"], stdout=subprocess.DEVNULL)
 time.sleep(0.5)

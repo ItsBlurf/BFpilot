@@ -65,19 +65,26 @@ for view in VIEWPORTS[:3]:
     page.evaluate("() => document.querySelector('.sx-set button').focus()")
     ident = "() => { const a = document.activeElement; return a.id || a.getAttribute('aria-label') || a.innerText; }"
     seen = {page.evaluate(ident)}
-    for key in ["ArrowDown"] * 5 + ["ArrowRight"] + ["ArrowUp"] * 5 + ["ArrowLeft"] * 3 + ["ArrowRight"] * 3 + ["ArrowDown"] * 3:
+    for key in ["ArrowDown"] * 6 + ["ArrowRight"] + ["ArrowUp"] * 5 + ["ArrowLeft"] * 3 + ["ArrowRight"] * 3 + ["ArrowDown"] * 3:
         page.keyboard.press(key)
         seen.add(page.evaluate(ident))
-    want = {"Normal", "sx-full", "sx-notify", "sx-gh-dns", "Clear saved download lists", "Lower", "sx-fan-target", "Higher", "Apply", "sx-fan-start", "Restore default"}
+    want = {"Normal", "Deutsch", "Copy & paste", "sx-full", "sx-notify", "sx-gh-dns", "Clear saved download lists", "Lower", "sx-fan-target", "Higher", "Apply", "sx-fan-start", "Restore default"}
     check(want <= seen | {"Large", "Extra large"}, name + " D-pad reaches everything", want - seen)
     # Down walks through one box option by option.
     page.evaluate("() => document.querySelector('.sx-set button').focus()")
     order = []
-    for _ in range(5):
+    for _ in range(6):
         page.keyboard.press("ArrowDown")
         order.append(page.evaluate(ident))
-    check(order == ["Copy & paste", "sx-full", "sx-notify", "sx-gh-dns", "sx-on-payloads"], name + " Down skips nothing", order)
+    check(order == ["Deutsch", "Copy & paste", "sx-full", "sx-notify", "sx-gh-dns", "sx-on-payloads"], name + " Down skips nothing", order)
     page.keyboard.press("ArrowRight")
+    # Language choices must be reachable without changing the language.
+    page.focus('#sx-language [data-key=en]')
+    languages = [page.evaluate(ident)]
+    for _ in range(3):
+        page.keyboard.press("ArrowRight")
+        languages.append(page.evaluate(ident))
+    check(languages == ["English", "Deutsch", "Français", "Italiano"], name + " D-pad visits all languages", languages)
     # The fan: step, apply, also at start, restore.
     page.fill("#sx-fan-target", "80")
     page.click('[aria-label="Lower"]')

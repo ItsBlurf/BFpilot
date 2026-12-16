@@ -46,6 +46,8 @@ Files still opens first, and L2/R2 switches between them.
   when the page is closed.
 
 **Settings**
+- Choose English (default), German, French or Italian. The choice is saved in
+  this browser. File names stay unchanged. Some errors still appear in English.
 - Temperatures, and a fan target that BFpilot can set again when a game resets it.
 - Turn off Packages, Payloads, Storage or the fan controls. It works at once and
   needs no restart.
@@ -53,6 +55,17 @@ Files still opens first, and L2/R2 switches between them.
 - **GitHub-only DNS**, off by default, for consoles whose DNS is `127.0.0.1`.
 
 ## Fixed
+
+- Moves between drives, into NTFS images and into existing folders check the
+  original files before removing them. If something changed, check both folders
+  before trying again.
+- Scans stop on a serious drive error. Cancelling an index rebuild keeps the old
+  index. Storage warns you if the list is incomplete.
+- The SMB connection form scrolls so you can reach the buttons on a TV.
+- Payload updates keep the local name, including numbered copies, and warn about
+  failed checks. Autoload rejects duplicate entries and reports what was sent to
+  the loader. Only the payload itself can confirm that it started.
+- Fullscreen reports when the PS5 menu could not be restored.
 
 - False "no space left" errors on drives with little free space
   ([#21](https://github.com/ItsBlurf/BFpilot/issues/21)).
@@ -113,6 +126,8 @@ in `/data/BFpilot` are kept. `SHA256SUMS` below lets you check the download.
 
 ## Credits
 
+Thanks to [strongt1me](https://github.com/strongt1me) for the translations,
+translation tests and SMB dialog changes.
 Packages and Payloads were inspired by [ItsPLK](https://github.com/itsPLK), Storage by
 [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer), the fan controls by
 [drakmor](https://github.com/drakmor/fan_target). RAR cancellation was contributed by

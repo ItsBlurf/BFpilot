@@ -93,13 +93,13 @@ for vp in VIEWPORTS:
             def answer(route, _request, state=state):
                 j = route.fetch().json()
                 j["run"].update(state=state, countdown_ms=3500, message="",
-                                items=[{"name": "hello.elf", "status": "launched", "message": ""}])
+                                items=[{"name": "hello.elf", "status": "sent", "message": ""}])
                 route.fulfill(json=j)
             page.route("**/api/payloads/autoload", answer)
             try:
                 page.wait_for_function("t => (document.querySelector('#sx-al-status strong') || {}).innerText === t",
                                        arg=want, timeout=5000)
-                shown = "hello.elf: started" in page.inner_text("#sx-al-status")
+                shown = "hello.elf: sent to loader" in page.inner_text("#sx-al-status")
             except Exception:
                 shown = False
             check(f"{vname} autoload text: {want}", shown)

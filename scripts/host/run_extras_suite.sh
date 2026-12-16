@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # Host suite for the 0.5.0 extras: fresh fixture tree, TLS fixture, fake loader,
 # host server, then the API test. Usage: bash scripts/host/run_extras_suite.sh [BIN]
-set -uo pipefail
+set -euo pipefail
+# Keep test processes and mounts private, including on early failure.
+if [[ $$ != 1 ]]; then
+  exec unshare --mount --pid --fork --mount-proc --kill-child bash "$0" "$@"
+fi
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 bin="${1:-/tmp/bfhost/bfpilot-host}"
-work=/tmp/bfextras
-pkill -x bfpilot-host 2>/dev/null; pkill -f tls_fixture.py 2>/dev/null; pkill -f fake_elfldr.py 2>/dev/null; pkill -f fake_dns.py 2>/dev/null
-sleep 0.5
-umount "$work/fix/data/pkg/Other Drive.pkg" "$work/fix/data/plan-small" 2>/dev/null
-rm -rf "$work"; mkdir -p "$work/fake"
+work=$(mktemp -d /tmp/bfextras.XXXXXX)
+echo "Extras logs in $work"
+mkdir "$work/fake"
+other=$(mktemp /dev/shm/bf-other.XXXXXX)
+trap 'rm -f -- "$other"' EXIT
 python3 "$repo/scripts/host/make_fixture.py" "$work/fix" >/dev/null
 # A package that lives on another drive but shows up in this folder.
-cp "$work/fix/data/pkg/Fixture Data Game.pkg" /dev/shm/bf-other.pkg
+cp "$work/fix/data/pkg/Fixture Data Game.pkg" "$other"
 touch "$work/fix/data/pkg/Other Drive.pkg"
-mount --bind /dev/shm/bf-other.pkg "$work/fix/data/pkg/Other Drive.pkg"
+mount --bind "$other" "$work/fix/data/pkg/Other Drive.pkg"
 # A small drive for the space check of folder copies.
 mkdir "$work/fix/data/plan-small"; mount -t tmpfs -o size=20m none "$work/fix/data/plan-small"
 # Processes the fake console reports: loader, a system service, a foreign payload.
@@ -25,25 +29,28 @@ printf '%s\n' "1 0 0 4096 mini-syscore.elf term" "55 1 0 4096 SceSysCore.elf ter
   "300 100 0 2048 payload.elf term" > "$work/fake/procs.txt"
 python3 "$repo/scripts/host/tls_fixture.py" "$work/tls" 18443 18444 > "$work/tls.log" 2>&1 &
 python3 "$repo/scripts/host/fake_elfldr.py" "$work/fake" 9021 > "$work/elfldr.log" 2>&1 &
+loader=$!
 python3 "$repo/scripts/host/fake_dns.py" 15353 "$work/dns-queries.txt" > "$work/dns.log" 2>&1 &
 for i in $(seq 1 50); do grep -q "tls fixture" "$work/tls.log" 2>/dev/null && break; sleep 0.2; done
 export BFPILOT_FAKE_DIR="$work/fake" BFPILOT_TEST_CA="$work/tls/ca.pem" BFPILOT_TEST_CONNECT_TO="::127.0.0.1:18443" \
   BFPILOT_TEST_SYSTEM_DNS_FAIL=1 BFPILOT_TEST_DNS_SERVER=127.0.0.1:15353
 bash "$repo/scripts/host/run_host.sh" "$bin" "$work/fix" "$work/server.log" &
-for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:5905/api/status && break; sleep 0.2; done
-python3 "$repo/scripts/host/test_api_extras.py" "$work/fix" "$work/fake" "$work/tls"; rc=$?
+server=$!
+for i in $(seq 1 50); do curl -fs -o /dev/null http://127.0.0.1:5905/api/status && break; sleep 0.2; done
+curl -fsS -m 3 -o /dev/null http://127.0.0.1:5905/api/status
+rc=0
+python3 "$repo/scripts/host/test_api_extras.py" "$work/fix" "$work/fake" "$work/tls" || rc=$?
 python3 "$repo/scripts/host/test_api_more.py" "$work/fix" "$work/fake" || rc=1
 python3 "$repo/scripts/host/test_fullscreen.py" "$work/fix" "$work/fake" || rc=1
 python3 "$repo/scripts/host/test_batch.py" "$work/fix" || rc=1
 python3 "$repo/scripts/host/test_copy_plan.py" "$work/fix" || rc=1
 python3 "$repo/scripts/host/test_github_dns.py" "$work/dns-queries.txt" || rc=1
-pkill -x bfpilot-host; sleep 0.5
+kill "$server" "$loader"
+wait "$server" || [[ $? == 143 ]]
+wait "$loader" || [[ $? == 143 ]]
 python3 "$repo/scripts/host/test_autoload.py" "$bin" "$work/fix" "$work/fake" "$repo" || rc=1
-pkill -x bfpilot-host
 python3 "$repo/scripts/host/test_features.py" "$bin" "$work/fix" "$work/fake" "$repo" || rc=1
-pkill -x bfpilot-host
 python3 "$repo/scripts/host/test_shutdown.py" "$bin" "$work/fix" "$repo" || rc=1
-pkill -x bfpilot-host; pkill -f tls_fixture.py; pkill -f fake_elfldr.py; pkill -f fake_dns.py
-umount "$work/fix/data/pkg/Other Drive.pkg" "$work/fix/data/plan-small"; rm -f /dev/shm/bf-other.pkg
+umount "$work/fix/data/pkg/Other Drive.pkg" "$work/fix/data/plan-small"
 echo "suite rc=$rc (logs in $work)"
 exit $rc

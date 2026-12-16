@@ -196,7 +196,7 @@
   .sx-badge.bad { color: var(--red); border-color: #71333a; }
   .sx-empty { color: var(--muted); margin: calc(8px * var(--ts)) 0; }
   .sx-note { color: var(--muted); font-size: var(--sx-sub); margin: 0; line-height: 1.4; }
-  .sx-warn { color: #e6d79c; font-size: var(--sx-sub); margin: 0; }
+  .sx-warn { overflow-wrap: anywhere; color: #e6d79c; font-size: var(--sx-sub); margin: 0; }
   .sx-form { display: flex; gap: calc(8px * var(--ts)); flex-wrap: wrap; align-items: center; }
   .sx-page input[type="text"], .sx-page input[type="url"], .sx-page input[type="number"], .sx-page select {
     padding: calc(6px * var(--ts)) calc(10px * var(--ts)); color: var(--ink); background: var(--paper); border: 1px solid #3b4d60;
@@ -226,15 +226,22 @@
   .sx-two { flex: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: calc(30px * var(--ts)); }
   .sx-two .sx-opt { padding: calc(3px * var(--ts)) 0; }
   .sx-set h3 .sx-note { margin-left: calc(12px * var(--ts)); font-weight: 400; }
-  .w-nav .sx-set h3 .sx-note { display: block; margin: calc(2px * var(--ts)) 0 0; }
+  .sx-set h3 .sx-thanks, .w-nav .sx-set h3 .sx-note { display: block; margin: calc(2px * var(--ts)) 0 0; }
   .sx-opt > .sx-main { flex: 1 1 0; }
   .sx-opt > .sx-acts { flex: none; flex-wrap: nowrap; }
+  /* The standard PS5 view is only 700px tall. Keep all controls and
+     the extra DNS status line visible without shrinking the text. */
+  .ps5:not(.full) .sx-set .sx-panel { padding-top:calc(9px * var(--ts)); padding-bottom:calc(9px * var(--ts)); }
+  .ps5:not(.full) .sx-panel > .sx-opt { padding:calc(4px * var(--ts)) 0; }
   .full .sx-opt { padding: calc(14px * var(--ts)) 0; }
   .full .sx-facts { margin: calc(10px * var(--ts)) 0 calc(20px * var(--ts)); row-gap: calc(18px * var(--ts)); }
   .sx-opt .sx-name { display: block; cursor: inherit; }
   .sx-opt .sx-note { margin-top: calc(2px * var(--ts)); }
   .sx-opt .sx-note:empty { display: none; }
-  .sx-opt .sx-chips { flex-wrap: nowrap; }
+  .sx-opt.choice { flex-wrap: wrap; row-gap: calc(6px * var(--ts)); }
+  .sx-opt.choice > .sx-main { min-width: min(100%, 10em); }
+  .sx-opt.choice > .sx-acts { min-width: 0; max-width: 100%; }
+  .sx-opt.choice > .sx-acts > div { min-width: 0; }
   .sx-opt > .sx-acts > :last-child, .sx-opt .sx-chips > :last-child { margin-right: 0; }
   .sx-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: calc(10px * var(--ts)) calc(16px * var(--ts)); margin: calc(4px * var(--ts)) 0 calc(12px * var(--ts)); }
   .sx-facts.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -409,13 +416,13 @@
 
   async function updatePayload(up) {
     if (up.source === 'github') {
-      return startDownload('/api/payloads/github/download', { repo: up.repo, tag: up.latest, asset: up.asset, mode: 'replace' });
+      return startDownload('/api/payloads/github/download', { repo: up.repo, tag: up.latest, asset: up.asset, mode: 'update', target: up.name });
     }
     try {
       const s = await get('/api/payloads/catalogs');
       const index = s.sources.findIndex(x => x.url === up.catalog_url);
       if (index < 0) { BF.toast(t('That catalog is no longer in your list'), 'err'); return; }
-      return startDownload('/api/payloads/catalog/download', { source: index, id: up.catalog_id, mode: 'replace' });
+      return startDownload('/api/payloads/catalog/download', { source: index, id: up.catalog_id, mode: 'update', target: up.name });
     } catch (e) { fail(e); }
   }
 
@@ -430,8 +437,10 @@
       try {
         const u = await get('/api/payloads/updates?refresh=1');
         draw(new Map(u.updates.map(x => [x.name, x])));
-        BF.toast(u.updates.length ? t('{n} update(s) available', { n: u.updates.length }) :
-          u.failed ? t('Some sources could not be checked') : t('Everything is up to date'));
+        const messages = [];
+        if (u.updates.length) messages.push(t('{n} update(s) available', { n: u.updates.length }));
+        if (u.failed) messages.push(t('Some sources could not be checked'));
+        BF.toast(messages.join(' · ') || (u.checked ? t('Everything is up to date') : t('No update sources')));
       } catch (e) { fail(e); } finally { check.disabled = false; }
     });
     const scroll = paneParts(pane, [h('h3', { text: t('Library') }), check,
@@ -578,10 +587,10 @@
         const icon = icons[p.icon_key || p.id];
         return card(icon ? img(icon, ext(p.filename)) : tile(ext(p.filename)),
           [p.name, p.installed ? badge(p.update ? t('update available') : t('in library'), p.update ? 'warn' : 'ok') : null],
-          [[p.version, p.category, p.author].filter(Boolean).join(' · '),
+          [[p.version, p.category, p.author, p.installed && p.installed !== p.filename ? p.installed : ''].filter(Boolean).join(' · '),
             p.description ? h('div', { class: 'sx-sub clamp', text: p.description }) : null],
           [button(p.installed ? (p.update ? t('Update') : t('Download again')) : t('Download'),
-            () => startDownload('/api/payloads/catalog/download', { source: pay.source, id: p.id, mode: p.installed ? 'replace' : '' }), 'primary')]);
+            () => startDownload('/api/payloads/catalog/download', { source: pay.source, id: p.id, mode: p.installed ? 'update' : '', target: p.installed }), 'primary')]);
       }) : [empty(t('Nothing matches.'))]));
     }
     search.addEventListener('input', draw);
@@ -674,6 +683,7 @@
     status, rows,
     h('div', { class: 'sx-form' }, pick, button(t('Add to the list'), () => {
       if (!pick.value) return;
+      if (cfg.entries.some(e => e.name === pick.value)) { BF.toast(t('Already on the list'), 'err'); return; }
       if (cfg.entries.length >= a.limits.entries) { BF.toast(t('At most {n} payloads', { n: a.limits.entries }), 'err'); return; }
       cfg.entries.push({ name: pick.value, delay_ms: cfg.entries.length ? 1000 : 0, enabled: true, exists: true }); draw();
     })), note(t('Changes apply after Save.')));
@@ -686,8 +696,8 @@
         done: r.message ? t('Autoload finished with problems') : t('Autoload finished'), cancelled: t('Autoload was cancelled'),
         skipped: t('Autoload already ran'), failed: t('Autoload could not run') }[r.state];
       if (!title) { put(status); return; }
-      const word = { queued: t('waiting'), waiting: t('waiting'), running: t('starting'), launched: t('started'), off: t('turned off'),
-        missing: t('file not found'), failed: t('did not start'), cancelled: t('cancelled') };
+      const word = { queued: t('waiting'), waiting: t('waiting'), running: t('sending'), sent: t('sent to loader'), off: t('turned off'),
+        missing: t('file not found'), failed: t('could not send'), cancelled: t('cancelled') };
       put(status, h('div', { class: 'sx-panel', id: 'sx-al-status' },
         h('div', { class: 'sx-bar-top' }, h('strong', { text: title }), r.message ? h('span', { class: 'sx-note', text: r.message }) : null,
           (r.state === 'countdown' || r.state === 'running') ? button(t('Cancel'), () => post('/api/payloads/autoload/cancel').catch(fail), 'danger') : null),
@@ -721,7 +731,7 @@
       draw();
       function draw() {
         if (!data) { put(grid, empty(t('Looking for packages…'))); return; }
-        info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…')) : t('Scanned {when}', { when: when(data.scanned_at) }) + (data.note ? ' · ' + data.note : '');
+        info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…')) : t('Scanned {when}', { when: when(data.scanned_at) }) + (data.note ? ' · ' + t(data.note) : '');
         const items = data.packages.filter(p => match(p, pk.view)).sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
         put(grid, ...(items.length ? items.map(p => {
           const [label, kind] = stateText[p.state] || stateText.unknown;
@@ -785,8 +795,8 @@
     const f = frame(t('Storage'), [['overview', t('Overview')], ['titles', t('Games and apps')],
       ['files', t('Biggest files')], ['folders', t('Biggest folders')]], st.view, (k) => { st.view = k; f.select(k); open(); }, 'storage');
     put(root, f.page);
-    let titles = null, places = null;
-    const titlesReady = get('/api/storage/titles').then(d => { titles = d.titles; f.count('titles', titles.length); return titles; })
+    let titles = null, places = null, titlesPartial = false;
+    const titlesReady = get('/api/storage/titles').then(d => { titles = d.titles; titlesPartial = !!d.truncated; f.count('titles', titles.length); return titles; })
       .catch(e => { titles = []; throw e; });
     titlesReady.catch(() => {});
     const placesReady = get('/api/fs/places').then(p => { places = p.places || []; return places; });
@@ -827,6 +837,17 @@
           }, 'primary')])) : [empty(d.failed ? t('A drive could not be read. Unplug it, plug it in again and retry.') : t('No NTFS drive found. Drives locked with BitLocker cannot be opened.'))]));
       } catch (e) { put(list, warn(e.message)); }
     }
+    function titleWarning() {
+      return titlesPartial ? warn(t('Only part of the list is shown.')) : null;
+    }
+    function indexWarning(d) {
+      const messages = [];
+      if (d.partial || d.indexTruncated) messages.push(t('Some files are missing from these results.'));
+      if (d.indexedRoot && !['system', 'all', '/'].includes(d.indexedRoot))
+        messages.push(t('Only {root} was indexed.', { root: d.indexedRoot }));
+      if (d.stale) messages.push(t('Files changed since; run Index All in Files for fresh numbers.'));
+      return messages.length ? warn(messages.join(' ')) : null;
+    }
     async function overview() {
       const driveGrid = h('div', { class: 'sx-grid' }, empty(t('Loading…')));
       const summary = h('div', { class: 'sx-panel' }, h('h3', { text: t('Installed') }), empty(t('Loading…')));
@@ -840,7 +861,7 @@
       titlesReady.then(list => {
         const by = { app: 0, patch: 0, addcont: 0 };
         for (const x of list) by[x.kind] = (by[x.kind] || 0) + 1;
-        put(summary, h('h3', { text: t('Installed') }), h('dl', { class: 'sx-kv' },
+        put(summary, h('h3', { text: t('Installed') }), titleWarning(), h('dl', { class: 'sx-kv' },
           h('dt', { text: t('Games and apps') }), h('dd', { text: String(by.app) }),
           h('dt', { text: t('Updates') }), h('dd', { text: String(by.patch) }),
           h('dt', { text: t('Add-ons') }), h('dd', { text: String(by.addcont) })),
@@ -849,7 +870,7 @@
       try {
         const d = await get('/api/storage/largest?' + new URLSearchParams({ root: '/', kind: 'files', type: 'all', limit: 6 }));
         await titlesReady.catch(() => {});
-        put(top, h('h3', { text: t('Biggest files') }), bigRows(d.results, 'files'),
+        put(top, h('h3', { text: t('Biggest files') }), indexWarning(d), bigRows(d.results, 'files'),
           h('div', { class: 'sx-form', style: 'margin-top:calc(10px * var(--ts))' }, button(t('See more'), () => f.nav.querySelector('[data-view="files"]').click())));
       } catch (e) { put(top, h('h3', { text: t('Biggest files') }), indexProblem(e)); }
     }
@@ -893,8 +914,8 @@
           const d = await get('/api/storage/largest?' + new URLSearchParams({ root: st.root, kind, type: st.bigType, limit: 50 }));
           await titlesReady.catch(() => {});
           if (mine !== asked) return;
-          info.textContent = t('From the search index of {when}.', { when: when(d.builtAt) }) + (d.stale ? ' ' + t('Files changed since; run Index All in Files for fresh numbers.') : '');
-          put(list, bigRows(d.results, kind));
+          info.textContent = t('From the search index of {when}.', { when: when(d.builtAt) });
+          put(list, indexWarning(d), bigRows(d.results, kind));
         } catch (e) { if (mine === asked) { info.textContent = ''; put(list, indexProblem(e)); } }
       }
       load();
@@ -912,7 +933,7 @@
       function drawKinds() {
         const by = { app: 0, patch: 0, addcont: 0 };
         for (const x of list) by[x.kind]++;
-        put(kindChips, chips(t('Show'), [['all', t('All'), list.length], ['app', t('Games and apps'), by.app],
+        put(kindChips, titleWarning(), chips(t('Show'), [['all', t('All'), list.length], ['app', t('Games and apps'), by.app],
           ['patch', t('Updates'), by.patch], ['addcont', t('Add-ons'), by.addcont]], st.kind, (k) => { st.kind = k; drawKinds(); draw(); }));
       }
       function draw() {
@@ -963,7 +984,7 @@
   /* ================================================================ Settings */
   /* One setting: its name and what it does on the left, its control on the right. */
   function option(name, about, control, id) {
-    return h('div', { class: 'sx-opt' + (id ? ' sw' : '') }, h('div', { class: 'sx-main' },
+    return h('div', { class: 'sx-opt' + (id ? ' sw' : control && control.nodeType === 1 ? ' choice' : '') }, h('div', { class: 'sx-main' },
       h(id ? 'label' : 'div', { class: 'sx-name', for: id || null }, name), about), h('div', { class: 'sx-acts' }, control));
   }
   /* Facts in even columns: [[name, value]]. */
@@ -1049,8 +1070,20 @@
         try { await post('/api/settings/cache/clear'); BF.toast(t('Cleared. The lists download again when you open them.')); } catch (e) { fail(e); }
         drawInfo();
       }, null, { 'aria-label': t('Clear saved download lists') })));
+    const language = chips(t('Language'), BF.languages, BF.getLanguage(), async (key) => {
+      try {
+        await BF.setLanguage(key, true);
+        if (!alive() || key !== BF.getLanguage()) return;
+        await render('settings');
+        if (current !== 'settings') return;
+        const selected = root.querySelector('#sx-language [aria-pressed="true"]');
+        if (selected) selected.focus();
+      } catch (e) { fail(e); }
+    });
+    language.id = 'sx-language';
     const general = h('div', { class: 'sx-panel' }, h('h3', { text: t('General') }),
       option(t('Text size'), note(t('Your TV, PC and phone each keep their own size.')), sizes),
+      option(t('Language'), note(t('For this browser.')), language),
       prefs && option(t('Copy and move'), note(t('The buttons beside the list in Files.')), copying),
       prefs && option(t('Open in fullscreen'), note(t('For the BFpilot icon on the home screen. The button next to Exit switches at any time.')),
         toggle('sx-full', prefs.fullscreen, pref('fullscreen')), 'sx-full'),
@@ -1112,7 +1145,7 @@
       facts(info, [[t('Firmware'), c.firmware], [t('Model'), c.model], [t('Address'), c.ip && `${c.ip}:${location.port || 80}`],
         [t('PS5 on for'), up >= 0 && (days ? t('{d} d {h} h', { d: days, h: hours }) : hours ? t('{h} h {m} min', { h: hours, m: min }) : t('{m} min', { m: min }))],
         [t('BFpilot and its memory'), [document.getElementById('build').textContent.split(' ')[0].replace(/^bfpilot-/, ''), c.memory && `${(c.memory / 1048576).toFixed(1)} MB`].filter(Boolean).join(', ')]]);
-      cacheSize.textContent = c.cache ? BF.shortSize(c.cache) : t('empty');
+      cacheSize.textContent = c.cache == null ? t('Unknown') : c.cache ? BF.shortSize(c.cache) : t('empty');
       info.append(cache);
       if (focused) focused.focus({ preventScroll: true });
     }

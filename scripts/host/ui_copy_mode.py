@@ -75,7 +75,7 @@ for view in VIEWPORTS:
     page.wait_for_selector("#sx-on-fan")
     page.wait_for_timeout(300)
     lines = page.evaluate("() => [...document.querySelectorAll('.sx-set .sx-chips button')].map(b => { const r = document.createRange(); r.selectNodeContents(b); return r.getClientRects().length; })")
-    check(lines == [1] * 6, view[0] + " choices stay on one line", lines)
+    check(lines == [1] * 10, view[0] + " choices stay on one line", lines)
     check(not errors, view[0] + " no page errors", errors)
     browser.close()
     pw.stop()

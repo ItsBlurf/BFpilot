@@ -39,6 +39,7 @@ int ex_send_error(const http_request_t *req, int status, const char *message);
 int ex_send_ok(const http_request_t *req, const char *message);
 
 /* Basename checks for files kept in BFpilot folders (no paths, no dot files). */
+#define EX_NAME_CAP 201 /* up to 200 bytes and a trailing NUL */
 int ex_safe_name(const char *name);
 /* .elf .bin .js */
 int ex_payload_name(const char *name);
