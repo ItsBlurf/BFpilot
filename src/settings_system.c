@@ -106,12 +106,15 @@ static int stock_known(void) {
 }
 
 /* Read, change byte 5, write the whole object, read back. Caller holds fan_lock. */
-static int fan_apply(int target, int *readback) {
+static int fan_apply(int target, int *readback, int expected) {
   if(target < BFPILOT_FAN_MIN_C || target > BFPILOT_FAN_MAX_C) return -EINVAL;
   uint8_t obj[BFPILOT_FAN_OBJECT_SIZE];
   int rc = bfpilot_platform_fan_get(obj);
   if(rc) return rc;
+  /* Recheck the fresh value before an automatic write. Never overwrite
+   * a different target chosen by another application between reads. */
   if(obj[BFPILOT_FAN_TARGET_BYTE] == target) { if(readback) *readback = target; return 0; }
+  if(expected && obj[BFPILOT_FAN_TARGET_BYTE] != expected) return -EAGAIN;
   obj[BFPILOT_FAN_TARGET_BYTE] = (uint8_t)target;
   rc = bfpilot_platform_fan_set(obj);
   if(rc) return rc;
@@ -129,7 +132,6 @@ static void guard_state(const char *state, const char *message) {
 static void *guard_thread(void *arg) {
   (void)arg;
   int conflicts = 0, failures = 0;
-  bfpilot_log("fan: guard started, target %d C", fan.target);
   for(;;) {
     for(int waited = 0; waited < BFPILOT_FAN_GUARD_MS && !fan.guard_stop; waited += 100) usleep(100 * 1000);
     pthread_mutex_lock(&fan_lock);
@@ -155,10 +157,13 @@ static void *guard_thread(void *arg) {
         bfpilot_log("fan: conflict, value %d", value);
         break;
       }
-    } else conflicts = 0;
+      pthread_mutex_unlock(&fan_lock);
+      continue;
+    }
+    conflicts = 0;
     /* The system put stock back (game/home switch): re-apply on the fresh object. */
     int readback = 0;
-    rc = fan_apply(fan.target, &readback);
+    rc = fan_apply(fan.target, &readback, fan.stock);
     if(rc) {
       if(++failures >= BFPILOT_FAN_FAILURE_POLLS) {
         guard_state("failed", "The fan target could not be set; BFpilot stopped writing");
@@ -173,8 +178,8 @@ static void *guard_thread(void *arg) {
   }
   fan.guard_running = 0;
   if(fan.guard_stop && !strcmp(fan.state, "guarding")) guard_state("stopped", "");
-  pthread_mutex_unlock(&fan_lock);
   bfpilot_log("fan: guard ended (%s)", fan.state);
+  pthread_mutex_unlock(&fan_lock);
   return NULL;
 }
 
@@ -191,7 +196,10 @@ static int guard_start(int target) {
   pthread_t t;
   int rc = pthread_create(&t, &attr, guard_thread, NULL);
   pthread_attr_destroy(&attr);
-  if(!rc) fan.guard_running = 1;
+  if(!rc) {
+    fan.guard_running = 1;
+    bfpilot_log("fan: guard started, target %d C", target);
+  }
   else guard_state("failed", "Could not start the fan guard");
   return -rc;
 }
@@ -209,7 +217,7 @@ void bfpilot_settings_start(void) {
   int stock = stock_known();
   if(stock && c.target >= BFPILOT_FAN_MIN_C && c.target <= stock) {
     int readback = 0;
-    int rc = fan_apply(c.target, &readback);
+    int rc = fan_apply(c.target, &readback, stock);
     bfpilot_log("fan: apply at start %d C rc=%d readback=%d", c.target, rc, readback);
     if(!rc) guard_start(c.target);
     else guard_state("failed", "The saved fan target could not be applied at start");
@@ -228,7 +236,7 @@ int bfpilot_settings_fan_release(void) {
   int stock = stock_known();
   rc = stock ? bfpilot_platform_fan_get(obj) : -ENODEV;
   /* A target set by another tool is not BFpilot's to change. */
-  if(!rc && obj[BFPILOT_FAN_TARGET_BYTE] == ours && ours != stock) rc = fan_apply(stock, NULL);
+  if(!rc && obj[BFPILOT_FAN_TARGET_BYTE] == ours && ours != stock) rc = fan_apply(stock, NULL, ours);
   if(!rc && c.enabled) { c.enabled = 0; rc = config_save(&c); }
   if(!rc) guard_stop_locked();
   pthread_mutex_unlock(&fan_lock);
@@ -304,7 +312,7 @@ static int fan_request(const http_request_t *req) {
     return ex_send_ok(req, "Fan control is off; the console keeps its current target until it resets it");
   }
   int readback = 0;
-  int rc = fan_apply((int)target, &readback);
+  int rc = fan_apply((int)target, &readback, 0);
   bfpilot_log("fan: set %lld C rc=%d readback=%d", target, rc, readback);
   if(rc) {
     guard_stop_locked();
@@ -312,7 +320,10 @@ static int fan_request(const http_request_t *req) {
     pthread_mutex_unlock(&fan_lock);
     return ex_send_error(req, 502, rc == -EIO ? "The console did not keep the new target" : "The fan device refused the change");
   }
-  guard_start((int)target);
+  if(guard_start((int)target)) {
+    pthread_mutex_unlock(&fan_lock);
+    return ex_send_error(req, 500, "Fan target set, but monitoring could not start. Settings were not saved.");
+  }
   int saved = config_save(&c); /* only a target the console accepted */
   pthread_mutex_unlock(&fan_lock);
   if(saved) return ex_send_error(req, 500, "The fan target is set now, but could not be saved for the next start");
@@ -329,7 +340,7 @@ static int restore_request(const http_request_t *req) {
   if(config_load(&c)) memset(&c, 0, sizeof(c));
   c.enabled = 0;
   int saved = config_save(&c);
-  int rc = stock ? fan_apply(stock, NULL) : -ENODEV;
+  int rc = stock ? fan_apply(stock, NULL, 0) : -ENODEV;
   pthread_mutex_unlock(&fan_lock);
   bfpilot_log("fan: restore stock %d rc=%d", stock, rc);
   if(rc) return ex_send_error(req, 502, "Could not restore the stock target");

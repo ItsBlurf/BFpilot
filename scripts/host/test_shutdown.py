@@ -3,6 +3,7 @@
 
 Usage: test_shutdown.py BIN FIXTURE_ROOT REPO (starts the server itself)
 """
+import http.client
 import json
 import os
 import socket
@@ -16,7 +17,7 @@ import urllib.request
 BIN, FIX, REPO = sys.argv[1:4]
 BASE = "http://127.0.0.1:5905"
 TOKEN = "/api/control/shutdown?token=bs5fm-local-reload"
-HOME_LOG = os.path.join(os.environ.get("BFPILOT_FAKE_DIR", "/tmp"), "home.log")
+HOME_LOG = os.path.join(os.environ["BFPILOT_FAKE_DIR"], "home.log")
 failures = []
 servers = []
 
@@ -70,15 +71,14 @@ def stalled_request():
 
 
 time.sleep(0.5)
-if os.path.exists(HOME_LOG):
-    os.remove(HOME_LOG)
+assert not os.path.lexists(HOME_LOG), "use a fresh fake directory"
 first = spawn()
 check(wait(status, 10), "server started")
 time.sleep(6)  # let startup work finish
 
 held = stalled_request()
 began = time.time()
-code, answer = get(TOKEN, post=True)
+code, answer = get(TOKEN + "&home=1", post=True)
 took = time.time() - began
 check(code == 409 and "active" in answer.get("error", ""), f"Exit refused while a request runs ({answer})")
 check(0.4 < took < 0.95, f"refusal fits the reload timeout ({took:.2f} s)")
@@ -139,6 +139,19 @@ check(wait(status, 10), "server started with the saved index")
 again = index()
 check(again["entries"] == built["entries"] and not again["stale"],
       f"saved index is not marked stale after a restart ({again['entries']} {again['stale']})")
+# A different peer must never trigger the console-only home action.
+with open(HOME_LOG) as log:
+    before = log.read()
+check(before.splitlines() == ["home"], "only a successful console exit requested Home")
+time.sleep(2)
+other = http.client.HTTPConnection("127.0.0.1", 5905, timeout=10, source_address=("127.0.0.2", 0))
+other.request("POST", TOKEN + "&home=1", body=b"")
+reply = other.getresponse()
+check(reply.status == 200 and json.load(reply)["shutdown"], "remote Exit accepted")
+other.close()
+check(wait(lambda: servers[-1].poll() is not None, 10), "remote Exit completed")
+with open(HOME_LOG) as log:
+    check(log.read() == before, "remote Exit cannot switch the TV to Home")
 for s in servers:
     s.terminate()
     s.wait(timeout=10)

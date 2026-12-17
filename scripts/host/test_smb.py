@@ -195,6 +195,27 @@ try:
     s, j = batch("delete", [("path", remote + "/out/small.bin"), ("path", remote + "/out/up.bin")])
     check(s == 200 and not j["error"] and os.listdir(os.path.join(share, "out")) == ["big.bin"],
           f"several items deleted on SMB {j.get('error')}")
+    # A move must verify every published byte before retiring its source.
+    # Merge targets can already contain unrelated files.
+    incoming = os.path.join(fix, "data/in/merge")
+    merged = os.path.join(share, "out/merge")
+    os.makedirs(os.path.join(incoming, "empty"))
+    os.mkdir(merged)
+    os.chmod(merged, 0o777)
+    with open(os.path.join(merged, "keep.bin"), "wb") as f:
+        f.write(b"unrelated")
+    with open(os.path.join(incoming, "new.bin"), "wb") as f:
+        f.write(b"verified" * 16384)
+    s, j = batch("move", [("dst", remote + "/out"), ("path", "/data/in/merge"), ("replace", "1")])
+    check(s == 200 and not j["error"] and not os.path.exists(incoming)
+          and os.path.isdir(os.path.join(merged, "empty"))
+          and open(os.path.join(merged, "keep.bin"), "rb").read() == b"unrelated"
+          and open(os.path.join(merged, "new.bin"), "rb").read() == b"verified" * 16384,
+          f"verified SMB merge preserves unrelated files {j.get('error')}")
+    s, j = batch("move", [("dst", "/data/in"), ("path", remote + "/out/merge/new.bin")])
+    check(s == 200 and not j["error"] and not os.path.exists(os.path.join(merged, "new.bin"))
+          and open(os.path.join(fix, "data/in/new.bin"), "rb").read() == b"verified" * 16384,
+          f"verified SMB move back to local storage {j.get('error')}")
     # Packages on the share are found when asked for.
     os.makedirs(os.path.join(share, "pkg/sub"))
     shutil.copy(os.path.join(fix, "data/pkg/Fixture Data Game.pkg"), os.path.join(share, "pkg/sub/Net.pkg"))

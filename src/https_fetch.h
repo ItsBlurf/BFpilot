@@ -28,8 +28,8 @@ typedef void (*bfpilot_https_progress_fn)(void *context, uint64_t done, uint64_t
 /* Is url an https:// URL whose host the policy allows? */
 int bfpilot_https_url_allowed(const char *url, int policy);
 
-/* GET into memory. *body is NUL-terminated and must be freed. Returns 0 on a
- * 2xx response within max_bytes, else a negative errno-style code with
+/* GET into memory. *body is NUL-terminated and must be freed. Returns 0 on an
+ * HTTP 200 response within max_bytes, else a negative errno-style code with
  * info->error set (-EACCES rate limited/forbidden, -ENOENT 404, -EFBIG over
  * the cap, -EIO other). accept may be NULL. */
 int bfpilot_https_get(const char *url, int policy, size_t max_bytes, const char *accept,

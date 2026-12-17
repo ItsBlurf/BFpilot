@@ -170,6 +170,14 @@ class Handler(BaseHTTPRequestHandler):
                         rels.insert(0, release(repo, mode["newtag"], ["hello.elf"],
                                                "2026-12-10T10:00:00Z"))
                     return self.send(200, rels, headers=rl)
+                if repo.lower() == "fixture/metadata":
+                    valid = release(repo, "v1", ["hello.elf", "tool.bin"])
+                    valid["assets"][0]["digest"] = None
+                    del valid["assets"][1]["digest"]
+                    invalid = release(repo, "v2", [])
+                    for value in ("sha256:" + "a" * 90, "sha256:abc", "", 123, "other:bad"):
+                        invalid["assets"].append(dict(valid["assets"][0], digest=value))
+                    return self.send(200, [release(repo, "v" * 96, ["hello.elf"]), invalid, valid], headers=rl)
                 if repo.lower() == "fixture/manyfiles":
                     return self.send(200, [release(repo, tag, MANY, f"2026-11-{day}T10:00:00Z")
                                            for tag, day in (("v1.7.1", 27), ("v1.7.0", 20), ("v1.6.0", 10))], headers=rl)
@@ -221,9 +229,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(302, b"", headers={"Location": f"https://evil.example/{name}"})
             if mode.get("httpredirect"):
                 return self.send(302, b"", headers={"Location": f"http://objects.githubusercontent.com/{name}"})
+            if mode.get("longredirect"):
+                return self.send(302, headers={"Location": f"https://objects.githubusercontent.com/blob/{name}?" + "x" * 2100})
             if mode.get("loop"):
                 return self.send(302, b"", headers={"Location": f"https://github.com/{u.path}"})
-            return self.send(302, b"", headers={
+            return self.send(302, b"redirect body", headers={
                 "Location": f"https://objects.githubusercontent.com/blob/{name}"})
         if host in ("objects.githubusercontent.com", "release-assets.githubusercontent.com",
                     "evil.example"):
@@ -231,6 +241,11 @@ class Handler(BaseHTTPRequestHandler):
             data = PAYLOADS.get(name)
             if data is None:
                 return self.send(404, b"no", "text/plain")
+            if mode.get("empty"):
+                return self.send(200, b"")
+            if mode.get("partial"):
+                return self.send(206, data[:5], "application/octet-stream",
+                                 {"Content-Range": f"bytes 0-4/{len(data)}"})
             if mode.get("pause"):
                 time.sleep(0.5)
             if mode.get("corrupt"):
@@ -268,6 +283,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path.startswith("/files/"):
                 name = u.path.rsplit("/", 1)[-1]
                 if name in PAYLOADS:
+                    if mode.get("empty") or mode.get("partial"):
+                        return self.send(302, b"redirect body", headers={
+                            "Location": f"https://objects.githubusercontent.com/blob/{name}"})
                     return self.send(200, PAYLOADS[name], "application/octet-stream")
             return self.send(404, b"no", "text/plain")
         self.send(404, b"unknown host", "text/plain")

@@ -5037,7 +5037,7 @@ read_edit_text(const char *path, char **data_out, size_t *size_out,
 
 static int
 write_edit_text_atomic(const char *path, const char *data, size_t size,
-                       mode_t mode) {
+                       const struct stat *expected) {
   struct timespec now;
   char temp[1152];
   if(clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
@@ -5055,7 +5055,7 @@ write_edit_text_atomic(const char *path, const char *data, size_t size,
   int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
   if(fd < 0) return -1;
   int rc = write_all_fd(fd, data, size);
-  if(rc == 0 && fchmod(fd, mode & 07777) != 0 &&
+  if(rc == 0 && fchmod(fd, expected->st_mode & 07777) != 0 &&
      errno != EOPNOTSUPP && errno != EPERM && errno != EINVAL &&
      errno != EROFS) {
     rc = -1;
@@ -5065,6 +5065,17 @@ write_edit_text_atomic(const char *path, const char *data, size_t size,
   if(close(fd) != 0 && rc == 0) {
     saved_errno = errno;
     rc = -1;
+  }
+  /* Another writer may have replaced or edited the original during fsync. */
+  if(rc == 0) {
+    struct stat current;
+    if(lstat(path, &current)) {
+      saved_errno = errno;
+      rc = -1;
+    } else if(!remote_identity(expected, &current, 1)) {
+      saved_errno = EAGAIN;
+      rc = -1;
+    }
   }
   if(rc == 0 && rename(temp, path) != 0) {
     saved_errno = errno;
@@ -5614,7 +5625,7 @@ transfer_text_save_request(const http_request_t *req,
       {
         rc = bfpilot_smb_path(path)
             ? remote_text_write(path, formatted, formatted_size, &snapshot.identity)
-            : write_edit_text_atomic(path, formatted, formatted_size, snapshot.mode);
+            : write_edit_text_atomic(path, formatted, formatted_size, &snapshot.identity);
         saved_errno = errno;
         if(!rc) format_text_version(version, formatted, formatted_size);
       }

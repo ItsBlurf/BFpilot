@@ -60,6 +60,11 @@ int main(void) {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if(fd < 0 || write(fd, &i, sizeof(i)) != sizeof(i) || close(fd) != 0) return 4;
   }
+  /* A stale editor must never replace a newer version. */
+  struct stat prior;
+  if(lstat(path, &prior)) return 7;
+  prior.st_ino ^= 1;
+  check("a changed editor target survives save", write_edit_text_atomic(path, "edit", 4, &prior) == -1 && errno == EAGAIN);
   /* A deep path uses heap directory frames rather than path-sized recursion. */
   snprintf(path, sizeof(path), "%s", source);
   for(int i = 0; i < 48; i++) { strcat(path, "/d"); if(mkdir(path, 0700) != 0) return 5; }

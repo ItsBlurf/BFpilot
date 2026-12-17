@@ -492,9 +492,14 @@ static void *scan_thread(void *arg) {
   return NULL;
 }
 
-static int start_scan(int network) {
+static int start_scan(int network, int refresh) {
   pthread_mutex_lock(&cache.lock);
-  if(cache.scanning) { pthread_mutex_unlock(&cache.lock); return 0; }
+  /* Polling must not restart a cancelled or failed first scan. Decide while
+   * holding the lock so another poll cannot launch a second scan. */
+  if(cache.scanning || (!refresh && (cache.scanned_at || cache.errors || cache.note[0]))) {
+    pthread_mutex_unlock(&cache.lock);
+    return network ? -EBUSY : 0;
+  }
   cache.scanning = 1;
   cache.network = network;
   cache.cancel = 0;
@@ -517,11 +522,7 @@ static int start_scan(int network) {
 
 static int list_request(const http_request_t *req) {
   int refresh = ex_arg_int(req, "refresh", 0) != 0;
-  pthread_mutex_lock(&cache.lock);
-  /* Polling a failed first scan must not automatically hit that drive again. */
-  int need = refresh || (!cache.scanned_at && !cache.scanning && !cache.errors);
-  pthread_mutex_unlock(&cache.lock);
-  if(need && start_scan(0)) return ex_send_error(req, 500, "Could not start the scan");
+  if(start_scan(0, refresh)) return ex_send_error(req, 500, "Could not start the scan");
   jw_buf b = {0};
   pthread_mutex_lock(&cache.lock);
   jw_fmt(&b, "{\"ok\":true,\"scanning\":%s,\"network\":%s,\"scanned_at\":%lld,\"truncated\":%s,\"errors\":%d,\"note\":",
@@ -610,11 +611,9 @@ int bfpilot_packages_route(const http_request_t *req, int *handled) {
     int count = places->count;
     free(places);
     if(!count) return ex_send_error(req, 409, "No network connection is saved. Add one in Files first.");
-    pthread_mutex_lock(&cache.lock);
-    int busy = cache.scanning;
-    pthread_mutex_unlock(&cache.lock);
-    if(busy) return ex_send_error(req, 409, "A scan is already running");
-    if(start_scan(1)) return ex_send_error(req, 500, "Could not start the scan");
+    int rc = start_scan(1, 1);
+    if(rc == -EBUSY) return ex_send_error(req, 409, "A scan is already running");
+    if(rc) return ex_send_error(req, 500, "Could not start the scan");
     return ex_send_ok(req, "Scanning network connections");
   }
   if(ex_is_post(req) && !strcmp(p, "/api/packages/cancel")) {

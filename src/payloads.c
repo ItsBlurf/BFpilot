@@ -870,10 +870,11 @@ static int gh_normalize(const char *repo, const char *raw, size_t raw_size, jw_b
   jw_str(out, repo);
   jw_fmt(out, ",\"fetched_at\":%lld,\"releases\":[", (long long)ex_now());
   int releases = 0;
-  char *text = malloc(4096);
-  for(const jl_node *r = jl_first(&d, jl_root(&d)); text && r && releases < GH_MAX_RELEASES; r = jl_next(&d, r)) {
+  char *text = malloc(1200);
+  if(!text) { jl_free(&d); return -ENOMEM; }
+  for(const jl_node *r = jl_first(&d, jl_root(&d)); r && releases < GH_MAX_RELEASES; r = jl_next(&d, r)) {
     char tag[96];
-    if(r->type != JL_OBJECT || jl_get_string(&d, r, "tag_name", tag, sizeof(tag)) < 0 || !tag[0]) continue;
+    if(r->type != JL_OBJECT || jl_get_string(&d, r, "tag_name", tag, sizeof(tag)) || !tag[0]) continue;
     if(jl_get_bool(&d, r, "draft", 0)) continue;
     jw_raw(out, releases++ ? ",{" : "{");
     int first = 1;
@@ -894,10 +895,14 @@ static int gh_normalize(const char *repo, const char *raw, size_t raw_size, jw_b
       if(jl_get_string(&d, a, "name", name, sizeof(name)) || !ex_payload_name(name) || is_self_asset(name)) continue;
       if(jl_get_string(&d, a, "browser_download_url", url, sizeof(url)) ||
          strncmp(url, "https://github.com/", 19)) continue;
-      jl_get_string(&d, a, "url", api, sizeof(api));
-      if(strncmp(api, "https://api.github.com/repos/", 29)) api[0] = 0;
-      if(!jl_get_string(&d, a, "digest", digest, sizeof(digest)) && !strncmp(digest, "sha256:", 7)) {
-        if(!bfpilot_sha256_hex_valid(digest + 7)) continue; /* a bad digest never passes */
+      if(jl_get_string(&d, a, "url", api, sizeof(api)) ||
+         strncmp(api, "https://api.github.com/repos/", 29)) api[0] = 0;
+      /* Missing and null mean GitHub did not provide a checksum. Never
+       * silently turn a malformed or truncated digest into an unchecked file. */
+      const jl_node *hash = jl_get(&d, a, "digest");
+      if(hash && hash->type != JL_NULL) {
+        if(jl_string(&d, hash, digest, sizeof(digest)) || strncmp(digest, "sha256:", 7) ||
+           !bfpilot_sha256_hex_valid(digest + 7)) continue;
         snprintf(checksum, sizeof(checksum), "%s", digest + 7);
       }
       jw_raw(out, assets++ ? ",{" : "{");
@@ -951,7 +956,7 @@ static int gh_releases(const char *repo, int refresh, char **doc, size_t *doc_si
   free(raw);
   if(!rc) {
     (void)ex_mkdirs(CACHE_DIR "/github");
-    int saved = ex_write_json_atomic(path, &b);
+    int saved = ex_write_cache_atomic(path, b.data, b.len);
     free(cached);
     if(saved && refresh) {
       jw_free(&b);
@@ -1028,9 +1033,10 @@ static int github_download_request(const http_request_t *req) {
       for(const jl_node *a = jl_first(&d, jl_get(&d, r, "assets")); a && !found; a = jl_next(&d, a)) {
         char name[EX_NAME_CAP], url[1024], api[1024];
         if(jl_get_string(&d, a, "name", name, sizeof(name)) || strcmp(name, asset)) continue;
-        jl_get_string(&d, a, "url", url, sizeof(url));
-        jl_get_string(&d, a, "api_url", api, sizeof(api));
-        jl_get_string(&d, a, "checksum", s->expect_sha, sizeof(s->expect_sha));
+        if(jl_get_string(&d, a, "url", url, sizeof(url)) ||
+           jl_get_string(&d, a, "checksum", s->expect_sha, sizeof(s->expect_sha)) ||
+           (s->expect_sha[0] && !bfpilot_sha256_hex_valid(s->expect_sha))) continue;
+        if(jl_get_string(&d, a, "api_url", api, sizeof(api))) api[0] = 0;
         /* Prefer the API asset URL for this exact repository (as the Hub does). */
         char prefix[256];
         snprintf(prefix, sizeof(prefix), "https://api.github.com/repos/%s/releases/assets/", repo);
@@ -1226,7 +1232,7 @@ static int catalog_load(const char *url, int refresh, char **doc, size_t *doc_si
       if(b.failed) { jw_free(&b); free(cached); return -ENOMEM; }
       else {
         (void)ex_mkdirs(CACHE_DIR);
-        int saved = ex_write_json_atomic(path, &b);
+        int saved = ex_write_cache_atomic(path, b.data, b.len);
         free(cached);
         if(saved && refresh) {
           jw_free(&b);
@@ -1387,7 +1393,7 @@ static int icons_doc(const char *icons_url, int fetch, int refresh, char **doc, 
     if(!bfpilot_https_get(icons_url, BFPILOT_HTTPS_ANY, BFPILOT_ICONS_MAX_BYTES, "application/json", &raw, &raw_size, &info) &&
        bfpilot_catalog_icons_clean(raw, raw_size, &clean, &clean_size) >= 0) {
       (void)ex_mkdirs(CACHE_DIR);
-      (void)ex_write_file_atomic(path, clean, clean_size);
+      (void)ex_write_cache_atomic(path, clean, clean_size);
     }
     free(raw);
     free(clean);
@@ -1588,11 +1594,11 @@ static int repo_picture_locked(const char *repo, int fetch, unsigned char **pic,
   }
   (void)ex_mkdirs(CACHE_DIR "/github");
   if(!rc) {
-    if(ex_write_file_atomic(path, *pic, *size)) bfpilot_log("payloads: could not save the picture of %s", repo);
+    if(ex_write_cache_atomic(path, *pic, *size)) bfpilot_log("payloads: could not save the picture of %s", repo);
     (void)unlink(miss);
     return 0;
   }
-  if(!offline) (void)ex_write_file_atomic(miss, "none\n", 5);
+  if(!offline) (void)ex_write_cache_atomic(miss, "none\n", 5);
   return have ? read_picture(path, pic, size) : rc;
 }
 

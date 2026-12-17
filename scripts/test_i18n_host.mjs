@@ -50,9 +50,18 @@ for (const match of serverSource.matchAll(/^\s*("(?:[^"\\]|\\.)*")\s*:/gm)) {
 }
 for (const [key, entry] of Object.entries(SERVER_TEXT)) {
   for (const lang of LANGS) {
-    if (lang !== 'de' && !(lang in entry)) continue; // rare messages: German, otherwise English
     if (typeof entry[lang] !== 'string' || !entry[lang].trim()) fail(`${lang}: empty server message ${JSON.stringify(key)}`);
     else if (placeholders(entry[lang]) !== placeholders(key)) fail(`${lang}: placeholders differ in ${JSON.stringify(key)}`);
+  }
+}
+
+// Check the producer too. Several compound warnings were absent from the
+// dictionaries even though all entries already in them translated correctly.
+for (const file of ['autoload.c', 'https_fetch.c', 'ntfs_routes.c', 'packages.c', 'payloads.c',
+                    'pkg_install.c', 'settings_system.c', 'transfer.c']) {
+  const body = readFileSync(join(root, 'src', file), 'utf8');
+  for (const [, text] of body.matchAll(/"([A-Za-z][^"\\%\r\n]*; [^"\\%\r\n]+)"/g)) {
+    if (!SERVER_TEXT[text] && !I18N[text]) fail(file + ': missing warning ' + JSON.stringify(text));
   }
 }
 
@@ -77,14 +86,27 @@ expectText('de', 'Fan target set to 70 C', 'Lüfterziel auf 70 °C gesetzt');
 expectText('de', 'Not enough free space: 1.5 GB more needed, 2.0 GB free', 'Nicht genug freier Platz: 1.5 GB fehlen, 2.0 GB frei');
 expectText('de', 'Network error: no such name', 'Netzwerkfehler: Name nicht gefunden');
 expectText('de', 'FTP move could not be confirmed. Check both locations before retrying.', 'Verschieben über FTP nicht bestätigt. Vor dem nächsten Versuch beide Orte prüfen.');
-expectText('fr', 'FTP move could not be confirmed. Check both locations before retrying.', 'FTP move could not be confirmed. Check both locations before retrying.');
-expectText('it', 'file is locked by the server', 'file is locked by the server');
+expectText('fr', 'FTP move could not be confirmed. Check both locations before retrying.', 'Déplacement FTP non confirmé. Vérifiez les deux emplacements avant de réessayer.');
+expectText('it', 'file is locked by the server', 'Il server ha bloccato il file');
 expectText('it', 'source changed during copy: /data/$& {a}', 'Origine modificata durante la copia: /data/$& {a}');
+
+// Exercise every server pattern through the browser's translator. Paths
+// can contain literal braces, dollar signs and non-ASCII characters.
+for (const [key, entry] of Object.entries(SERVER_TEXT)) {
+  if (!key.includes('{')) continue;
+  const fill = (text) => text.replace(/\{([a-z]+)\}/g, (_, k) =>
+    k === 'path' || k === 'abs' ? '/data/ملف $& {test}' : 'sample-' + k);
+  for (const lang of LANGS) {
+    const got = translate[lang](fill(key)).replace(/[\u2066\u2069]/g, '');
+    const want = fill(entry[lang]);
+    if (got !== want) fail(lang + ' runtime mismatch: ' + key + ' -> ' + got);
+  }
+}
 
 // All labels in the initial template, Files and lazily loaded sections.
 const page = readFileSync(join(root, 'assets', 'files.html'), 'utf8');
 const code = page + readFileSync(join(root, 'assets', 'sections.js'), 'utf8');
-const NOT_TRANSLATED = new Set(['BFpilot', 'SMB2', 'SMB3', 'GitHub', 'CPU', 'Firmware', 'NTFS: ', '{h} h {m} min', '{m} min']);
+const NOT_TRANSLATED = new Set(['BFpilot', 'SMB2', 'SMB3', 'GitHub', 'CPU', 'NTFS: ']);
 for (const match of code.matchAll(/(?:formatText|\bt)\(\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/g)) {
   const text = new Function(`return ${match[1]};`)();
   if (/[A-Za-z]{3}/.test(text) && !NOT_TRANSLATED.has(text) && !I18N[text] && !SERVER_TEXT[text]) fail(`untranslated code text ${JSON.stringify(text)}`);

@@ -10,6 +10,8 @@ TV, phone or computer on the same local network.
 
 **0.5.0 Beta 1** · Tested on PS5 firmware 11.6 · [Stable version 0.4.4](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.4.4)
 
+[What’s changing in Beta 2](docs/RELEASE_NOTES_v0.5.0-beta.2.md)
+
 ![BFpilot Files with a folder and a text file selected](docs/images/files.png)
 
 <sub>Files with all four optional features enabled. Screenshots use sample data.</sub>

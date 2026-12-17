@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5.0-beta.2 (unreleased)
+
+See the [Beta 2 notes](docs/RELEASE_NOTES_v0.5.0-beta.2.md).
+
+- Merged strongt1me’s sidebar, Exit and translation improvements (#25, #26 and #27).
+- Improved translated messages, date formatting, Arabic text direction and narrow layouts.
+- Kept Exit on phones and computers separate from returning to the PS5 home screen.
+- Added a cancel button for package scans and stopped automatic retries after cancellation.
+- Added destination checks before deleting sources during network moves, checked for
+  changes during text saves and protected search files against symbolic links.
+- Tightened download checks, serialized cache writes and made automatic fan control
+  recheck the current target before writing.
+
 ## v0.5.0-beta.1 (pre-release)
 
 See the [release notes](docs/RELEASE_NOTES_v0.5.0-beta.1.md) for the full list and

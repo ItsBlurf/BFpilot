@@ -7,6 +7,9 @@ their own licenses and notices.
   message matching and translation tests in [PR #24](https://github.com/ItsBlurf/BFpilot/pull/24).
   The scrolling SMB form also draws on [PR #23](https://github.com/ItsBlurf/BFpilot/pull/23).
   Adapted for the current BFpilot interface under MIT.
+  Thanks also for the [sidebar fix](https://github.com/ItsBlurf/BFpilot/pull/25),
+  [PS5 Exit behavior](https://github.com/ItsBlurf/BFpilot/pull/26) and
+  [German wording and status translations](https://github.com/ItsBlurf/BFpilot/pull/27).
 - **oz5hk:** RAR cancellation fix, including cancellation during output and
   clearing buffered output. [PR #15](https://github.com/ItsBlurf/BFpilot/pull/15).
 - The UnRAR, 7-Zip/LZMA and miniz components under `third_party/` retain their

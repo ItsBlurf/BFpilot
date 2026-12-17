@@ -1,16 +1,12 @@
 /* Included by transfer.c after copy_arg. Reuses its serialized job owner and
  * telemetry, while keeping the existing local-only fast paths unchanged. */
-#ifdef BFPILOT_ENABLE_NET_READ
 #include "../third_party/unrar-ps5/lzma2601/C/Sha256.h"
-#endif
 #define REMOTE_MANIFEST_MAX (32U * 1024U * 1024U)
 struct remote_record {
   char *relative;
   struct stat st;
   int staged;
-#ifdef BFPILOT_ENABLE_NET_READ
   unsigned char digest[SHA256_DIGEST_SIZE];
-#endif
 };
 struct remote_manifest {
   struct remote_record *records;
@@ -27,7 +23,7 @@ struct remote_copy {
   unsigned long long space_available;
 #ifdef BFPILOT_ENABLE_NET_READ
   char moved_etag[BFPILOT_NET_ETAG_MAX];
-  int ftp_copy, ftp_overwrite;
+  int ftp_copy, ftp_overwrite, replacing_from_dav;
   struct stat local_output;
 #endif
 };
@@ -191,9 +187,12 @@ static int remote_copy_ftp_ready(void *context) {
 static int remote_copy_file(struct remote_copy *copy, const char *source,
                             const char *destination,
                             const struct stat *expected, struct remote_record *record) {
-#ifndef BFPILOT_ENABLE_NET_READ
-  (void)record;
-#endif
+  CSha256 digest;
+  int verify_output = copy->moving || copy->move_ftp_file || copy->move_dav_file || copy->move_network_tree;
+  if (verify_output) {
+    if (!record) return -EINVAL;
+    Sha256_Init(&digest);
+  }
   bfpilot_io_file_t *in = NULL, *out = NULL;
   unsigned char *buffer = NULL;
   int rc = 0, created = 0, streamed = 0, server_copied = 0;
@@ -236,11 +235,11 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
      (bfpilot_io_download), which must deliver exactly the listed size; it is
      then confirmed by the response (WebDAV Last-Modified) or by one stat
      (remote_copy_verify_input) instead of a stat before and after each 1 MiB
-     ranged read. Moves and server-side copies keep the full guards. */
+     ranged read. Keep version checks for moves, WebDAV replacements and server-side copies. */
   const int listed_read = bfpilot_io_is_network(copy->source) &&
       !bfpilot_io_remote(copy->destination) && !copy->moving && !copy->ftp_copy &&
       !copy->move_ftp_file && !copy->move_dav_file && !copy->move_network_tree &&
-      !copy->local_guarded_move && S_ISREG(expected->st_mode);
+      !copy->local_guarded_move && !copy->replacing_from_dav && S_ISREG(expected->st_mode);
   int guarded_source = !listed_read && bfpilot_io_can_create_file(copy->source);
   uint64_t source_identity = 0;
   rc = listed_read ? bfpilot_io_open_listed(copy->source, source, expected, &in)
@@ -273,13 +272,8 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       job_set_error("Moving between connections requires a strong WebDAV source revision. Copy the file instead.");
   }
   streamed = bfpilot_io_can_create_file(copy->destination);
-  struct remote_copy_input input = {in, expected, source_identity, guarded_source, NULL};
-  CSha256 digest;
-  if (copy->move_ftp_file || copy->move_dav_file || copy->move_network_tree ||
-      (copy->ftp_copy && copy->moving)) {
-    Sha256_Init(&digest);
-    input.digest = &digest;
-  }
+  struct remote_copy_input input = {in, expected, source_identity, guarded_source,
+                                    verify_output ? &digest : NULL};
   if (copy->ftp_copy)
     streamed = 1;
   if (!rc && copy->ftp_collection) {
@@ -383,10 +377,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       break;
     }
     atomic_fetch_add(&g_job.read_bytes, (long)got);
-#ifdef BFPILOT_ENABLE_NET_READ
-    if (input.digest)
-      Sha256_Update(input.digest, space, (size_t)got);
-#endif
+    if (verify_output) Sha256_Update(&digest, space, (size_t)got);
     write_pipe_added(pipe, (size_t)got);
     done += (unsigned long long)got;
   }
@@ -414,10 +405,7 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
       break;
     }
     atomic_fetch_add(&g_job.read_bytes, (long)got);
-#ifdef BFPILOT_ENABLE_NET_READ
-    if (input.digest)
-      Sha256_Update(input.digest, buffer, (size_t)got);
-#endif
+    if (verify_output) Sha256_Update(&digest, buffer, (size_t)got);
     size_t offset = 0;
     while (!rc && offset < (size_t)got) {
       if (job_cancelled()) {
@@ -464,11 +452,11 @@ static int remote_copy_file(struct remote_copy *copy, const char *source,
     if (!rc)
       atomic_fetch_add(&g_job.writeback_syncs, 1);
   }
-#ifdef BFPILOT_ENABLE_NET_READ
-  if (!rc && input.digest) {
-    Sha256_Final(input.digest, record->digest);
+  if (!rc && verify_output) {
+    Sha256_Final(&digest, record->digest);
     record->staged = 1;
   }
+#ifdef BFPILOT_ENABLE_NET_READ
   if (!rc && copy->local_guarded_move) {
     rc = bfpilot_io_fstat(out, &copy->local_output);
     if (!rc && copy->local_output.st_size != expected->st_size) rc = -EIO;
@@ -921,6 +909,8 @@ static int remote_ftp_copy_collection(struct remote_copy *copy, const char *pare
   return rc;
 }
 
+#endif
+
 static int remote_verify_file_bytes(bfpilot_io_t *endpoint, const char *path,
                                     const struct remote_record *record,
                                     struct stat *verified) {
@@ -930,10 +920,13 @@ static int remote_verify_file_bytes(bfpilot_io_t *endpoint, const char *path,
   if (!S_ISREG(before.st_mode) || before.st_size != record->st.st_size) return -ESTALE;
   CSha256 hash;
   Sha256_Init(&hash);
+#ifdef BFPILOT_ENABLE_NET_READ
   if (bfpilot_io_is_ftp(endpoint)) {
     rc = bfpilot_io_ftp_readback(endpoint, path, before.st_size, remote_ftp_hash_bytes,
                                  job_cancelled, &hash);
-  } else {
+  } else
+#endif
+  {
     const size_t capacity = 1024U * 1024U;
     unsigned char *buffer = malloc(capacity);
     if (!buffer) return -ENOMEM;
@@ -977,6 +970,37 @@ static int remote_verify_file_bytes(bfpilot_io_t *endpoint, const char *path,
   return rc;
 }
 
+/* Ordinary moves from local storage or SMB do not pass through the FTP
+ * and WebDAV source-retirement checks. Verify only what we copied, so a
+ * merge can leave unrelated destination files alone. Check every file
+ * before removing even the first source entry. */
+static int remote_verify_moved_output(struct remote_copy *copy) {
+  if (!copy->manifest.count) return -ESTALE;
+  for (size_t i = 0; i < copy->manifest.count; ++i) {
+    if (job_cancelled()) return -ECANCELED;
+    const struct remote_record *record = &copy->manifest.records[i];
+    const char *path = copy->final;
+    char child[1024];
+    if (*record->relative) {
+      if (join_path_checked(child, sizeof(child), path, record->relative)) return -errno;
+      path = child;
+    }
+    job_set_current(path);
+    if (S_ISDIR(record->st.st_mode)) {
+      struct stat st;
+      int rc = bfpilot_io_lstat(copy->destination, path, &st);
+      if (rc) return rc;
+      if (!S_ISDIR(st.st_mode)) return -ESTALE;
+    } else {
+      if (!S_ISREG(record->st.st_mode) || !record->staged) return -ESTALE;
+      int rc = remote_verify_file_bytes(copy->destination, path, record, NULL);
+      if (rc) return rc;
+    }
+  }
+  return 0;
+}
+
+#ifdef BFPILOT_ENABLE_NET_READ
 static int remote_finish_dav_move(struct remote_copy *copy) {
   if (!copy->ftp_copy) {
     job_set_current("Verifying the published destination");
@@ -1686,6 +1710,8 @@ static int remote_copy_run(struct copy_arg *arg) {
       rc = got;
   }
 #ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && exists && !bfpilot_io_remote(copy.destination))
+    copy.replacing_from_dav = bfpilot_io_can_create_file(copy.source);
   if (!rc && dav_replace) {
     rc = remote_dav_match_version(copy.destination, final, arg->revision, prior_etag);
     if (rc == -ESTALE)
@@ -1891,8 +1917,14 @@ static int remote_copy_run(struct copy_arg *arg) {
   if (!rc && (copy.move_dav_file || copy.move_ftp_file))
     rc = remote_finish_guarded_move(&copy);
 #endif
-  if (!rc && !renamed && copy.moving)
-    rc = remote_finish_move(&copy);
+  if (!rc && !renamed && copy.moving) {
+    job_set_current("Verifying the published destination");
+    rc = remote_verify_moved_output(&copy);
+    if (rc)
+      job_set_error("Could not verify the destination. The source was left in place.");
+    else
+      rc = remote_finish_move(&copy);
+  }
   remote_manifest_free(&copy.manifest);
   bfpilot_io_end(copy.source);
   bfpilot_io_end(copy.destination);

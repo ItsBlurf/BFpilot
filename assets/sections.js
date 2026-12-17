@@ -731,13 +731,24 @@
       if (pk.view === 'folders') return openFolders();
       const grid = h('div', { class: 'sx-cards' });
       const info = h('span', { class: 'sx-note' });
+      const scan = button(t('Scan again'), async () => {
+        if (!data || !data.scanning) return load(1);
+        scan.disabled = true;
+        try { await post('/api/packages/cancel'); }
+        catch (e) { scan.disabled = false; fail(e); }
+      });
+      const network = button(t('Scan network'), scanNetwork);
       const scroll = paneParts(f.pane, [h('h3', { text: f.nav.querySelector('[aria-selected="true"] span').textContent }),
-        button(t('Scan again'), () => load(1)), button(t('Scan network'), scanNetwork), info]);
+        scan, network, info]);
       put(scroll, grid);
       draw();
       function draw() {
         if (!data) { put(grid, empty(t('Looking for packages…'))); return; }
-        info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…')) : t('Scanned {when}', { when: when(data.scanned_at) }) + (data.note ? ' · ' + msg(data.note) : '');
+        network.disabled = data.scanning;
+        if (!data.scanning) scan.disabled = false;
+        scan.textContent = data.scanning ? (scan.disabled ? t('Cancelling') : t('Cancel')) : t('Scan again');
+        info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…'))
+          : [data.scanned_at && t('Scanned {when}', { when: when(data.scanned_at) }), msg(data.note)].filter(Boolean).join(' · ');
         const items = data.packages.filter(p => match(p, pk.view)).sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
         put(grid, ...(items.length ? items.map(p => {
           const [label, kind] = stateText[p.state] || stateText.unknown;

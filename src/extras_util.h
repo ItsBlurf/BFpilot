@@ -18,6 +18,8 @@ int ex_mkdirs(const char *path);
 int ex_read_file(const char *path, size_t max, char **out, size_t *size);
 /* Write via a temporary file, fsync, rename and directory fsync. */
 int ex_write_file_atomic(const char *path, const void *data, size_t size);
+/* Concurrent cache refreshes must each own their temporary file. */
+int ex_write_cache_atomic(const char *path, const void *data, size_t size);
 /* Save a writer buffer atomically (fails if the writer failed). */
 int ex_write_json_atomic(const char *path, const jw_buf *b);
 

@@ -829,7 +829,7 @@ shutdown_request(const http_request_t *req) {
   int rc = websrv_send(req->fd, 200, "application/json",
                        body, sizeof(body) - 1);
   char home[8] = {0};
-  if(websrv_get_query_arg(req, "home", home, sizeof(home)) &&
+  if(!strcmp(req->method, "POST") && websrv_get_query_arg(req, "home", home, sizeof(home)) &&
      !strcmp(home, "1") && request_from_console(req)) {
     bfpilot_platform_go_home();
   }

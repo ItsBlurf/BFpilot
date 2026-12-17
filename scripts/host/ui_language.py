@@ -33,6 +33,10 @@ def check(viewport):
         requests.append(path)
         if path in ('/', '/languages.js', '/sections.js', '/icon.png'):
             return route.fulfill(path=assets / (path[1:] or 'files.html'))
+        if path == '/api/packages/cancel':
+            assert route.request.method == 'POST'
+            fixtures['/api/packages/list'] = dict(scanning=False, packages=[], scanned_at=0, note='Scan cancelled')
+            return route.fulfill(json=dict(ok=True))
         if path == '/features.js':
             return route.fulfill(content_type='application/javascript', body='')
         return route.fulfill(json=fixtures.get(path, {}))
@@ -56,6 +60,22 @@ def check(viewport):
                 .every(el => el.clientWidth > 100)''')
             assert not overflow(page), (name, lang, overflow(page))
             assert page.evaluate("getComputedStyle(document.body).direction") == ("rtl" if lang == "ar" else "ltr")
+            # Package cancellation, live progress and filenames in each locale.
+            labels_now = page.evaluate("""() => {
+                const t = BF.formatText;
+                const raw = 'Moving within the FTP connection';
+                if (!jobProgressText({busy:true,current:raw}).includes(t(raw))) throw Error('raw transfer status');
+                const path = '/data/Save $& {test}';
+                if (!BF.translateMessage('source changed during copy: '+path).includes(path)) throw Error('altered path');
+                return [t('Cancel'), t('Scan cancelled'), t('Scan again')];
+            }""")
+            fixtures['/api/packages/list'] = dict(scanning=True, packages=[], network=True)
+            page.click('[data-section=packages]')
+            page.locator('.sx-page').get_by_role('button', name=labels_now[0], exact=True).click()
+            page.locator('.sx-page').get_by_text(labels_now[1], exact=True).wait_for()
+            assert page.locator('.sx-page').get_by_role('button', name=labels_now[2], exact=True).is_enabled()
+            page.click('[data-section=settings]')
+            page.wait_for_selector('#sx-language')
             if lang == "ar":
                 assert not run_axe(page), run_axe(page)
                 if out:

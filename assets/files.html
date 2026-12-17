@@ -568,6 +568,7 @@
        network addresses, log lines and numeric fields. */
     [dir="rtl"] .action-menu-panel { left: 0; right: auto; }
     [dir="rtl"] .action-menu, [dir="rtl"]:not(.w-small) .folder-filter { margin-left: 0; margin-right: auto; }
+    [dir="rtl"] input[placeholder^="/"], [dir="rtl"] #pkg-modal-subtitle,
     [dir="rtl"] #path, [dir="rtl"] #target-path, [dir="rtl"] #archive-destination,
     [dir="rtl"] #smb-server, [dir="rtl"] #log-content, [dir="rtl"] input[type=url],
     [dir="rtl"] .file-row .mtime, [dir="rtl"] .file-row .mode, [dir="rtl"] .file-row .size,
@@ -1133,6 +1134,13 @@
       grid-row: 2;
       grid-column: 1 / 3;
     }
+
+    /* Keep the title clear of translated buttons at narrow widths. */
+    .w-small:not(.ps5) .top-inner { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(6px * var(--ts)); }
+    .w-small:not(.ps5) .title { grid-column: 2 / -1; }
+    .w-small:not(.ps5) #view-logs { grid-row: 3; grid-column: 1 / 3; }
+    .w-small:not(.ps5) #terminate-top { grid-row: 3; grid-column: 3 / -1; }
+    .w-small:not(.ps5) .sections { grid-row: 4; }
 
     .w-small .storage-summary span {
       max-width: calc(100vw - 96px * var(--ts));
@@ -1879,6 +1887,7 @@
         if (attr) node.setAttribute(attr, translated);
         else node.data = source.replace(/\S[\s\S]*\S|\S/, () => translated);
       }
+      renderBuild();
       if (!save) return;
       try { localStorage.setItem(LANG_KEY, key); }
       catch (err) { toast(formatText('Could not save the language in this browser.'), 'err'); }
@@ -1897,6 +1906,12 @@
       updateClipboard();
       fitToolbar();
     }
+    function renderBuild() {
+      const label = el('build');
+      if (label.dataset.tag) label.textContent = label.dataset.tag +
+        (label.dataset.port ? formatText(' / port ') + label.dataset.port : '');
+    }
+
     function translateMessage(value) {
       return language === 'en' ? value : window.BFTranslate(language, value, true);
     }
@@ -2464,9 +2479,11 @@
     function targetButton(place, path) {
       const button = document.createElement('button');
       button.dataset.path = path;
+      button.dir = 'ltr';
       if (place.custom) {
         const label = document.createElement('span');
         label.className = 'target-label';
+        label.dir = place.label ? 'auto' : 'ltr';
         label.textContent = place.label || path;
         button.appendChild(label);
 
@@ -2752,7 +2769,7 @@
         toast(formatText('Open a custom shortcut first'), 'err');
         return;
       }
-      if (!confirm(formatText('Remove shortcut "') + (match.label || match.path) + '"?')) return;
+      if (!confirm(formatText('Remove shortcut "') + (match.label || match.path) + formatText('"?'))) return;
       try {
         await api('/api/fs/shortcut/delete?path=' + encodeURIComponent(match.path));
         state.unavailableShortcut = '';
@@ -2862,7 +2879,7 @@
         parts.push(shortSize(copied) + ' / ' + shortSize(total));
         parts.push(pct.toFixed(1) + '%');
       } else if (job.busy) {
-        parts.push(job.current || formatText('Preparing'));
+        parts.push(translateMessage(job.current) || formatText('Preparing'));
       }
 
       if (known && totalFiles > 0) {
@@ -2885,7 +2902,7 @@
       if (failedFiles > 0) parts.push(failedFiles + formatText(' failed'));
       if (job.busy && job.cancelling) parts.push(formatText('Cancelling...'));
 
-      if (job.current && (total > 0 || !known)) parts.push(displayFsText(job.current));
+      if (job.current && (total > 0 || !known)) parts.push(translateMessage(displayFsText(job.current)));
       if (!parts.length) return translateMessage(job.error) || formatText('Done');
       return parts.join(' | ');
     }
@@ -2975,7 +2992,7 @@
       if (job.filesDone || job.totalFiles) {
         parts.push(Number(job.filesDone || 0) + ' / ' + Number(job.totalFiles || 0) + formatText(' files'));
       }
-      if (job.current) parts.push(displayFsText(job.current));
+      if (job.current) parts.push(translateMessage(displayFsText(job.current)));
       if (job.error) parts.push(translateMessage(displayFsText(job.error)));
       return parts.join(' | ');
     }
@@ -3053,6 +3070,7 @@
 
       const val = document.createElement('span');
       val.textContent = value || formatText('Unknown');
+      if (val.textContent.startsWith('/')) val.dir = 'ltr';
       val.title = val.textContent;
 
       row.appendChild(key);
@@ -3138,7 +3156,7 @@
           [formatText('Path'), displayFsText(path)]
         ];
         renderDetail(displayFsText(entry.name), rows,
-          formatText('Could not calculate folder size: ') + err.message);
+          formatText('Could not calculate folder size: ') + translateMessage(err.message));
       }
     }
 
@@ -4267,7 +4285,7 @@
         openEditor(data.path || joinPath(state.path, name));
       } catch (err) {
         if (err.currentPath) await openPath(err.currentPath, { historyMode: 'replace' });
-        toast('create text: ' + err.message + (err.stage ? ' Staging folder: ' + displayFsText(err.stage) : ''), 'err');
+        toast('create text: ' + err.message + (err.stage ? formatText(' Staging folder: ') + displayFsText(err.stage) : ''), 'err');
       }
     }
 
@@ -4367,7 +4385,7 @@
     }
 
     function pkgProgressText(status) {
-      const parts = [formatText(status.message || status.state || 'PKG installation')];
+      const parts = [translateMessage(status.message || status.state || 'PKG installation')];
       const detail = status.lastKnown || status;
       const count = Number(detail.packageCount || 0);
       if (count > 0) {
@@ -4418,7 +4436,7 @@
           if (failed || accepted) {
             clearInterval(state.pkgTimer);
             state.pkgTimer = 0;
-            toast(failed ? (formatText('PKG install: ') + formatText(status.message || status.resultHex || 'failed')) :
+            toast(failed ? (formatText('PKG install: ') + translateMessage(status.message || status.resultHex || 'failed')) :
               formatText('PKG queue accepted by AppInst; watch PS5 notifications'),
               failed ? 'err' : 'ok');
             if (!otherJobActive()) state.jobHideTimer = setTimeout(() => {
@@ -4755,7 +4773,7 @@
             if (!quiet) toast(text, batch.failed || batch.state === 'error' ? 'err' : 'ok');
           }
         } catch (err) {
-          if (epoch === archivePollEpoch) el('job-text').textContent = formatText('Waiting for archive status...') + ' ' + err.message;
+          if (epoch === archivePollEpoch) el('job-text').textContent = formatText('Waiting for archive status...') + ' ' + translateMessage(err.message);
         } finally { inFlight = false; }
       }
       state.archiveTimer = setInterval(tick, 1000);
@@ -5279,7 +5297,7 @@
             clearInterval(timer);
             state.jobTimer = 0;
             box.classList.remove('show');
-            toast(formatText('Lost job status: ') + err.message, 'err');
+            toast(formatText('Lost job status: ') + translateMessage(err.message), 'err');
           }
         } finally {
           inFlight = false;
@@ -5394,7 +5412,7 @@
           toast((data && data.error) || formatText('Launch failed'), 'err');
         }
       } catch (err) {
-        toast(formatText('Launch failed: ') + (err.message || err), 'err');
+        toast(formatText('Launch failed: ') + translateMessage(err.message || err), 'err');
       }
     }
 
@@ -5428,7 +5446,7 @@
       try {
         await showNtfsVolume({ path: entryPath(entry), writable: writable ? '1' : '0' });
       } catch (err) {
-        toast(formatText('NTFS: ') + err.message, 'err');
+        toast(formatText('NTFS: ') + translateMessage(err.message), 'err');
       }
     }
 
@@ -5438,7 +5456,7 @@
         await refreshPlaces(true);
         await openPath('/data', { historyMode: 'replace' });
       } catch (err) {
-        toast(formatText('NTFS: ') + err.message, 'err');
+        toast(formatText('NTFS: ') + translateMessage(err.message), 'err');
       }
     }
 
@@ -5542,7 +5560,7 @@
           if (request !== pkgModalRequest) return;
           toast('PKG Info: ' + err.message, 'err');
           el('pkg-modal-title').textContent = baseName(path);
-          el('pkg-modal-fields').textContent = formatText('Could not load package details: ') + err.message;
+          el('pkg-modal-fields').textContent = formatText('Could not load package details: ') + translateMessage(err.message);
         });
     }
 
@@ -5686,7 +5704,7 @@
         })
         .catch(err => {
           if (request !== editorRequest) return;
-          toast(formatText('Failed to load file: ') + err.message, 'err');
+          toast(formatText('Failed to load file: ') + translateMessage(err.message), 'err');
           el('editor-overlay').style.display = 'none';
         });
     }
@@ -5736,7 +5754,7 @@
             el('editor-save').title = formatText('Reopen this file before saving again');
           }
           throw new Error((data.error || ('HTTP ' + response.status)) +
-            (typeof data.stage === 'string' ? ' Staging folder: ' + displayFsText(data.stage) : ''));
+            (typeof data.stage === 'string' ? formatText(' Staging folder: ') + displayFsText(data.stage) : ''));
         }
         editorVersion = data.version || editorVersion;
         editorOriginalContent = content;
@@ -6019,7 +6037,7 @@
         const sections = await loadSectionsScript();
         if (currentSection === name) sections.show(name, el('section-host'));
       } catch (err) {
-        el('section-host').textContent = formatText('Could not open this section: ') + err.message;
+        el('section-host').textContent = formatText('Could not open this section: ') + translateMessage(err.message);
       }
     }
 
@@ -6074,7 +6092,7 @@
         if (!res.body.ok) throw new Error(res.body.error || ('HTTP ' + res.status));
         toast(formatText('Added to Payloads: ') + res.body.name);
       } catch (err) {
-        toast(formatText('Could not add to Payloads: ') + err.message, 'err');
+        toast(formatText('Could not add to Payloads: ') + translateMessage(err.message), 'err');
       }
     }
 
@@ -6197,7 +6215,7 @@
             lc.textContent = t || formatText('Live log buffer is empty.');
             if (autoScroll) lc.scrollTop = lc.scrollHeight;
           } catch (err) {
-            lc.textContent = formatText('Error reading live logs: ') + err.message;
+            lc.textContent = formatText('Error reading live logs: ') + translateMessage(err.message);
           }
           return;
         }
@@ -6251,7 +6269,7 @@
             }
             lc.textContent = combinedText || formatText('Failed to parse error history.');
           } catch (err) {
-            lc.textContent = formatText('Error loading error history: ') + err.message;
+            lc.textContent = formatText('Error loading error history: ') + translateMessage(err.message);
           }
           return;
         }
@@ -6276,7 +6294,7 @@
           lc.textContent = t || formatText('No logs found.');
           if (autoScroll) lc.scrollTop = lc.scrollHeight;
         } catch (err) {
-          lc.textContent = `Error loading log: ` + err.message;
+          lc.textContent = formatText('Error loading log: ') + translateMessage(err.message);
         }
       }
 
@@ -6843,7 +6861,9 @@
         status.classList.add('ready');
         status.querySelector('span:last-child').textContent = formatText('Ready');
         const port = info.port || window.location.port;
-        el('build').textContent = (info.tag || 'bfpilot') + (port ? ' / port ' + port : '');
+        el('build').dataset.tag = info.tag || 'bfpilot';
+        el('build').dataset.port = port || '';
+        renderBuild();
       }).catch(() => {
         el('status').querySelector('span:last-child').textContent = formatText('Offline');
       });
@@ -6871,9 +6891,8 @@
 
     async function requestShutdown() {
       const btn = el('terminate-top');
-      if (!confirm(formatText('Terminate BFpilot now?\n\nThis will safely exit the payload and return to the PS5 home screen.'))) {
-        return;
-      }
+      const home = IS_PS5_BROWSER && location.hostname === '127.0.0.1';
+      if (!confirm(formatText('Exit BFpilot on the PS5?'))) return;
       const label = btn ? btn.textContent : '';
       if (btn) {
         btn.disabled = true;
@@ -6881,12 +6900,12 @@
       }
 
       const stop = (force) => fetch('/api/control/shutdown?token=bs5fm-local-reload' +
-        '&home=1' + (force ? '&force=1' : ''), { method: 'POST', headers: PAGE.headers });
+        (home ? '&home=1' : '') + (force ? '&force=1' : ''), { method: 'POST', headers: PAGE.headers });
       try {
         let response = await stop(false);
         if (response.status === 409) {
           const reason = ((await response.json().catch(() => ({}))).error) || formatText('BFpilot is busy');
-          const force = confirm(formatText(reason) + '\n\n' + formatText('Exit anyway? Unfinished work will stop.'));
+          const force = confirm(translateMessage(reason) + '\n\n' + formatText('Exit anyway? Unfinished work will stop.'));
           response = force ? await stop(true) : null;
         }
         if (!response || !response.ok) {
@@ -6894,7 +6913,12 @@
           if (btn) { btn.disabled = false; btn.textContent = label; }
           return;
         }
-      } catch (e) { /* the connection can close before the answer arrives */ }
+      } catch (e) {
+        // The connection may have failed before the request reached the PS5.
+        if (btn) { btn.disabled = false; btn.textContent = label; }
+        alert(formatText('Could not confirm that BFpilot exited. Check the console.'));
+        return;
+      }
       state.uploadBusy = false;
       state.pageQueue = false;
 
@@ -6902,10 +6926,12 @@
       // the PS5 browser does not know that address and shows an error.
       const notice = document.createElement('div');
       notice.style.cssText = 'padding: calc(40px * var(--ts)); text-align: center; font-size: calc(18px * var(--ts)); color: #8593a1;';
-      notice.textContent = formatText('BFpilot has been terminated. You can close this window now (Circle button or PS button).');
+      notice.textContent = IS_PS5_BROWSER
+        ? formatText('BFpilot has closed. Press Circle or the PS button to leave this screen.')
+        : formatText('BFpilot has closed. You can close this tab.');
       document.body.textContent = '';
       document.body.appendChild(notice);
-      try { window.close(); } catch (e) {}
+      if (home) { try { window.close(); } catch (e) {} }
     }
 
     if(el('terminate-top')) {

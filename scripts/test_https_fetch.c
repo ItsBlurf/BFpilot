@@ -63,6 +63,20 @@ int main(int argc, char **argv) {
   CHECK(rc == 0 && !strcmp(sha, hello_sha));
   rc = dl("https://api.github.com/repos/fixture/payloads/releases/assets/1000", BFPILOT_HTTPS_GITHUB, 1 << 20, sha, &info, NULL, NULL);
   CHECK(rc == 0 && !strcmp(sha, hello_sha));
+  /* A redirect can have a body. The final response alone counts. */
+  const char *asset = "https://github.com/a/b/releases/download/v1/hello.elf";
+  mode("empty=1");
+  rc = dl(asset, BFPILOT_HTTPS_GITHUB, 1 << 20, sha, &info, NULL, NULL);
+  CHECK(!rc && !info.bytes && info.status == 200);
+  rc = bfpilot_https_get(asset, BFPILOT_HTTPS_GITHUB, 1 << 20, NULL, &body, &n, &info);
+  CHECK(!rc && !n && !info.bytes && body && !body[0]);
+  free(body);
+  mode("partial=1");
+  rc = dl(asset, BFPILOT_HTTPS_GITHUB, 1 << 20, sha, &info, NULL, NULL);
+  CHECK(rc == -EIO && info.status == 206);
+  mode("longredirect=1");
+  rc = dl(asset, BFPILOT_HTTPS_GITHUB, 1 << 20, sha, &info, NULL, NULL);
+  CHECK(rc == -ENAMETOOLONG && info.status == 302);
   mode("corrupt=1");
   rc = dl("https://github.com/fixture/payloads/releases/download/v1.1.0/hello.elf", BFPILOT_HTTPS_GITHUB, 1 << 20, sha, &info, NULL, NULL);
   CHECK(rc == 0 && strcmp(sha, hello_sha));

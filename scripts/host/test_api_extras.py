@@ -5,6 +5,7 @@ Runs against the host server started by scripts/host/run_extras_suite.sh, with
 the TLS fixture standing in for GitHub/catalog hosts and fake_elfldr standing
 in for the loader. Usage: test_api_extras.py FIXTURE_ROOT FAKE_DIR TLS_WORK
 """
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -333,6 +334,29 @@ check(s == 200 and j["releases"][0]["tag"] == "v1.1.0" and not j["stale"], "rele
 assets = {a["name"]: a for a in j["releases"][0]["assets"]}
 check(set(assets) == {"hello.elf", "tool.bin"} and assets["hello.elf"]["checksum"] == SHA["hello.elf"],
       "only payload assets, with GitHub digest")
+s, j = call("/api/payloads/github/releases", repo="fixture/metadata")
+versions = {r["tag"]: r["assets"] for r in j["releases"]}
+check(s == 200 and set(versions) == {"v1", "v2"} and not versions["v2"],
+      "overlong tags and malformed non-null digests are excluded")
+check(len(versions["v1"]) == 2 and all(a["checksum"] == "" for a in versions["v1"]),
+      "null or absent digests remain available as unchecked assets")
+s, _ = call("/api/payloads/github/download", post=True, repo="fixture/metadata", tag="v2", asset="hello.elf")
+check(s == 404, "assets with malformed digests cannot be downloaded")
+
+# Two browsers refreshing the same source must not truncate each other's work.
+cache_path = os.path.join(ICONS, "fixture_metadata.json")
+shared_tmp = cache_path + ".tmp"
+with open(shared_tmp, "xb") as f:
+    f.write(b"other writer")
+with ThreadPoolExecutor(max_workers=2) as pool:
+    replies = list(pool.map(lambda _: call("/api/payloads/github/releases", repo="fixture/metadata", refresh=1), range(4)))
+check(all(s == 200 and not j["stale"] for s, j in replies) and
+      json.load(open(cache_path))["releases"] == replies[-1][1]["releases"],
+      "concurrent refreshes leave one complete, readable release list")
+check(os.path.exists(shared_tmp) and open(shared_tmp, "rb").read() == b"other writer" and
+      not any(".tmp-" in n for n in os.listdir(ICONS)), "each cache writer owns and cleans up its temporary file")
+if os.path.exists(shared_tmp):
+    os.remove(shared_tmp)
 s, j = call("/api/payloads/github/releases", repo="fixture/bfpilot")
 check(s == 200 and [a["name"] for a in j["releases"][0]["assets"]] == ["hello.elf"], "BFpilot's own ELF hidden")
 s, j = call("/api/payloads/github/releases", repo="fixture/garbage")
@@ -480,6 +504,16 @@ s, j = call("/api/payloads/catalog", source=7)
 check(s == 404, "unknown catalog index")
 s, raw = call("/api/payloads/catalog/icons", source=0)
 check(s == 200 and "hello" in raw.get("icons", {}), "catalog icons served")
+# Even with no catalog checksum, never replace a payload with an empty or partial response.
+tool = os.path.join(LIB, "tool.bin")
+prior = sha_file(tool)
+for mode, reason in (("empty", "empty"), ("partial", "206")):
+    fixture_mode(**{mode: 1})
+    s, _ = call("/api/payloads/catalog/download", post=True, source=0, id="tool", mode="replace")
+    result = wait_job()
+    check(s == 200 and result["state"] == "failed" and reason in result["message"] and sha_file(tool) == prior,
+          f"{mode} response after redirect preserves the installed payload")
+fixture_mode()
 s, j = call("/api/payloads/catalog/download", post=True, source=0, id="badsum", mode="keep")
 j = wait_job()
 check(j["state"] == "failed" and "checksum" in j["message"].lower(), "catalog checksum mismatch rejected")

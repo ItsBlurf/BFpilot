@@ -207,7 +207,10 @@ static int fetch_with_ca(const char *start_url, int policy, const char *accept, 
                          struct curl_blob *blob) {
   bfpilot_https_info_t *info = s->info;
   char url[HTTPS_URL_MAX];
-  snprintf(url, sizeof(url), "%s", start_url);
+  if(snprintf(url, sizeof(url), "%s", start_url) >= (int)sizeof(url)) {
+    snprintf(info->error, sizeof(info->error), "URL path too long");
+    return -ENAMETOOLONG;
+  }
   for(int hop = 0; hop <= HTTPS_MAX_REDIRECTS; hop++) {
     if(!bfpilot_https_url_allowed(url, policy)) {
       snprintf(info->error, sizeof(info->error), hop ? "Redirected to a host BFpilot does not trust"
@@ -267,10 +270,11 @@ static int fetch_with_ca(const char *start_url, int policy, const char *accept, 
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     info->status = status;
     char next[HTTPS_URL_MAX] = "";
+    int next_len = 0;
     if(rc == CURLE_OK && status >= 300 && status < 400) {
       char *loc = NULL;
       if(curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &loc) == CURLE_OK && loc)
-        snprintf(next, sizeof(next), "%s", loc);
+        next_len = snprintf(next, sizeof(next), "%s", loc);
     }
     char curl_error[128];
     snprintf(curl_error, sizeof(curl_error), "%s", curl_easy_strerror(rc));
@@ -309,6 +313,10 @@ static int fetch_with_ca(const char *start_url, int policy, const char *accept, 
       return -EIO;
     }
     if(status >= 300 && status < 400) {
+      if(next_len >= (int)sizeof(next)) {
+        snprintf(info->error, sizeof(info->error), "URL path too long");
+        return -ENAMETOOLONG;
+      }
       if(!next[0]) {
         snprintf(info->error, sizeof(info->error), "Redirect without a location");
         return -EIO;
@@ -324,11 +332,13 @@ static int fetch_with_ca(const char *start_url, int policy, const char *accept, 
         mbedtls_sha256_starts(&s->sha, 0);
       }
       s->len = 0;
-      s->received = 0;
+      if(s->data) s->data[0] = 0;
+      s->total = s->received = info->bytes = 0;
       snprintf(url, sizeof(url), "%s", next);
       continue;
     }
-    if(status >= 200 && status < 300) return 0;
+    /* No Range requests here. An unsolicited 206 is not a complete file. */
+    if(status == 200) return 0;
     if((status == 403 || status == 429) && info->ratelimit_remaining == 0) {
       snprintf(info->error, sizeof(info->error), "GitHub rate limit reached; try again later");
       return -EACCES;

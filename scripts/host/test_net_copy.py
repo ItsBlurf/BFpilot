@@ -62,6 +62,11 @@ def copy(src, dst, during=None):
         time.sleep(0.01)
 
 
+listing_requested = threading.Event()
+allow_listing = threading.Event()
+allow_listing.set()
+
+
 class Dav(http.server.BaseHTTPRequestHandler):
     """Read-only WebDAV, enough for listing and reading."""
     protocol_version = "HTTP/1.1"
@@ -87,6 +92,10 @@ class Dav(http.server.BaseHTTPRequestHandler):
                 "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
 
     def do_PROPFIND(self):
+        if not allow_listing.is_set():
+            listing_requested.set()
+            if not allow_listing.wait(timeout=10):
+                return self.send_error(503)
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         path = self.local()
         if not os.path.exists(path):
@@ -192,15 +201,38 @@ try:
     call("/api/fs/net/save", {"protocol": "ftp", "server": "127.0.0.1:1", "base": "/", "label": "off"})
 
     def packages():
-        while True:
+        end = time.monotonic() + 60
+        while time.monotonic() < end:
             j = call("/api/packages/list")[1]
             if not j["scanning"]:
                 return j
             time.sleep(0.1)
+        raise TimeoutError("Package scan did not finish")
+
+    def package_action(name):
+        request = urllib.request.Request(BASE + "/api/packages/" + name, data=b"", headers={"X-BFpilot-Action": "extras"})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    # Hold a real directory response so the first scan cannot finish before Cancel.
+    allow_listing.clear()
+    try:
+        check(package_action("scan-network") == 200 and listing_requested.wait(5), "first scan reaches WebDAV")
+        check(package_action("scan-network") == 409, "second network scan refused while busy")
+        check(package_action("cancel") == 200, "cancel first scan")
+    finally:
+        allow_listing.set()
+    for _ in range(2):
+        cancelled = packages()
+        check(cancelled["note"] == "Scan cancelled" and not cancelled["scanned_at"] and not cancelled["packages"],
+              "polling leaves the cancelled first scan stopped")
+    call("/api/packages/list", refresh=1)
     before = packages()
     check(not any(p.get("place") for p in before["packages"]), "network packages are not looked for by themselves")
-    request = urllib.request.Request(BASE + "/api/packages/scan-network", data=b"", headers={"X-BFpilot-Action": "extras"})
-    s = urllib.request.urlopen(request).status
+    s = package_action("scan-network")
     after = packages()
     found = sorted((p["place"], "/".join(p["path"].split("/")[3:]), p["title_id"]) for p in after["packages"] if p.get("place"))
     title = next(p["title_id"] for p in before["packages"] if p["path"].endswith("Fixture Data Game.pkg"))

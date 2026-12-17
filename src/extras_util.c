@@ -62,16 +62,16 @@ int ex_read_file(const char *path, size_t max, char **out, size_t *size) {
   return 0;
 }
 
-int ex_write_file_atomic(const char *path, const void *data, size_t size) {
+static int write_atomic(const char *path, const void *data, size_t size, int unique) {
   char tmp[1100], dir[1024];
-  if(snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) return -ENAMETOOLONG;
+  if(snprintf(tmp, sizeof(tmp), "%s.tmp%s", path, unique ? "-XXXXXX" : "") >= (int)sizeof(tmp)) return -ENAMETOOLONG;
   snprintf(dir, sizeof(dir), "%s", path);
   char *slash = strrchr(dir, '/');
   if(!slash) return -EINVAL;
   *slash = 0;
   int rc = ex_mkdirs(dir);
   if(rc) return rc;
-  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+  int fd = unique ? mkstemp(tmp) : open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
   if(fd < 0) return -errno;
   const char *p = data;
   size_t done = 0;
@@ -88,6 +88,14 @@ int ex_write_file_atomic(const char *path, const void *data, size_t size) {
   int dfd = open(dir, O_RDONLY);
   if(dfd >= 0) { (void)fsync(dfd); close(dfd); }
   return 0;
+}
+
+int ex_write_file_atomic(const char *path, const void *data, size_t size) {
+  return write_atomic(path, data, size, 0);
+}
+
+int ex_write_cache_atomic(const char *path, const void *data, size_t size) {
+  return write_atomic(path, data, size, 1);
 }
 
 int ex_write_json_atomic(const char *path, const jw_buf *b) {

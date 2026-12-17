@@ -8,6 +8,9 @@
 #endif
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../src/remote_io.h"
+static ssize_t test_readback(bfpilot_io_file_t *file, void *data, size_t size);
+#define bfpilot_io_read test_readback
 static int fail_directory_sync, no_hardlink;
 static int test_fsync(int fd);
 static int test_linkat(int from_dir, const char *from, int to_dir, const char *to, int flags);
@@ -17,6 +20,20 @@ static int test_linkat(int from_dir, const char *from, int to_dir, const char *t
 __attribute__((weak)) void bfpilot_notify_job(const char *title, const char *detail, long elapsed_ms) { (void)title; (void)detail; (void)elapsed_ms; }
 #undef bfpilot_fs_linkat
 #undef fsync
+#undef bfpilot_io_read
+
+/* Only disturb the bytes returned by a remote destination. The source
+ * remains a real local file. A same-size mismatch must not pass as a move. */
+enum { EXACT, CORRUPT, UNREADABLE };
+static int readback_fault, remote_reads;
+static ssize_t test_readback(bfpilot_io_file_t *file, void *data, size_t size) {
+  if (bfpilot_io_local_fd(file) >= 0) return bfpilot_io_read(file, data, size);
+  ++remote_reads;
+  if (readback_fault == UNREADABLE) return -EIO;
+  ssize_t n = bfpilot_io_read(file, data, size);
+  if (n > 0 && readback_fault == CORRUPT) ((unsigned char *)data)[0] ^= 1;
+  return n;
+}
 
 static int test_linkat(int from_dir, const char *from, int to_dir, const char *to, int flags) {
   if (no_hardlink) {
@@ -115,7 +132,7 @@ static void check_replace(const http_request_t *request, const char *root,
   char id[33];
   snprintf(id, sizeof(id), "%032x", id_num);
   assert(!upload_receipt_begin(id, 8, final));
-  assert(!remote_upload_request(request, id, root, final, "incoming", 8, 8, 0, 0, revision));
+  assert(!remote_upload_request(request, id, root, final, "incoming", 8, 8, 0, 0, revision, 1));
   assert(response_status == status);
   check_receipt(id, status == 200 ? "complete" : status == 502 ? "unconfirmed" : "failed");
   if (status == 502) {
@@ -151,13 +168,13 @@ int main(int argc, char **argv) {
   assert(upload_receipt_begin(id, length, destination) == 0);
   drop_response = 1;
   assert(remote_upload_request(&request, id, root, destination,
-                               (const char *)payload, length, length, 0, 0, "") == -1);
+                               (const char *)payload, length, length, 0, 0, "", 0) == -1);
   assert(response_status == 200);
   drop_response = 0;
   check_receipt(id, "complete");
 
   assert(upload_receipt_begin(duplicate, 7, destination) == 0);
-  assert(remote_upload_request(&request, duplicate, root, destination, "replace", 7, 7, 0, 0, "") == 0);
+  assert(remote_upload_request(&request, duplicate, root, destination, "replace", 7, 7, 0, 0, "", 0) == 0);
   assert(response_status == 409);
   check_receipt(duplicate, "failed");
 
@@ -166,7 +183,7 @@ int main(int argc, char **argv) {
   assert(!shutdown(sockets[1], SHUT_WR));
   request.fd = sockets[0];
   assert(upload_receipt_begin(interrupted, length, cancelled) == 0);
-  assert(remote_upload_request(&request, interrupted, root, cancelled, "partial", 7, length, 0, 0, "") == 0);
+  assert(remote_upload_request(&request, interrupted, root, cancelled, "partial", 7, length, 0, 0, "", 0) == 0);
   check_receipt(interrupted, "failed");
   close(sockets[0]);
   close(sockets[1]);
@@ -190,8 +207,10 @@ int main(int argc, char **argv) {
   struct copy_arg copy = {0};
   snprintf(copy.src, sizeof(copy.src), "%s", source_path);
   snprintf(copy.dst, sizeof(copy.dst), "%s", root);
+  remote_reads = 0;
   assert(job_begin("copy") && remote_copy_run(&copy) == 0);
   job_end(0, NULL);
+  assert(!remote_reads); /* Plain copies do not pay for an extra download. */
   assert(atomic_load(&g_job.done_files) == 1);
   assert(atomic_load(&g_job.written_bytes) == (long)length);
   char copied_path[256];
@@ -206,6 +225,22 @@ int main(int argc, char **argv) {
   bfpilot_io_end(endpoint);
 
   copy.is_move = 1;
+  for (int fault = CORRUPT; fault <= UNREADABLE; ++fault) {
+    remote_reads = 0;
+    readback_fault = fault;
+    assert(job_begin("move"));
+    int rc = remote_copy_run(&copy);
+    assert(rc == (fault == CORRUPT ? -ESTALE : -EIO) && remote_reads > 0);
+    assert(strstr(g_job.error, "source was left in place"));
+    job_end(rc, NULL);
+    readback_fault = EXACT;
+    source = open(source_path, O_RDONLY);
+    assert(source >= 0 && read(source, readback, length) == (ssize_t)length);
+    assert(!memcmp(payload, readback, length) && !close(source));
+    assert(!bfpilot_io_endpoint(copied_path, &endpoint));
+    assert(!bfpilot_io_remove(endpoint, copied_path, 0));
+    bfpilot_io_end(endpoint);
+  }
   assert(job_begin("move") && remote_copy_run(&copy) == 0);
   job_end(0, NULL);
   assert(access(source_path, F_OK) && errno == ENOENT);
@@ -438,7 +473,7 @@ int main(int argc, char **argv) {
     no_hardlink = 0;
     job_end(local_moves[i].rc, NULL);
     if (local_moves[i].rc == -EIO)
-      assert(strstr(g_job.error, "WebDAV source was left alone"));
+      assert(!strcmp(g_job.error, "Could not confirm the local destination. The source was left in place."));
     assert(bfpilot_net_stat(net, relative, &st) == (local_moves[i].rc ? 0 : -ENOENT));
     FILE *published = fopen(output, "rb");
     size_t expect = strlen(local_moves[i].expected);

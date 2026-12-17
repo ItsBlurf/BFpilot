@@ -169,7 +169,11 @@ search_diag_log(const char *fmt, ...) {
     line[n++] = '\n';
     line[n] = 0;
   }
-  FILE *file = fopen(BFPILOT_SEARCH_CRAWL_LOG, "a");
+  int fd = open(BFPILOT_SEARCH_CRAWL_LOG, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600);
+  if(fd < 0) return;
+  struct stat st;
+  FILE *file = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_nlink == 1 ? fdopen(fd, "a") : NULL;
+  if(!file) { close(fd); return; }
   if(file) {
     fwrite(line, 1, (size_t)n, file);
     fclose(file);
@@ -762,8 +766,13 @@ typedef struct {
 static void
 search_save_index(search_index_t *idx) {
   if(!idx || idx->count == 0) return;
-  FILE *f = fopen(BFPILOT_SEARCH_IDX_TMP, "wb");
-  if(!f) return;
+  char temporary[sizeof(BFPILOT_SEARCH_IDX_TMP) + 56];
+  snprintf(temporary, sizeof(temporary), "%s-%ld-%lld", BFPILOT_SEARCH_IDX_TMP,
+           (long)getpid(), (long long)search_monotonic_ms());
+  int output = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if(output < 0) return;
+  FILE *f = fdopen(output, "wb");
+  if(!f) { close(output); unlink(temporary); return; }
 
   uint64_t string_block_size = 0;
   for(size_t i=0; i<idx->count; i++) {
@@ -816,18 +825,20 @@ search_save_index(search_index_t *idx) {
   if(ok && fd >= 0 && fsync(fd) != 0) ok = 0;
   if(fclose(f) != 0) ok = 0;
 
-  if(ok && rename(BFPILOT_SEARCH_IDX_TMP, BFPILOT_SEARCH_IDX) == 0) {
+  if(ok && rename(temporary, BFPILOT_SEARCH_IDX) == 0) {
     idx->saved = 1;
   } else {
-    unlink(BFPILOT_SEARCH_IDX_TMP);
+    unlink(temporary);
   }
 }
 
 /* entries = 0 reads only the summary. */
 static search_index_t *
 search_load_index(int entries) {
-  FILE *f = fopen(BFPILOT_SEARCH_IDX, "rb");
-  if(!f) return NULL;
+  int input = open(BFPILOT_SEARCH_IDX, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  if(input < 0) return NULL;
+  FILE *f = fdopen(input, "rb");
+  if(!f) { close(input); return NULL; }
 
   idx_header_t hdr;
   if(fread(&hdr, sizeof(hdr), 1, f) != 1) {

@@ -33,12 +33,12 @@ static void stopped(void) {
   inject(NONE, 0);
 }
 
-static FILE *test_fopen(const char *path, const char *mode) {
-  if(!strcmp(path, BFPILOT_SEARCH_IDX) && mode[0] == 'r') {
+static FILE *test_fdopen(int fd, const char *mode) {
+  if(mode[0] == 'r') {
     loads++;
     usleep(50000);
   }
-  return fopen(path, mode);
+  return fdopen(fd, mode);
 }
 
 static int test_lstat(const char *path, struct stat *st) {
@@ -67,7 +67,7 @@ static int test_remove(int fd, const char *name, int flags) {
   return unlinkat(fd, name, flags);
 }
 
-#define fopen test_fopen
+#define fdopen test_fdopen
 #define lstat test_lstat
 #define bfpilot_open_dir test_open
 #define readdir test_read
@@ -107,7 +107,15 @@ static void saved_index(void) {
     snprintf(path, sizeof(path), "/file%d", i);
     assert(!search_index_add(&idx, path, &st));
   }
+  assert(!symlink("cache/a", BFPILOT_SEARCH_IDX_TMP));
   search_save_index(&idx);
+  struct stat target;
+  assert(!stat("cache/a", &target) && target.st_size == 0);
+  assert(!unlink(BFPILOT_SEARCH_IDX_TMP));
+  assert(!rename(BFPILOT_SEARCH_IDX, "saved"));
+  assert(!symlink("saved", BFPILOT_SEARCH_IDX));
+  assert(!search_load_index(1));
+  assert(!unlink(BFPILOT_SEARCH_IDX) && !rename("saved", BFPILOT_SEARCH_IDX));
   assert(idx.saved);
   search_index_free_entries(&idx);
 
