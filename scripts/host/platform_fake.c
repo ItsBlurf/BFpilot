@@ -258,6 +258,10 @@ int bfpilot_platform_open_uri(const char *uri) {
   return 0;
 }
 
+void bfpilot_platform_go_home(void) {
+  fake_log("home.log", "%s", "home");
+}
+
 /* ---- processes ---- */
 
 typedef struct {

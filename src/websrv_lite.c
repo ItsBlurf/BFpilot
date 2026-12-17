@@ -33,6 +33,7 @@
 #include "listener_start.h"
 #include "path_ops.h"
 #include "pkg_install.h"
+#include "platform.h"
 #include "tile_bootstrap.h"
 #include "transfer.h"
 #include "version.h"
@@ -771,6 +772,17 @@ diag_logs_request(const http_request_t *req) {
 }
 
 
+/* 1 = the request comes from the console itself, not from the network. */
+static int
+request_from_console(const http_request_t *req) {
+  struct sockaddr_in peer;
+  socklen_t size = sizeof(peer);
+  return getpeername(req->fd, (struct sockaddr *)&peer, &size) == 0 &&
+         peer.sin_family == AF_INET &&
+         peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+}
+
+
 static int
 shutdown_request(const http_request_t *req) {
   char token[64];
@@ -816,6 +828,11 @@ shutdown_request(const http_request_t *req) {
   const char body[] = "{\"ok\":true,\"shutdown\":true}";
   int rc = websrv_send(req->fd, 200, "application/json",
                        body, sizeof(body) - 1);
+  char home[8] = {0};
+  if(websrv_get_query_arg(req, "home", home, sizeof(home)) &&
+     !strcmp(home, "1") && request_from_console(req)) {
+    bfpilot_platform_go_home();
+  }
   websrv_request_exit();
   return rc;
 }

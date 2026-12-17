@@ -122,4 +122,8 @@ const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/)
 assert(scriptMatch, 'inline application script found')
 new Function(scriptMatch[1])
 
+/* Exit must work in every window: the PS5 browser rejects psbase:shell?... with an error. */
+assert(!/location\.href\s*=\s*['"`]psbase:/.test(html), `exit never jumps to psbase:`)
+assert(html.includes(`&home=1`), `exit asks BFpilot to show the home screen`)
+
 console.log('v0.4.4 UI checks passed')

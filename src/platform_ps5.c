@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +29,7 @@
 #include <ps5/kernel.h>
 #include <ps5/mdbg.h>
 
+#include "diag.h"
 #include "kernel_guard.h"
 #include "pkg_worker_client.h"
 
@@ -267,6 +269,26 @@ int bfpilot_platform_open_uri(const char *uri) {
   }
   if(((int (*)(int32_t *))user[1])(&param.user) < 0) return -ESRCH;
   return ((int (*)(const char *, const void *))link[1])(uri, &param) < 0 ? -EREMOTEIO : 0;
+}
+
+static atomic_int g_home_done;
+
+static void *go_home_thread(void *unused) {
+  static const char *const name = "sceSystemServiceNavigateToGoHome";
+  intptr_t home;
+  (void)unused;
+  int rc = system_functions("/system/common/lib/libSceSystemService.sprx", 1, &name, &home);
+  if(!rc) rc = ((int (*)(void))home)();
+  bfpilot_log("go home rc=0x%08x", (unsigned)rc);
+  atomic_store(&g_home_done, 1);
+  return NULL;
+}
+
+void bfpilot_platform_go_home(void) {
+  pthread_t thread;
+  if(pthread_create(&thread, NULL, go_home_thread, NULL)) return;
+  (void)pthread_detach(thread);
+  for(int i = 0; i < 20 && !atomic_load(&g_home_done); i++) usleep(50 * 1000);
 }
 
 /* The console's kinfo_proc matches the SDK layout for these fields; check the

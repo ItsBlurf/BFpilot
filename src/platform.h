@@ -56,6 +56,9 @@ typedef struct {
 int bfpilot_platform_menu_change(int pid, const bfpilot_menu_change_t *list, int count);
 /* Opens a system link, as the menu itself does, for the user on the TV. */
 int bfpilot_platform_open_uri(const char *uri);
+/* Shows the home screen. Waits at most a second, so a hanging system call
+ * cannot keep BFpilot from exiting. */
+void bfpilot_platform_go_home(void);
 
 /* ---- internal SSD ---- */
 /* Grows an empty file on the console's internal SSD filesystem. Nonzero when

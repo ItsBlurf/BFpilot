@@ -6856,7 +6856,7 @@
       }
 
       const stop = (force) => fetch('/api/control/shutdown?token=bs5fm-local-reload' +
-        (force ? '&force=1' : ''), { method: 'POST', headers: PAGE.headers });
+        '&home=1' + (force ? '&force=1' : ''), { method: 'POST', headers: PAGE.headers });
       try {
         let response = await stop(false);
         if (response.status === 409) {
@@ -6873,14 +6873,14 @@
       state.uploadBusy = false;
       state.pageQueue = false;
 
-      try {
-        window.location.href = 'psbase:shell?c=play_go_resume';
-      } catch (e) {}
-
-      document.body.innerHTML = ('<div style="padding: calc(40px * var(--ts)); text-align: center; font-size: calc(18px * var(--ts)); color: #8593a1;">BFpilot terminated. Returning to home screen...</div>');
-      setTimeout(() => {
-        try { window.location.href = 'psbase:shell?c=play_go_resume'; } catch(e) {}
-      }, 300);
+      // BFpilot itself shows the home screen (home=1). Do not jump to psbase:shell?... here:
+      // the PS5 browser does not know that address and shows an error.
+      const notice = document.createElement('div');
+      notice.style.cssText = 'padding: calc(40px * var(--ts)); text-align: center; font-size: calc(18px * var(--ts)); color: #8593a1;';
+      notice.textContent = formatText('BFpilot has been terminated. You can close this window now (Circle button or PS button).');
+      document.body.textContent = '';
+      document.body.appendChild(notice);
+      try { window.close(); } catch (e) {}
     }
 
     if(el('terminate-top')) {
