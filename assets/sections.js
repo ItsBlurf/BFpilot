@@ -14,6 +14,7 @@
   'use strict';
   const BF = window.BF;
   const t = (s, v) => BF.formatText(s, v);
+  const msg = (s) => BF.translateMessage(s); // a message from the PS5 side
   const size = (n) => BF.shortSize(Number(n || 0)) || '0 B';
 
   /* ---------------------------------------------------------------- helpers */
@@ -62,7 +63,7 @@
   function fail(err) { BF.toast(err.message || String(err), 'err'); }
   function when(sec) {
     if (!sec) return t('never');
-    return new Date(sec * 1000).toLocaleString();
+    return new Date(sec * 1000).toLocaleString(BF.dateLocale());
   }
   /* Icon that falls back to the plain tile when the image cannot be decoded. */
   function img(src, glyph) {
@@ -348,7 +349,7 @@
       every(700, job.tick);
       const alive = viewAlive();
       const fn = { library: payLibrary, github: payGithub, catalog: payCatalog, running: payRunning, autoload: payAutoload }[pay.view];
-      try { await fn(f.pane, job.box); } catch (e) { if (alive()) put(f.pane, warn(e.message || String(e))); }
+      try { await fn(f.pane, job.box); } catch (e) { if (alive()) put(f.pane, warn(msg(e.message || String(e)))); }
     }
     refreshPayCounts();
     await openView();
@@ -506,7 +507,7 @@
     function draw(focusTag) {
       const d = last;
       const parts = [];
-      if (d.stale) parts.push(warn(t('Showing the saved list: {w}', { w: d.warning })));
+      if (d.stale) parts.push(warn(t('Showing the saved list: {w}', { w: msg(d.warning) })));
       if (!d.releases.length) parts.push(empty(t('No releases.')));
       d.releases.slice(0, shown).forEach((rel, i) => {
         const head = [rel.name || rel.tag, rel.prerelease ? badge(t('pre-release'), 'warn') : null];
@@ -544,7 +545,7 @@
       try {
         last = await get('/api/payloads/github/releases?' + new URLSearchParams({ repo: pay.repo, refresh: force ? 1 : 2 }));
         draw();
-      } catch (e) { put(list, warn(e.message)); }
+      } catch (e) { put(list, warn(msg(e.message))); }
     }
     loadReleases(0);
   }
@@ -586,7 +587,7 @@
       pay.filter = search.value;
       const items = data.payloads.filter(p => (!pay.category || p.category === pay.category) &&
         (!q || (p.name + ' ' + p.description + ' ' + p.author).toLowerCase().includes(q)));
-      put(info, data.stale ? warn(t('Showing the saved list: {w}', { w: data.warning })) : null,
+      put(info, data.stale ? warn(t('Showing the saved list: {w}', { w: msg(data.warning) })) : null,
         data.rejected ? note(t('{n} entries were skipped (missing file name, not HTTPS, or invalid checksum).', { n: data.rejected })) : null);
       put(grid, ...(items.length ? items.map(p => {
         const icon = icons[p.icon_key || p.id];
@@ -609,7 +610,7 @@
         if (data.has_icons) {
           fetch('/api/payloads/catalog/icons?source=' + pay.source).then(r => r.json()).then(j => { icons = j.icons || {}; draw(); }).catch(() => {});
         }
-      } catch (e) { put(grid, warn(e.message)); }
+      } catch (e) { put(grid, warn(msg(e.message))); }
     }
     load(0);
   }
@@ -624,7 +625,7 @@
     put(scroll, note(t('Every payload is named payload.elf by the loader; BFpilot labels the ones it started.')), list);
     async function load() {
       let d;
-      try { d = await get('/api/system/processes' + (pay.showSystem ? '?system=1' : '')); } catch (e) { put(list, warn(e.message)); return; }
+      try { d = await get('/api/system/processes' + (pay.showSystem ? '?system=1' : '')); } catch (e) { put(list, warn(msg(e.message))); return; }
       if (!alive()) return;
       const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.pid;
       put(list, ...d.processes.map(p => row([p.label || p.name, badge(kinds[p.kind] || p.kind, p.kind === 'started' ? 'ok' : '')],
@@ -704,9 +705,9 @@
       const word = { queued: t('waiting'), waiting: t('waiting'), running: t('sending'), sent: t('sent to loader'), off: t('turned off'),
         missing: t('file not found'), failed: t('could not send'), cancelled: t('cancelled') };
       put(status, h('div', { class: 'sx-panel', id: 'sx-al-status' },
-        h('div', { class: 'sx-bar-top' }, h('strong', { text: title }), r.message ? h('span', { class: 'sx-note', text: r.message }) : null,
+        h('div', { class: 'sx-bar-top' }, h('strong', { text: title }), r.message ? h('span', { class: 'sx-note', text: msg(r.message) }) : null,
           (r.state === 'countdown' || r.state === 'running') ? button(t('Cancel'), () => post('/api/payloads/autoload/cancel').catch(fail), 'danger') : null),
-        r.items.length ? note(r.items.map(i => `${i.name}: ${word[i.status] || i.status}${i.status === 'failed' && i.message ? ' (' + i.message + ')' : ''}`).join(' · ')) : null));
+        r.items.length ? note(r.items.map(i => `${i.name}: ${word[i.status] || i.status}${i.status === 'failed' && i.message ? ' (' + msg(i.message) + ')' : ''}`).join(' · ')) : null));
     }
     tick();
     every(1000, tick);
@@ -736,7 +737,7 @@
       draw();
       function draw() {
         if (!data) { put(grid, empty(t('Looking for packages…'))); return; }
-        info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…')) : t('Scanned {when}', { when: when(data.scanned_at) }) + (data.note ? ' · ' + t(data.note) : '');
+        info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…')) : t('Scanned {when}', { when: when(data.scanned_at) }) + (data.note ? ' · ' + msg(data.note) : '');
         const items = data.packages.filter(p => match(p, pk.view)).sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
         put(grid, ...(items.length ? items.map(p => {
           const [label, kind] = stateText[p.state] || stateText.unknown;
@@ -824,7 +825,7 @@
       const total = Number(x.usableTotalBytes || x.totalBytes);
       const free = Number(x.availableBytes === undefined ? x.freeBytes : x.availableBytes);
       const pct = total ? Math.min(100, Math.round((total - free) * 100 / total)) : 0;
-      const label = ['user', 'internal'].includes(x.kind) ? t('Console storage') : (x.label || x.path);
+      const label = ['user', 'internal'].includes(x.kind) ? t('Console storage') : BF.placeLabel(x);
       return h('div', { class: 'sx-panel' }, h('div', { class: 'sx-name', text: label }),
         h('div', { class: 'sx-big', text: t('{free} free', { free: size(free) }) }),
         h('div', { class: 'sx-sub', text: t('of {total} · {p}% used', { total: size(total), p: pct }) }),
@@ -840,7 +841,7 @@
           button(t('Open'), async () => {
             try { await BF.openNtfs(x.path, x.partition); } catch (e) { fail(e); }
           }, 'primary')])) : [empty(d.failed ? t('A drive could not be read. Unplug it, plug it in again and retry.') : t('No NTFS drive found. Drives locked with BitLocker cannot be opened.'))]));
-      } catch (e) { put(list, warn(e.message)); }
+      } catch (e) { put(list, warn(msg(e.message))); }
     }
     function titleWarning() {
       return titlesPartial ? warn(t('Only part of the list is shown.')) : null;
@@ -862,7 +863,7 @@
       put(ntfs, h('div', { class: 'sx-bar-top' }, h('h3', { text: t('Windows (NTFS) USB drives') }), button(t('Look for NTFS drives'), findNtfs)),
         found, note(t('These drives can be read and copied from. BFpilot does not write to them.')));
       put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:calc(12px * var(--ts))' }, summary, top), ntfs);
-      placesReady.then(list => put(driveGrid, ...drives(list).map(driveCard))).catch(e => put(driveGrid, warn(e.message)));
+      placesReady.then(list => put(driveGrid, ...drives(list).map(driveCard))).catch(e => put(driveGrid, warn(msg(e.message))));
       titlesReady.then(list => {
         const by = { app: 0, patch: 0, addcont: 0 };
         for (const x of list) by[x.kind] = (by[x.kind] || 0) + 1;
@@ -871,7 +872,7 @@
           h('dt', { text: t('Updates') }), h('dd', { text: String(by.patch) }),
           h('dt', { text: t('Add-ons') }), h('dd', { text: String(by.addcont) })),
           h('div', { class: 'sx-form', style: 'margin-top:calc(12px * var(--ts))' }, button(t('Show games and apps'), () => f.nav.querySelector('[data-view="titles"]').click())));
-      }).catch(e => put(summary, warn(e.message)));
+      }).catch(e => put(summary, warn(msg(e.message))));
       try {
         const d = await get('/api/storage/largest?' + new URLSearchParams({ root: '/', kind: 'files', type: 'all', limit: 6 }));
         await titlesReady.catch(() => {});
@@ -880,7 +881,7 @@
       } catch (e) { put(top, h('h3', { text: t('Biggest files') }), indexProblem(e)); }
     }
     function indexProblem(e) {
-      return /empty/.test(e.message) ? warn(t('The search index is empty. Use Index All in Files first.')) : warn(e.message);
+      return /empty/.test(e.message) ? warn(t('The search index is empty. Use Index All in Files first.')) : warn(msg(e.message));
     }
     function bigRows(results, kind) {
       if (!results.length) return empty(t('Nothing found.'));
@@ -906,7 +907,7 @@
       drawTypes();
       placesReady.then(all => {
         const roots = [['/', t('Everywhere')], ...all.filter(x => x.mounted !== false && !['root', 'mounts', 'network'].includes(x.kind))
-          .map(x => [x.path, ['user', 'internal'].includes(x.kind) ? `${t('Console storage')} (${x.path})` : (x.label || x.path)])];
+          .map(x => [x.path, ['user', 'internal'].includes(x.kind) ? `${t('Console storage')} (${x.path})` : BF.placeLabel(x)])];
         if (!roots.some(([v]) => v === st.root)) st.root = '/';
         const drawRoots = () => put(rootChips, chips(t('Drive'), roots, st.root, (k) => { st.root = k; drawRoots(); load(); }));
         drawRoots();
@@ -933,7 +934,7 @@
       const scroll = paneParts(f.pane, [h('h3', { text: t('Games and apps') }), search]);
       put(scroll, kindChips, note(t('Uninstalling asks the console to remove the title, the same way the home screen does. Saved data is kept.')), grid);
       let list = [];
-      try { list = await titlesReady; } catch (e) { put(grid, warn(e.message)); return; }
+      try { list = await titlesReady; } catch (e) { put(grid, warn(msg(e.message))); return; }
       const order = { app: 0, patch: 1, addcont: 2 };
       function drawKinds() {
         const by = { app: 0, patch: 0, addcont: 0 };
@@ -1136,7 +1137,7 @@
         if (!fan.on) for (const c of fanBox.querySelectorAll('button, input')) c.disabled = true;
       }
       const state = { guarding: [t('On: {n} °C', { n: fan.saved_target }), 'ok'], stopped: [t('Stopped'), 'warn'],
-        conflict: [t('Stopped: another tool changes it'), 'warn'], failed: [t('Stopped: {m}', { m: fan.message }), 'bad'] }[fan.guard];
+        conflict: [t('Stopped: another tool changes it'), 'warn'], failed: [t('Stopped: {m}', { m: msg(fan.message) }), 'bad'] }[fan.guard];
       put(fanState, state ? badge(state[0], state[1]) : null);
     }
     async function tick() {
@@ -1183,7 +1184,7 @@
     try {
       await renderers[name](host);
     } catch (err) {
-      if (mine === renders && current) put(host, h('div', { class: 'sx-panel' }, warn(err.message || String(err))));
+      if (mine === renders && current) put(host, h('div', { class: 'sx-panel' }, warn(msg(err.message || String(err)))));
     }
     if (mine === renders && current) fit();
   }

@@ -2332,6 +2332,13 @@
       return cleanPath(place.path || '/');
     }
 
+    function placeLabel(place) {
+      if (place.kind === 'usb' && /usb\d+$/.test(place.path))
+        return formatText('USB Drive ') + place.path.match(/usb(\d+)$/)[1];
+      const label = place.label || cleanPath(place.path);
+      return ['root', 'homebrew', 'mounts', 'user', 'internal', 'network'].includes(place.kind) ? formatText(label) : label;
+    }
+
     function placeButton(place, onClick) {
       const button = document.createElement('button');
       button.dataset.path = cleanPath(place.path);
@@ -2339,10 +2346,7 @@
 
       const label = document.createElement('span');
       label.className = 'place-label';
-      label.textContent = place.kind === 'usb' && /usb\d+$/.test(place.path)
-        ? formatText('USB Drive ') + place.path.match(/usb(\d+)$/)[1]
-        : ['root', 'homebrew', 'mounts', 'user', 'internal', 'network'].includes(place.kind)
-          ? formatText(place.label || cleanPath(place.path)) : (place.label || cleanPath(place.path));
+      label.textContent = placeLabel(place);
       button.appendChild(label);
 
       const meta = document.createElement('span');
@@ -2806,9 +2810,14 @@
       return stem;
     }
 
+    /* Dates follow the chosen language; Arabic keeps the English form. */
+    function dateLocale() {
+      return language === 'ar' ? 'en' : language;
+    }
+
     function formatDate(seconds) {
       if (!Number.isFinite(seconds) || seconds <= 0) return formatText('Unknown');
-      return new Date(seconds * 1000).toLocaleString('en');
+      return new Date(seconds * 1000).toLocaleString(dateLocale());
     }
 
     function jobProgressText(job) {
@@ -3444,7 +3453,7 @@
       }
       row.querySelector('.type-kind').textContent = parent ? '' : entry.dir ? formatText('Folder') : fileType(entry) === 'file' ? formatText('File') : fileType(entry);
       row.querySelector('.size').textContent = parent || entry.dir ? '' : shortSize(entry.size || 0);
-      row.querySelector('.mtime').textContent = entry.mtime ? new Date(entry.mtime * 1000).toLocaleDateString('en') : '';
+      row.querySelector('.mtime').textContent = entry.mtime ? new Date(entry.mtime * 1000).toLocaleDateString(dateLocale()) : '';
       const modeCol = row.querySelector('.mode');
       modeCol.textContent = parent ? '' : entryPermissions(entry, true);
       if (!parent && entry.remote) modeCol.title = entryPermissions(entry);
@@ -6011,7 +6020,7 @@
 
     /* Helpers the sections script uses. */
     window.BF = {
-      api, toast, formatText, shortSize, languages, setLanguage, getLanguage: () => language, translateMessage,
+      api, toast, formatText, shortSize, languages, setLanguage, getLanguage: () => language, dateLocale, placeLabel, translateMessage,
       showSection, setFeature, setCopyMode, featureOffReply,
       installPaths(paths) {
         return installSelectedPkgs(paths.map(path => ({ path, name: path.split('/').pop(), dir: false })));
@@ -6202,7 +6211,7 @@
                 const cleanTxt = txt.replace(/^\uFEFF/, '');
                 const obj = JSON.parse(cleanTxt);
                 
-                const timeStr = item.mtime ? new Date(item.mtime * 1000).toLocaleString() : formatText('Unknown Time');
+                const timeStr = item.mtime ? new Date(item.mtime * 1000).toLocaleString(dateLocale()) : formatText('Unknown Time');
                 combinedText += `=== ERROR RECORD: ${obj.shortError || formatText('Unknown Code')} ===\n`;
                 combinedText += `Date/Time:       ${timeStr}\n`;
                 combinedText += `Title ID:        ${obj.titleId || 'N/A'}\n`;

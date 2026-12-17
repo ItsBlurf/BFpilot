@@ -86,6 +86,7 @@ assert(html.includes("browser.addEventListener('dragenter'"), 'whole browser rev
 assert(html.includes("browser.addEventListener('drop'"), 'whole browser accepts dropped files')
 assert(html.includes('Select items, choose a folder, then copy or move them there.'),
   'direct target workflow is explained')
+assert(!/new Date\([^\n]*\)\.toLocale\w*\((?:'en')?\)/.test(html), `dates follow the chosen language`)
 const actionsBlock = html.slice(
   html.indexOf('<div class="actions" id="actions">'),
   html.indexOf('<div id="upload-drop"')
