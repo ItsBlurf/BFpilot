@@ -762,6 +762,7 @@
       "Unconfirmed": {"de":"Unbestätigt","fr":"Sans confirmation","it":"Senza conferma","ar":"غير مؤكّد"},
       "Uploading": {"de":"Upload läuft","fr":"Envoi","it":"Caricamento","ar":"جارٍ الرفع"},
       "Accepted by AppInst": {"de":"Von AppInst angenommen","fr":"Accepté par AppInst","it":"Accettato da AppInst","ar":"قبله AppInst"},
+      "BFpilot has been terminated. You can close this window now (Circle button or PS button).": {"de":"BFpilot wurde beendet. Du kannst dieses Fenster jetzt schließen (Kreis-Taste oder PS-Taste).","fr":"BFpilot a été arrêté. Vous pouvez maintenant fermer cette fenêtre (bouton Cercle ou bouton PS).","it":"BFpilot è stato terminato. Ora puoi chiudere questa finestra (tasto Cerchio o tasto PS).","ar":"أُغلق BFpilot. يمكنك الآن إغلاق هذه النافذة (زر الدائرة أو زر PS)."},
     };
 
     /* Messages sent by the PS5 side (always English on the wire, code compares them).

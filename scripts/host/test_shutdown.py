@@ -4,6 +4,7 @@
 Usage: test_shutdown.py BIN FIXTURE_ROOT REPO (starts the server itself)
 """
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import urllib.request
 BIN, FIX, REPO = sys.argv[1:4]
 BASE = "http://127.0.0.1:5905"
 TOKEN = "/api/control/shutdown?token=bs5fm-local-reload"
+HOME_LOG = os.path.join(os.environ.get("BFPILOT_FAKE_DIR", "/tmp"), "home.log")
 failures = []
 servers = []
 
@@ -68,6 +70,8 @@ def stalled_request():
 
 
 time.sleep(0.5)
+if os.path.exists(HOME_LOG):
+    os.remove(HOME_LOG)
 first = spawn()
 check(wait(status, 10), "server started")
 time.sleep(6)  # let startup work finish
@@ -84,6 +88,7 @@ code, answer = get(TOKEN + "&force=1", post=True)
 check(code == 200 and answer.get("ok"), "forced Exit accepted while a request is stuck")
 gone = wait(lambda: first.poll() is not None, 20)
 check(gone and first.returncode == 0, f"forced Exit ended the process ({time.time() - began:.1f} s)")
+check(not os.path.exists(HOME_LOG), "Exit without home=1 leaves the screen alone")
 held.close()
 
 first = spawn()
@@ -126,8 +131,9 @@ def index():
 get("/api/fs/search/rebuild?root=/data")
 built = wait(lambda: (lambda i: i if not i["running"] else None)(index()), 60)
 check(built and built["entries"] and not built["stale"], "search index built")
-get(TOKEN, post=True)
+get(TOKEN + "&home=1", post=True)
 check(wait(lambda: second.poll() is not None, 20), "clean Exit")
+check(os.path.exists(HOME_LOG), "Exit on the console shows the home screen")
 spawn()
 check(wait(status, 10), "server started with the saved index")
 again = index()
