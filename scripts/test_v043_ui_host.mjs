@@ -118,6 +118,9 @@ assert(makefile.includes('BUILD_VERSION ?= ' + buildVersion) &&
        version.includes('"bfpilot-' + buildVersion + '"'), 'header and build versions match exactly')
 
 
+/* A long translation must not let the places strip scroll sideways. */
+assert(/\.rail-body \{\s*display: grid;[\s\S]{0,160}grid-template-columns: minmax\(0, 1fr\)/.test(html), `places strip cannot grow wider than its column`)
+
 const scriptMatch = html.match(/<script>([\s\S]*)<\/script>/)
 assert(scriptMatch, 'inline application script found')
 new Function(scriptMatch[1])
