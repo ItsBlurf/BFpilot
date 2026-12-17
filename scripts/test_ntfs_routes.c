@@ -6,6 +6,7 @@
 
 /* Platform services outside the tested dispatcher fail if reached. */
 int unused_stub(void) { abort(); }
+void bfpilot_platform_go_home(void) { abort(); }
 int bfpilot_features_script(const http_request_t *req) { (void)req; return -1; }
 int bfpilot_extras_route(const http_request_t *req, const char *data, size_t n,
                          size_t length, int *result) {
