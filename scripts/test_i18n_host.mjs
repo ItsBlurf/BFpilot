@@ -50,6 +50,7 @@ for (const match of serverSource.matchAll(/^\s*("(?:[^"\\]|\\.)*")\s*:/gm)) {
 }
 for (const [key, entry] of Object.entries(SERVER_TEXT)) {
   for (const lang of LANGS) {
+    if (lang !== 'de' && !(lang in entry)) continue; // rare messages: German, otherwise English
     if (typeof entry[lang] !== 'string' || !entry[lang].trim()) fail(`${lang}: empty server message ${JSON.stringify(key)}`);
     else if (placeholders(entry[lang]) !== placeholders(key)) fail(`${lang}: placeholders differ in ${JSON.stringify(key)}`);
   }
@@ -72,6 +73,12 @@ expectText('de', 'archive merge failed: Permission denied at /data/x; inspect re
 expectText('fr', 'not enough free space for upload: need 10 bytes, available 5 bytes',
   'Espace libre insuffisant pour le téléversement : 10 octets nécessaires, 5 octets disponibles');
 for (const lang of LANGS) for (const raw of ['/data/homebrew/failed', 'game.pkg', 'HTTP 500', '', '/data/$& {a}/x: y']) expectText(lang, raw, raw);
+expectText('de', 'Fan target set to 70 C', 'Lüfterziel auf 70 °C gesetzt');
+expectText('de', 'Not enough free space: 1.5 GB more needed, 2.0 GB free', 'Nicht genug freier Platz: 1.5 GB fehlen, 2.0 GB frei');
+expectText('de', 'Network error: no such name', 'Netzwerkfehler: Name nicht gefunden');
+expectText('de', 'FTP move could not be confirmed. Check both locations before retrying.', 'Verschieben über FTP nicht bestätigt. Vor dem nächsten Versuch beide Orte prüfen.');
+expectText('fr', 'FTP move could not be confirmed. Check both locations before retrying.', 'FTP move could not be confirmed. Check both locations before retrying.');
+expectText('it', 'file is locked by the server', 'file is locked by the server');
 expectText('it', 'source changed during copy: /data/$& {a}', 'Origine modificata durante la copia: /data/$& {a}');
 
 // All labels in the initial template, Files and lazily loaded sections.
