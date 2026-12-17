@@ -1,5 +1,8 @@
 # BFpilot 0.5.0 Beta 2
 
+Tested on PS5 firmware 11.6. With all four features enabled, Settings showed
+9.1 MB of RAM at idle after a file transfer. Memory use varies with the task.
+
 ## What changed since Beta 1
 
 Thanks to [strongt1me](https://github.com/strongt1me) for fixing the
