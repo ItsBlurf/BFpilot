@@ -338,6 +338,8 @@
     .rail-tools,
     .rail-body {
       display: grid;
+      /* A long word must wrap, not widen the column: the strip would scroll sideways. */
+      grid-template-columns: minmax(0, 1fr);
       gap: calc(6px * var(--ts));
     }
 
@@ -367,6 +369,8 @@
     @media (prefers-reduced-motion: reduce) { .shell, .rail-toggle svg { transition: none; } }
 
     .rail-title {
+      min-width: 0;
+      overflow-wrap: break-word;
       color: var(--muted);
       font-size: calc(11px * var(--ts));
       font-weight: 700;
@@ -381,6 +385,7 @@
       text-align: start;
       background: var(--soft);
       white-space: normal;
+      overflow-wrap: break-word;
       padding: calc(6px * var(--ts)) calc(10px * var(--ts));
       min-height: calc(34px * var(--ts));
     }
@@ -715,7 +720,7 @@
      * and a longer Transfer panel scrolls by itself. */
     .ps5 { --files-height: calc(100vh - var(--top-height, 90px) - max(38px, var(--legend-clear, 0px)) - 20px * var(--ts)); }
     .ps5 .browser { height: var(--files-height); min-height: calc(330px * var(--ts)); }
-    .ps5 .target, .ps5 .rail { max-height: var(--files-height); overflow: auto; }
+    .ps5 .target, .ps5 .rail { max-height: var(--files-height); overflow-x: hidden; overflow-y: auto; }
     .ps5.w-mid .target, .ps5.w-mid .rail { max-height: none; }
     html[data-text="xlarge"].w-mid .top-inner { padding-top: calc(5px * var(--ts)); padding-bottom: calc(5px * var(--ts)); }
     html[data-text="xlarge"].w-mid .pathbar, html[data-text="xlarge"].w-mid .searchbar, html[data-text="xlarge"].w-mid .actions { padding-top: calc(4px * var(--ts)); padding-bottom: calc(4px * var(--ts)); }
@@ -839,6 +844,7 @@
       align-self: start;
       padding: calc(12px * var(--ts));
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: calc(9px * var(--ts));
     }
 
@@ -856,6 +862,7 @@
 
     .transfer-section {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: calc(8px * var(--ts));
       border-top: 1px solid var(--line);
       padding-top: calc(10px * var(--ts));
@@ -900,8 +907,17 @@
     .target-buttons,
     .target-actions {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: calc(8px * var(--ts));
+    }
+
+    .target-buttons button,
+    .target-actions button {
+      min-width: 0;
+      padding: calc(4px * var(--ts)) calc(6px * var(--ts));
+      white-space: normal;
+      overflow-wrap: break-word;
+      line-height: 1.2;
     }
 
     .target-grid {
