@@ -21,7 +21,8 @@ When updating, finish any active jobs and exit the previous version first.
 - Extract multiple archives in sequence, including password-protected RAR and
   AES-encrypted ZIP files. The built-in rars reader handles RAR in both
   automatic and manual modes. Select any RAR part with the others in the
-  same folder. BFpilot finds the start of the set. It can also read RAR
+  same folder. BFpilot finds the start and counts a standard set as one
+  archive when you select several parts. It can also read RAR
   comics and self-extractors without running the program. Large RAR5 and RAR7
   files can use multiple threads. BFpilot adjusts the number of workers to
   the size of the job. Automatic and manual 7z extraction share the same

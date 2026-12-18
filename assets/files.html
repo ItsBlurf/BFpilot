@@ -4906,7 +4906,9 @@
       archiveSelection = entries.map(entry => ({ name: entry.name, path: entryPath(entry) }));
       archiveReturnFocus = document.activeElement;
       el('archive-title').textContent = formatText('Extract archives');
-      el('archive-selection').textContent = formatText('{count} archives selected', { count: entries.length }) + ': ' +
+      const summary = entries.length === 1 ? formatText('1 archive selected') :
+        formatText('{count} archives selected', { count: entries.length });
+      el('archive-selection').textContent = summary + ': ' +
         entries.slice(0, 6).map(entry => displayFsText(entry.name)).join(', ') + (entries.length > 6 ? '…' : '');
       // Without the Destination box, extract beside the archive.
       const beside = window.BFCopy === 'paste' && state.path !== '/';
