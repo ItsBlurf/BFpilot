@@ -126,7 +126,7 @@ int bfpilot_platform_model(char *out, size_t size) {
   return 0;
 }
 
-int bfpilot_platform_menu_heap(int pid, uint64_t *start, uint64_t *end) {
+int bfpilot_platform_menu_parts(int pid, bfpilot_menu_part_t *parts) {
   int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, pid};
   size_t size = 0;
   if(sysctl(mib, 4, NULL, &size, NULL, 0) < 0) return -errno;
@@ -134,20 +134,32 @@ int bfpilot_platform_menu_heap(int pid, uint64_t *start, uint64_t *end) {
   char *map = malloc(size);
   if(!map) return -ENOMEM;
   if(sysctl(mib, 4, map, &size, NULL, 0) < 0) { int e = errno; free(map); return -e; }
-  *start = *end = 0;
+  int count = 0;
   const size_t needed = offsetof(struct kinfo_vmentry, kve_protection) + sizeof(int);
-  for(size_t off = 0; off + needed <= size;) {
+  for(size_t off = 0; off < size;) {
     const struct kinfo_vmentry *e = (const struct kinfo_vmentry *)(map + off);
-    if(e->kve_structsize < (int)needed) break;
-    if((e->kve_type == KVME_TYPE_DEFAULT || e->kve_type == KVME_TYPE_SWAP) &&
-       e->kve_protection == (KVME_PROT_READ | KVME_PROT_WRITE) && e->kve_end - e->kve_start > *end - *start) {
-      *start = e->kve_start;
-      *end = e->kve_end;
+    if(size - off < needed || e->kve_structsize < (int)needed || (size_t)e->kve_structsize > size - off) {
+      count = -EIO;
+      break;
     }
     off += (size_t)e->kve_structsize;
+    if((e->kve_type != KVME_TYPE_DEFAULT && e->kve_type != KVME_TYPE_SWAP) ||
+       e->kve_protection != (KVME_PROT_READ | KVME_PROT_WRITE) ||
+       e->kve_end <= e->kve_start || e->kve_end - e->kve_start < (8u << 20)) continue;
+    unsigned used = e->kve_resident > 0 ? (unsigned)e->kve_resident : 0;
+    int i = count;
+    while(i && (parts[i-1].resident < used ||
+          (parts[i-1].resident == used && parts[i-1].end - parts[i-1].start < e->kve_end - e->kve_start))) {
+      if(i < BFPILOT_MENU_PARTS) parts[i] = parts[i-1];
+      i--;
+    }
+    if(i < BFPILOT_MENU_PARTS) {
+      parts[i] = (bfpilot_menu_part_t){e->kve_start, e->kve_end, used};
+      if(count < BFPILOT_MENU_PARTS) count++;
+    }
   }
   free(map);
-  return *end ? 0 : -ENOENT;
+  return count ? count : -ENOENT;
 }
 
 int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size) {

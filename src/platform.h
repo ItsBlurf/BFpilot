@@ -44,8 +44,14 @@ int bfpilot_platform_firmware(char *out, size_t size);
 int bfpilot_platform_model(char *out, size_t size);
 
 /* ---- system menu (SceShellUI), for fullscreen.c ---- */
-/* The menu's largest private memory range, where its scripts are loaded. */
-int bfpilot_platform_menu_heap(int pid, uint64_t *start, uint64_t *end);
+/* The menu can split its heap at startup. Rank by pages in use, not just
+ * reserved capacity. The caller shares one search budget across the parts. */
+#define BFPILOT_MENU_PARTS 8
+typedef struct {
+  uint64_t start, end;
+  unsigned resident;
+} bfpilot_menu_part_t;
+int bfpilot_platform_menu_parts(int pid, bfpilot_menu_part_t *parts);
 int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size);
 typedef struct {
   uint64_t address;

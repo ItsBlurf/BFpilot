@@ -220,15 +220,21 @@ static int menu_io(uint64_t address, void *out, const void *in, size_t size) {
   return done == size ? 0 : -EFAULT;
 }
 
-int bfpilot_platform_menu_heap(int pid, uint64_t *start, uint64_t *end) {
+int bfpilot_platform_menu_parts(int pid, bfpilot_menu_part_t *parts) {
   char p[512];
   struct stat st;
   (void)pid;
   fake_path(p, sizeof(p), "menu.bin");
   if(stat(p, &st)) return -ENOENT;
-  *start = MENU_BASE;
-  *end = MENU_BASE + (uint64_t)st.st_size;
-  return 0;
+  uint64_t end = MENU_BASE + (uint64_t)st.st_size;
+  uint64_t split = MENU_BASE + (16u << 20);
+  if(fake_exists("menu_split") && end > split) {
+    parts[0] = (bfpilot_menu_part_t){split, end, 0};
+    parts[1] = (bfpilot_menu_part_t){MENU_BASE, split, 0};
+    return 2;
+  }
+  parts[0] = (bfpilot_menu_part_t){MENU_BASE, end, 0};
+  return 1;
 }
 
 int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size) {

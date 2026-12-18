@@ -120,9 +120,9 @@ static int search_bundle(int pid, uint64_t start, uint32_t size, unsigned char *
 /* Fills g_found, or leaves it empty and returns -ENOTSUP when any spot is
  * missing or not the only one of its kind. */
 static int find_spots(int pid) {
-  uint64_t start, end;
-  int rc = bfpilot_platform_menu_heap(pid, &start, &end);
-  if(rc) return rc;
+  bfpilot_menu_part_t parts[BFPILOT_MENU_PARTS];
+  int count = bfpilot_platform_menu_parts(pid, parts), rc = 0;
+  if(count < 0) return count;
   unsigned char *buffer = malloc(READ_BYTES);
   if(!buffer) return -ENOMEM;
   struct timespec t0, t1;
@@ -131,38 +131,45 @@ static int find_spots(int pid) {
   int homes[HOMES] = {0}, bundles = 0;
   unsigned headers = 0;
   uint64_t bytes = 0;
-  uint64_t skip = (BUNDLE_STEP - start % BUNDLE_STEP) % BUNDLE_STEP;
-  if(start >= end || skip >= end - start) rc = -ENOTSUP;
-  for(uint64_t step = start + skip; !rc && end - step >= BUNDLE_STEP && headers < HEADER_LIMIT; step += BUNDLE_STEP) {
-    uint32_t head[16];
-    headers++;
-    if((rc = bfpilot_platform_menu_read(pid, step + BUNDLE_OFFSET, head, sizeof(head)))) break;
-    /* "RNPSHEDR", then at word 7 the offset and at word 9 the size of the script. */
-    if(memcmp(head, "RNPSHEDR", 8) || head[7] < 64 || head[7] > 0x10000 || !head[9] || head[9] > BUNDLE_MAX_BYTES) continue;
-    if(head[9] > end - step - BUNDLE_OFFSET - head[7] ||
-       bundles >= BUNDLES_MAX || bytes + head[9] > TOTAL_MAX_BYTES) {
-      rc = -ENOTSUP;
-      break;
-    }
-    bundles++;
-    bytes += head[9];
-    hits_t hits;
-    if((rc = search_bundle(pid, step + BUNDLE_OFFSET + head[7], head[9], buffer, &hits))) break;
-    const int mark[HOMES] = {SPOT_WIDTH, SPOT_SQUARE}; /* the spot only its home has */
-    for(int home = 0; home < HOMES; home++) {
-      if(!hits.count[mark[home]]) continue;
-      homes[home]++;
-      for(int s = 0; s < SPOTS; s++)
-        if(spots[s].home == home) at[s] = hits.count[s] == 1 ? hits.at[s] : 0;
+  int used = 0;
+  for(int i = 0; i < count && !rc && headers < HEADER_LIMIT; i++) {
+    uint64_t start = parts[i].start, end = parts[i].end;
+    /* Don't spend the entire budget on a large reservation with no scripts. */
+    unsigned limit = headers + 512;
+    used++;
+    uint64_t skip = (BUNDLE_STEP - start % BUNDLE_STEP) % BUNDLE_STEP;
+    if(start >= end || skip >= end - start) rc = -ENOTSUP;
+    for(uint64_t step = start + skip; !rc && end - step >= BUNDLE_STEP && headers < limit && headers < HEADER_LIMIT; step += BUNDLE_STEP) {
+      uint32_t head[16];
+      headers++;
+      if((rc = bfpilot_platform_menu_read(pid, step + BUNDLE_OFFSET, head, sizeof(head)))) break;
+      /* "RNPSHEDR", then at word 7 the offset and at word 9 the size of the script. */
+      if(memcmp(head, "RNPSHEDR", 8) || head[7] < 64 || head[7] > 0x10000 || !head[9] || head[9] > BUNDLE_MAX_BYTES) continue;
+      if(head[9] > end - step - BUNDLE_OFFSET - head[7] ||
+         bundles >= BUNDLES_MAX || bytes + head[9] > TOTAL_MAX_BYTES) {
+        rc = -ENOTSUP;
+        break;
+      }
+      bundles++;
+      bytes += head[9];
+      hits_t hits;
+      if((rc = search_bundle(pid, step + BUNDLE_OFFSET + head[7], head[9], buffer, &hits))) break;
+      const int mark[HOMES] = {SPOT_WIDTH, SPOT_SQUARE}; /* the spot only its home has */
+      for(int home = 0; home < HOMES; home++) {
+        if(!hits.count[mark[home]]) continue;
+        homes[home]++;
+        for(int s = 0; s < SPOTS; s++)
+          if(spots[s].home == home) at[s] = hits.count[s] == 1 ? hits.at[s] : 0;
+      }
     }
   }
   free(buffer);
   for(int s = 0; !rc && s < SPOTS; s++) if(!at[s] || homes[spots[s].home] != 1) rc = -ENOTSUP;
   clock_gettime(CLOCK_MONOTONIC, &t1);
-  bfpilot_log("fullscreen: searched %d bundles, %llu KB, %lld ms, headers=%u link=%d browser=%d rc=%d", bundles,
+  bfpilot_log("fullscreen: searched %d bundles, %llu KB, %lld ms, parts=%d/%d headers=%u link=%d browser=%d rc=%d", bundles,
               (unsigned long long)(bytes >> 10),
               (long long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000),
-              headers, homes[HOME_LINK], homes[HOME_BROWSER], rc);
+              used, count, headers, homes[HOME_LINK], homes[HOME_BROWSER], rc);
   if(rc) return rc;
   g_found.pid = pid;
   memcpy(g_found.at, at, sizeof(at));

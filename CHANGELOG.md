@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Fix a fullscreen failure after startup when the PS5 menu loads with large
-  gaps between its files. If BFpilot cannot identify the menu, it leaves the
-  current window open and no longer blames the firmware.
+- Fix a fullscreen failure after startup when the PS5 loads the menu
+  in separate memory areas or leaves gaps between its files.
+  If BFpilot cannot identify the menu, it leaves the window open.
 
 ## v0.5.0-beta.2 (pre-release)
 

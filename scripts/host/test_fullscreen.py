@@ -172,6 +172,16 @@ def refused(label, bundles, code=501, steps=40):
           and len(lines("menu_pauses.log")) == w, f"{label} {s} {j.get('error')}")
 
 
+split = os.path.join(FAKE, "menu_split")
+open(split, "w").close()
+for a, b in [(2, 9), (3, 22)]:
+    menu({a: link, b: browser})
+    page()
+    check(post("/api/settings/fullscreen", on=1)[0] == 200 and values(a=a, b=b) == AFTER,
+          f"split menu with scripts in smaller or separate parts {a}, {b}")
+refused("duplicate across menu parts", {1: link, 6: browser, 32: link})
+os.remove(split)
+
 refused("empty menu: nothing is touched", {})
 refused("unrecognized menu: nothing is touched", {3: other, 9: browser})
 menu({0: link, 1: browser, 39: other})
