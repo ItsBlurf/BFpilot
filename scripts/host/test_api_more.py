@@ -381,6 +381,53 @@ for label, headers, want in (
     s, _ = upload("save.dat", b"third", headers=headers, overwrite=1)
     check(s == want, f"{label} gets {want}")
 
+def raw(data):
+    c = socket.create_connection(("127.0.0.1", 5905), timeout=10)
+    c.sendall(data)
+    reply = b""
+    try:
+        while chunk := c.recv(4096):
+            reply += chunk
+    except OSError:
+        pass
+    c.close()
+    return reply
+
+
+# ---- a request hidden in the body of another one is never carried out
+hidden = b"GET /api/fs/mkdir?path=/data/keep/hidden HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+for label, first, want in (
+        ("foreign page, page path", b"POST / HTTP/1.1\r\nHost: 127.0.0.1:5905\r\nOrigin: http://example.com\r\n", 403),
+        ("foreign page, unknown path", b"POST /x HTTP/1.1\r\nHost: 127.0.0.1:5905\r\nSec-Fetch-Site: cross-site\r\n", 403),
+        ("unknown path", b"POST /x HTTP/1.1\r\nHost: 127.0.0.1:5905\r\n", 404),
+        ("other method", b"PUT /x HTTP/1.1\r\nHost: 127.0.0.1:5905\r\n", 405),
+        ("command that reads no body", b"POST /api/diag/logs HTTP/1.1\r\nHost: 127.0.0.1:5905\r\n", None)):
+    for size in (0, 70000):
+        body = b"x" * size + hidden
+        reply = raw(first + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        got = int(reply.split()[1]) if reply.startswith(b"HTTP/1.1 ") else 0
+        check((want is None or got == want) and reply.count(b"HTTP/1.1 ") == 1 and
+              not os.path.exists(os.path.join(KEEP, "hidden")), f"hidden request after {label}, {size} bytes ahead ({got})")
+# The same two requests one after the other are fine.
+reply = raw(b"POST /x HTTP/1.1\r\nHost: 127.0.0.1:5905\r\nContent-Length: 3\r\n\r\nabc"
+            b"GET /api/version HTTP/1.1\r\nHost: 127.0.0.1:5905\r\nConnection: close\r\n\r\n")
+check(reply.count(b"HTTP/1.1 ") == 2 and b" 200 " in reply, "the connection stays usable after a refused command")
+for label, framing in (("chunked body", b"Transfer-Encoding: chunked\r\n"), ("negative length", b"Content-Length: -5\r\n"),
+                       ("two lengths in one", b"Content-Length: 3, 3\r\n")):
+    reply = raw(b"POST /x HTTP/1.1\r\nHost: 127.0.0.1:5905\r\n" + framing + b"\r\n" + hidden)
+    check(b" 400 " in reply.split(b"\r\n")[0] and reply.count(b"HTTP/1.1 ") == 1, f"{label} is refused")
+
+# ---- a website's name that points at the console is not BFpilot's page
+AGENT = b"User-Agent: Mozilla/5.0\r\n"
+for host, agent, want in (
+        (b"evil.example.com:5905", AGENT, 403), (b"evil.example.com", b"Accept-Language: en\r\n", 403),
+        (b"192.168.1.52.example.com:5905", AGENT, 403), (b"192.168.1.52:5905", AGENT, 200), (b"localhost:5905", AGENT, 200),
+        (b"ps5:5905", AGENT, 200), (b"ps5.local:5905", AGENT, 200), (b"PS5.Fritz.Box:5905", AGENT, 200),
+        (b"ps5.home.arpa.:5905", AGENT, 200), (b"[fe80::1]:5905", AGENT, 200), (b"ps5.example.com", b"User-Agent: curl/8\r\n", 200)):
+    reply = raw(b"GET /api/version HTTP/1.1\r\nHost: " + host + b"\r\n" + agent + b"Connection: close\r\n\r\n")
+    got = int(reply.split()[1]) if reply else 0
+    check(got == want, f"host {host.decode()} gets {want} (got {got})")
+
 # ---- commands by plain GET: a browser must show that BFpilot's page sent them
 MOZ = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}
 for label, headers, want in (
