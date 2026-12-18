@@ -105,7 +105,7 @@ static int remote_upload_request(const http_request_t *req, const char *upload_i
     staging.source_path = final;
     rc = remote_stage(&staging, dir, stage, sizeof(stage));
   }
-  struct timeval timeout = {8, 0};
+  struct timeval timeout = {UPLOAD_IDLE_TIMEOUT_S, 0};
   (void)setsockopt(req->fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   if (initial_size > remaining) initial_size = remaining;
 #ifdef BFPILOT_ENABLE_NET_READ

@@ -16,6 +16,7 @@
 
 #include "appinst_direct.h"
 #include "diag.h"
+#include "log_limit.h"
 #include "notify.h"
 #include "path_ops.h"
 #include "paths.h"
@@ -60,6 +61,7 @@ pkg_log(const char *format, ...) {
   (void)mkdir(BFPILOT_DATA_DIR, 0755);
   int fd = open(BFPILOT_PKG_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0600);
   if(fd < 0) return;
+  bfpilot_log_limit(fd, BFPILOT_PKG_LOG_PATH);
   size_t done = 0;
   while(done < (size_t)length) {
     ssize_t amount = write(fd, line + done, (size_t)length - done);

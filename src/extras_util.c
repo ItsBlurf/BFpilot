@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,8 +91,14 @@ static int write_atomic(const char *path, const void *data, size_t size, int uni
   return 0;
 }
 
+/* Two requests may save the same file. They share its temporary name, so one
+ * waits for the other. */
 int ex_write_file_atomic(const char *path, const void *data, size_t size) {
-  return write_atomic(path, data, size, 0);
+  static pthread_mutex_t write_lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&write_lock);
+  int rc = write_atomic(path, data, size, 0);
+  pthread_mutex_unlock(&write_lock);
+  return rc;
 }
 
 int ex_write_cache_atomic(const char *path, const void *data, size_t size) {

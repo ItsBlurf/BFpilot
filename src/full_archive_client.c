@@ -35,6 +35,10 @@
 #ifndef BFPILOT_FULL_ARCHIVE_IDLE_MS
 #define BFPILOT_FULL_ARCHIVE_IDLE_MS 30000
 #endif
+/* How long a running task may report nothing before the client asks again. */
+#ifndef BFPILOT_FULL_ARCHIVE_SILENCE_MS
+#define BFPILOT_FULL_ARCHIVE_SILENCE_MS 120000
+#endif
 #define FULL_VERSION "BF7Z/1 26.03-2-bf5"
 #define FULL_MAX_PAYLOAD (1024U * 1024U)
 
@@ -105,7 +109,7 @@ static int read_all(connection_t *c,void *buffer,size_t size) {
     }
     long now=now_ms();
     if((c->cancel_sent && now-c->cancel_ms>30000) ||
-       now-c->activity_ms>(c->callbacks?120000:3000))return -ETIMEDOUT;
+       now-c->activity_ms>(c->callbacks?BFPILOT_FULL_ARCHIVE_SILENCE_MS:3000))return -ETIMEDOUT;
     struct pollfd ready={c->fd,POLLIN,0};
     int event=poll(&ready,1,100);
     if(event<0 && errno==EINTR)continue;
@@ -339,7 +343,7 @@ static int service_lock_free(void) {
   close(fd);
   return quiet;
 }
-int bfpilot_full_archive_resume(uint64_t task_id,const char *source,const char *destination,
+static int attach_task(uint64_t task_id,const char *source,const char *destination,
     const bfpilot_full_archive_callbacks_t *callbacks,char *error,size_t error_size,int *quiescent) {
   if(quiescent)*quiescent=0;
   if(!task_id || !source || !destination)return -EINVAL;
@@ -356,6 +360,22 @@ int bfpilot_full_archive_resume(uint64_t task_id,const char *source,const char *
   if(!rc)rc=wait_result(&c,payload,source,destination,callbacks,error,error_size,quiescent,1,1);
   if(quiescent && !*quiescent && service_lock_free())*quiescent=1;
   close(c.fd);free(payload);return rc;
+}
+/* Joining volumes or unpacking a compressed TAR reports nothing until it is
+ * done, and that can take many minutes. Silence alone is no failure while the
+ * service still answers for the task. */
+int bfpilot_full_archive_resume(uint64_t task_id,const char *source,const char *destination,
+    const bfpilot_full_archive_callbacks_t *callbacks,char *error,size_t error_size,int *quiescent) {
+  int settled=0,unanswered=0,rc;
+  do {
+    long began=now_ms();
+    rc=attach_task(task_id,source,destination,callbacks,error,error_size,&settled);
+    if(now_ms()-began<BFPILOT_FULL_ARCHIVE_SILENCE_MS)unanswered++;
+    else unanswered=0;
+  } while(rc==-ETIMEDOUT && !settled && unanswered<3 &&
+          !(callbacks && callbacks->cancelled && callbacks->cancelled(callbacks->context)));
+  if(quiescent)*quiescent=settled;
+  return rc;
 }
 
 int bfpilot_full_archive_extract(const char *source,const char *destination,
