@@ -144,8 +144,9 @@ before sharing any lines.
 
 ## Credits and license
 
-BFpilot's own code is [MIT licensed](LICENSE). The libraries, archive helper and
-SDK runtime have their own terms. Thanks to the PS5 homebrew community for
+BFpilot's own code is [MIT licensed](LICENSE). The combined 0.5.0 payload
+uses [GPLv3 or later](third_party/ps5-payload-sdk/LICENSE) because it includes
+the PS5 SDK runtime. Only `bfpilot.elf` is needed to run BFpilot. Thanks to the PS5 homebrew community for
 the ideas and tools behind BFpilot. Packages and Payloads were inspired by
 [ItsPLK](https://github.com/itsPLK), Storage by
 [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer), and the fan

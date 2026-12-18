@@ -12,7 +12,7 @@ to temporary files before replacing the destination.
 | Copy | Two 4 MiB aligned buffers for regular files of at least 256 MiB. Smaller files and pipeline setup failures use the serial path. |
 | Move | Rename on the same filesystem; otherwise copy, finish and then remove the source |
 | ZIP | Automatic archive service, or the integrated decoder with 4 MiB input and 16 MiB output buffers |
-| RAR/7z | Automatic archive service. Manual thread limits use UnRAR for RAR and the same service for 7z. |
+| RAR/7z | Automatic archive service. Manual and automatic modes use rars for RAR and 7-Zip for 7z. |
 | Index/search | One directory scan at a time; search stops once the requested page and one extra match are found |
 
 Recursive operations stay within their starting filesystem and do not follow

@@ -29,7 +29,7 @@
 #include <sys/prctl.h>
 #endif
 
-#define WFM_HELPER_VERSION "BF7Z/1 26.03-2-bf3"
+#define WFM_HELPER_VERSION "BF7Z/1 26.03-2-bf4"
 #define WFM_HELPER_PROCESS_NAME "bfpilot-7zip"
 
 #ifdef WFM_PLATFORM_PS5
@@ -560,8 +560,14 @@ static int StartExtract(int fd, const struct WfmFrame *frame,
   gTasks = work;
   pthread_mutex_unlock(&gTaskMutex);
 
-  if (SendEmptyFrame(fd, WFM_MSG_ACCEPTED, frame->requestId) != 0 ||
-      pthread_create(&thread, NULL, ExtractWorker, work) != 0)
+  // Bounded stack for the decoder and solid archive callbacks.
+  pthread_attr_t attr;
+  const bool initialized = pthread_attr_init(&attr) == 0;
+  const bool started = initialized && pthread_attr_setstacksize(&attr, 4u<<20) == 0 &&
+      SendEmptyFrame(fd, WFM_MSG_ACCEPTED, frame->requestId) == 0 &&
+      pthread_create(&thread, &attr, ExtractWorker, work) == 0;
+  if (initialized) pthread_attr_destroy(&attr);
+  if (!started)
   {
     pthread_mutex_lock(&gTaskMutex);
     for (struct ExtractWork **link = &gTasks; *link; link = &(*link)->next)

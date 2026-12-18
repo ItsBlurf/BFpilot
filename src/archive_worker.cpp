@@ -12,7 +12,7 @@
 #include "tree_walk.h"
 #include "staging.h"
 #include "archive_job_io.hpp"
-#include "archive_rar.hpp"
+
 
 #include "miniz.h"
 
@@ -24,7 +24,8 @@ using archive_job::MkdirAll;
 using archive_job::PathExists;
 using archive_job::ReadSmallFile;
 using archive_job::Trim;
-using bfpilot_rar::RunUnrarExtract;
+// Preserve the archive status API exit values.
+enum { ArchiveFatal = 2, ArchiveCancelled = 255 };
 
 #include <algorithm>
 #include <atomic>
@@ -148,11 +149,6 @@ static std::atomic<unsigned long long> g_io_input_ops(0);
 static std::atomic<unsigned long long> g_io_output_ops(0);
 static std::atomic<unsigned long long> g_io_input_usec(0);
 static std::atomic<unsigned long long> g_io_output_usec(0);
-static std::atomic<unsigned long long> g_rar_mt_batches(0);
-static std::atomic<unsigned long long> g_rar_mt_threaded_batches(0);
-static std::atomic<unsigned long long> g_rar_mt_blocks(0);
-static std::atomic<unsigned long long> g_rar_mt_threaded_blocks(0);
-static std::atomic<unsigned long long> g_rar_mt_large_blocks(0);
 static struct rusage g_usage_start;
 static int g_usage_started = 0;
 
@@ -186,11 +182,6 @@ ResetIoCounters(void) {
   g_io_output_ops.store(0);
   g_io_input_usec.store(0);
   g_io_output_usec.store(0);
-  g_rar_mt_batches.store(0);
-  g_rar_mt_threaded_batches.store(0);
-  g_rar_mt_blocks.store(0);
-  g_rar_mt_threaded_blocks.store(0);
-  g_rar_mt_large_blocks.store(0);
   memset(&g_usage_start, 0, sizeof(g_usage_start));
   g_usage_started = getrusage(RUSAGE_SELF, &g_usage_start) == 0 ? 1 : 0;
 }
@@ -209,23 +200,6 @@ Ps5ArchiveOutputSample(unsigned long long bytes, unsigned long long usec) {
   g_io_output_bytes.fetch_add(bytes);
   g_io_output_ops.fetch_add(1);
   if(usec > 0) g_io_output_usec.fetch_add(usec);
-}
-
-extern "C" void
-Ps5ArchiveRarMtSample(unsigned blocks, unsigned threaded_blocks,
-                      unsigned large_blocks, unsigned threaded_batch) {
-  if(blocks == 0) return;
-  g_rar_mt_batches.fetch_add(1);
-  g_rar_mt_blocks.fetch_add(blocks);
-  if(threaded_blocks > 0) {
-    g_rar_mt_threaded_blocks.fetch_add(threaded_blocks);
-  }
-  if(large_blocks > 0) {
-    g_rar_mt_large_blocks.fetch_add(large_blocks);
-  }
-  if(threaded_batch) {
-    g_rar_mt_threaded_batches.fetch_add(1);
-  }
 }
 
 static bool
@@ -642,13 +616,7 @@ WriteStatus(bool force) {
       max_rss = usage_now.ru_maxrss;
     }
   }
-  unsigned long long rar_mt_batches = g_rar_mt_batches.load();
-  unsigned long long rar_mt_threaded_batches =
-      g_rar_mt_threaded_batches.load();
-  unsigned long long rar_mt_blocks = g_rar_mt_blocks.load();
-  unsigned long long rar_mt_threaded_blocks =
-      g_rar_mt_threaded_blocks.load();
-  unsigned long long rar_mt_large_blocks = g_rar_mt_large_blocks.load();
+
 
   const std::string escaped[] = {
     JsonEscape(g_status.state), JsonEscape(g_status.archive_type),
@@ -732,8 +700,7 @@ WriteStatus(bool force) {
       input_mbps, output_mbps, input_wait_mbps, output_wait_mbps,
       cpu_user_ms, cpu_system_ms, cpu_total_ms, full ? 0.0 : cpu_util_percent,
       voluntary_switches, involuntary_switches, max_rss,
-      rar_mt_batches, rar_mt_threaded_batches, rar_mt_blocks,
-      rar_mt_threaded_blocks, rar_mt_large_blocks,
+      0ULL, 0ULL, 0ULL, 0ULL, 0ULL, // Legacy UnRAR counters, retained for status clients.
       g_status.priority_nice, g_status.priority_rc,
       g_status.priority_errno,
       g_status.archive_exit_code, requires_injection, escaped[7].c_str(),
@@ -769,17 +736,6 @@ SetStatus(const std::string &state, const std::string &current, bool force) {
   g_status.state = state;
   g_status.current = current;
   WriteStatus(force);
-}
-
-extern "C" void
-Ps5ArchiveProgress64(unsigned long long completed, unsigned long long total) {
-  if(total > 0) {
-    g_status.total_bytes = total;
-    g_status.bytes_written = completed > total ? total : completed;
-    g_status.percent = (int)((g_status.bytes_written * 100ULL) / total);
-    if(g_status.percent > 100) g_status.percent = 100;
-  }
-  WriteStatus(false);
 }
 
 static bool
@@ -944,33 +900,6 @@ DetectArchiveType(const std::string &path) {
   }
   if(has_suffix(".zip")) return ARCHIVE_ZIP;
   return ARCHIVE_FULL;
-}
-
-static std::string
-RarExitDiagnostic(RAR_EXIT code, bool password_provided) {
-  switch(code) {
-  case RARX_BADPWD:
-  case RARX_CRC:
-    return password_provided
-               ? "bad RAR password or checksum error"
-               : "RAR password required or archive checksum error";
-  case RARX_USERBREAK:
-    return password_provided
-               ? "RAR extraction aborted; check password and multipart volumes"
-               : "RAR password required or next multipart volume is missing";
-  case RARX_OPEN:
-  case RARX_READ:
-    return "RAR open/read error; check that every multipart volume is present next to the .rar";
-  case RARX_WRITE: return "write error";
-  case RARX_CREATE: return "file create error";
-  case RARX_LOCK: return "archive lock error";
-  case RARX_NOFILES: return "no files extracted";
-  case RARX_BADARC: return "bad archive";
-  case RARX_MEMORY: return "out of memory";
-  case RARX_USERERROR: return "bad command or config";
-  case RARX_FATAL: return "fatal extraction error";
-  default: return "unknown error";
-  }
 }
 
 static unsigned short
@@ -1924,7 +1853,8 @@ static int RunFullArchive(const std::string &source, const std::string &stage,
   g_status.full_engine = true;
   g_status.timings.helper_started = NowUsec();
   g_status.timings.reattached = resume_id != 0;
-  g_status.effective_threads = g_status.archive_type == "7z" ? g_status.threads : 0;
+  g_status.effective_threads = (g_status.archive_type == "7z" || g_status.archive_type == "rar")
+      ? g_status.threads : 0;
   bfpilot_full_archive_callbacks_t callbacks = {};
   callbacks.decode_threads = g_status.effective_threads;
   callbacks.started = [](void *, uint64_t id) -> int {
@@ -1971,7 +1901,7 @@ static int RunFullArchive(const std::string &source, const std::string &stage,
     errno = -rc;
     error = rc == -ECANCELED ? "archive: cancelled" :
         message[0] ? message : strerror(-rc);
-    return rc == -ECANCELED ? RARX_USERBREAK : RARX_FATAL;
+    return rc == -ECANCELED ? ArchiveCancelled : ArchiveFatal;
   }
   return 0;
 }
@@ -2066,31 +1996,7 @@ RunZipExtract(const std::string &archive_path, const std::string &dest_path,
 
 static int
 RunArchive(const ArchiveConfig &cfg, ArchiveType type, std::string &error) {
-  if(type == ARCHIVE_FULL || type == ARCHIVE_UNKNOWN)
-    return RunFullArchive(cfg.source, g_status.stage, cfg.password, error);
-  if(type == ARCHIVE_RAR) {
-    if(cfg.threads == 0)
-      return RunFullArchive(cfg.source, g_status.stage, cfg.password, error);
-    g_status.effective_threads =
-        EffectiveArchiveThreadsForType(cfg.threads, type);
-    g_status.total_bytes = 0;
-    g_status.total_files = 0;
-    WriteStatus(true);
-    errno = 0;
-    int code = RunUnrarExtract(cfg.source, g_status.stage, cfg.password,
-                               g_status.effective_threads);
-    if(code != RARX_SUCCESS && code != RARX_WARNING) {
-      error = code == RARX_USERBREAK
-                  ? "archive: cancelled"
-                  : RarExitDiagnostic((RAR_EXIT)code, !cfg.password.empty());
-      return code;
-    }
-    g_status.percent = 100;
-    return 0;
-  }
-
-  // Check and extract with the same open decoder, including split streams.
-  if(type == ARCHIVE_7Z)
+  if(type != ARCHIVE_ZIP)
     return RunFullArchive(cfg.source, g_status.stage, cfg.password, error);
 
   if(type == ARCHIVE_ZIP) {
@@ -2098,7 +2004,7 @@ RunArchive(const ArchiveConfig &cfg, ArchiveType type, std::string &error) {
     errno = 0;
     bool ok = RunZipExtract(cfg.source, g_status.stage, cfg.password,
                             cfg.threads == 0, error);
-    return ok ? 0 : error == "archive: cancelled" ? RARX_USERBREAK : RARX_FATAL;
+    return ok ? 0 : error == "archive: cancelled" ? ArchiveCancelled : ArchiveFatal;
   }
 
   error = "unsupported archive type";
@@ -2128,7 +2034,7 @@ static int FinalizeArchive(const ArchiveConfig &cfg, ArchiveType type, int rc, s
       errno = -permission_rc;
       error = permission_rc == -ECANCELED ? "archive: cancelled" :
               std::string("archive finalization: ") + strerror(-permission_rc);
-      rc = permission_rc == -ECANCELED ? RARX_USERBREAK : RARX_FATAL;
+      rc = permission_rc == -ECANCELED ? ArchiveCancelled : ArchiveFatal;
     }
   }
   if(rc != 0) {
@@ -2262,7 +2168,7 @@ static int FinalizeArchiveMerge(const ArchiveConfig &cfg) {
   g_status.total_files=g_status.files_done=result.files;
   if(rc) {
     g_status.state="error";g_status.errno_code=-rc;
-    g_status.archive_exit_code=rc==-ECANCELED?RARX_USERBREAK:RARX_FATAL;
+    g_status.archive_exit_code=rc==-ECANCELED?ArchiveCancelled:ArchiveFatal;
     const bool conflict = options.preserve_existing && rc == -EEXIST;
     if(conflict) g_status.conflict_path = result.error_path;
     g_status.incomplete_output = result.incomplete_output != 0;
@@ -2456,7 +2362,7 @@ MarkInterruptedArchiveStatus(const std::string &old_status) {
   g_status.started_ms = NowMs();
   g_status.timings = {};
   g_status.percent = 0;
-  g_status.archive_exit_code = RARX_USERBREAK;
+  g_status.archive_exit_code = ArchiveCancelled;
   g_status.errno_code = EINTR;
   g_status.priority_nice = 0;
   g_status.priority_rc = 0;

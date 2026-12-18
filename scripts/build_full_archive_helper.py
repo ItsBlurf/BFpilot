@@ -2,6 +2,7 @@
 Windows compilation uses the SDK's PS5 wrappers. No host compiler is used
 for target code. No helper is launched or installed by this build script.
 """
+import build_rars
 import argparse,hashlib,json,os,shutil,subprocess
 from pathlib import Path
 from build_toolchain import ensure_stamp, windows_linker
@@ -30,6 +31,7 @@ if os.name=='nt':
  extra.parent.mkdir(parents=True,exist_ok=True)
  extra.write_text('.PHONY: bfpilot-objects\nbfpilot-objects: $(OBJECTS)\n\t$(file >$(BUILD_DIR)/bfpilot-objects.rsp,$(OBJECTS))\n',encoding='utf-8',newline='\n')
  command+=['-f',str(extra),'bfpilot-objects']
+build_rars.build()
 subprocess.run(command,cwd=bundle,check=True)
 if os.name=='nt':
  libraries=sdk/'target/lib'
@@ -42,7 +44,8 @@ if os.name=='nt':
          '-L'+str(sdk/'target/user/homebrew/lib'),'-L.',
          '-l:crt1.o','-l:crti.o','-l:crtbegin.o']
  subprocess.run([str(windows_linker()),'-o','wfm-7zip-helper.elf',*prefix,
-                 '@_o_ps5/t'+toolchain_id[:8]+'/bfpilot-objects.rsp','-lSceNotification','-lpthread','-lc++',
+                 '@_o_ps5/t'+toolchain_id[:8]+'/bfpilot-objects.rsp',
+                 str(build_rars.BUILD/build_rars.TARGET/'release/libbfpilot_rar.a'),'-lSceNotification','-lpthread','-lc++',
                  '-lc++abi','-lunwind','-lc','-lkernel_web','-lSceLibcInternal',
                  '-lSceNet','-lc_stub_weak','-lkernel_stub_weak','-l:crtend.o',
                  '-l:crtn.o'],cwd=bundle,check=True)

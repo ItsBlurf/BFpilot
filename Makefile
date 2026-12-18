@@ -142,25 +142,9 @@ endif
 
 ARCHIVE_WORKER_SRCS := src/archive_worker.cpp
 
-UNRAR_SRC_DIR := third_party/unrar-ps5/src
 LZMA_DIR := third_party/unrar-ps5/lzma2601
 LZMA_C_DIR := $(LZMA_DIR)/C
 MINIZ_DIR := third_party/miniz
-
-ARCHIVE_UNRAR_SRCS := \
-	$(UNRAR_SRC_DIR)/strlist.cpp $(UNRAR_SRC_DIR)/strfn.cpp $(UNRAR_SRC_DIR)/pathfn.cpp $(UNRAR_SRC_DIR)/smallfn.cpp \
-	$(UNRAR_SRC_DIR)/global.cpp $(UNRAR_SRC_DIR)/file.cpp $(UNRAR_SRC_DIR)/filefn.cpp $(UNRAR_SRC_DIR)/filcreat.cpp \
-	$(UNRAR_SRC_DIR)/archive.cpp $(UNRAR_SRC_DIR)/arcread.cpp $(UNRAR_SRC_DIR)/unicode.cpp $(UNRAR_SRC_DIR)/system.cpp \
-	$(UNRAR_SRC_DIR)/crypt.cpp $(UNRAR_SRC_DIR)/crc.cpp $(UNRAR_SRC_DIR)/rawread.cpp $(UNRAR_SRC_DIR)/encname.cpp \
-	$(UNRAR_SRC_DIR)/resource.cpp $(UNRAR_SRC_DIR)/match.cpp $(UNRAR_SRC_DIR)/timefn.cpp $(UNRAR_SRC_DIR)/rdwrfn.cpp \
-	$(UNRAR_SRC_DIR)/consio.cpp $(UNRAR_SRC_DIR)/options.cpp $(UNRAR_SRC_DIR)/errhnd.cpp $(UNRAR_SRC_DIR)/rarvm.cpp \
-	$(UNRAR_SRC_DIR)/secpassword.cpp $(UNRAR_SRC_DIR)/rijndael.cpp $(UNRAR_SRC_DIR)/getbits.cpp $(UNRAR_SRC_DIR)/sha1.cpp \
-	$(UNRAR_SRC_DIR)/sha256.cpp $(UNRAR_SRC_DIR)/blake2s.cpp $(UNRAR_SRC_DIR)/hash.cpp $(UNRAR_SRC_DIR)/extinfo.cpp \
-	$(UNRAR_SRC_DIR)/extract.cpp $(UNRAR_SRC_DIR)/volume.cpp $(UNRAR_SRC_DIR)/list.cpp $(UNRAR_SRC_DIR)/find.cpp \
-	$(UNRAR_SRC_DIR)/unpack.cpp $(UNRAR_SRC_DIR)/headers.cpp $(UNRAR_SRC_DIR)/threadpool.cpp $(UNRAR_SRC_DIR)/rs16.cpp \
-	$(UNRAR_SRC_DIR)/cmddata.cpp $(UNRAR_SRC_DIR)/ui.cpp $(UNRAR_SRC_DIR)/largepage.cpp \
-	$(UNRAR_SRC_DIR)/filestr.cpp $(UNRAR_SRC_DIR)/recvol.cpp $(UNRAR_SRC_DIR)/rs.cpp $(UNRAR_SRC_DIR)/scantree.cpp \
-	$(UNRAR_SRC_DIR)/qopen.cpp
 
 # Extraction uses the embedded 7-Zip service. The coordinator only needs
 # the public-domain LZMA loader and hash functions, plus its ZIP fast path.
@@ -178,7 +162,7 @@ PKG_SOURCE_INPUTS += src/ntfs_mount.c src/ntfs_mount.h src/ntfs_image.c src/ntfs
 PKG_SOURCE_NTFS_ARG := --ntfs-library "$(NTFS_LIBRARY)"
 endif
 BFPILOT_OBJS := $(patsubst %.c,build/bfpilot/%.o,$(WEB_SRCS) $(GEN_SRCS))
-BFPILOT_ARCHIVE_OBJS := $(patsubst %.cpp,build/bfpilot-archive/%.o,$(ARCHIVE_WORKER_SRCS) $(ARCHIVE_UNRAR_SRCS))
+BFPILOT_ARCHIVE_OBJS := $(patsubst %.cpp,build/bfpilot-archive/%.o,$(ARCHIVE_WORKER_SRCS))
 BFPILOT_ARCHIVE_OBJS += $(patsubst %.c,build/bfpilot-archive/%.o,$(ARCHIVE_C_SRCS))
 
 COMMON_CFLAGS := -Os -Wall -Werror -Isrc
@@ -227,10 +211,10 @@ LARGE_ALLOC_WRAPS := --wrap=malloc --wrap=calloc --wrap=realloc --wrap=free --wr
 comma := ,
 LINK_NO_AS_NEEDED := -Wl,--no-as-needed
 ARCHIVE_WORKER_DEFINES := -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_UNIX
-ARCHIVE_WORKER_DEFINES += -DPS5_PAYLOAD -DSILENT -DRAR_SMP -DNDEBUG
+ARCHIVE_WORKER_DEFINES += -DPS5_PAYLOAD -DNDEBUG
 ARCHIVE_SEVENZ_DEFINES := -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -D_UNIX
 ARCHIVE_SEVENZ_DEFINES += -DZ7_EXTRACT_ONLY -DZ7_PROG_VARIANT_R -DZ7_AFFINITY_DISABLE
-ARCHIVE_WORKER_INCLUDES := -Isrc -I$(UNRAR_SRC_DIR) -I$(MINIZ_DIR)
+ARCHIVE_WORKER_INCLUDES := -Isrc -I$(MINIZ_DIR)
 ARCHIVE_WORKER_INCLUDES += -I$(LZMA_C_DIR)
 ARCHIVE_WORKER_CXXFLAGS := -O2 -std=c++11 -Wall -fexceptions
 ARCHIVE_WORKER_CXXFLAGS += -MMD -MP -ffunction-sections -fdata-sections
@@ -343,7 +327,7 @@ $(PKG_SOURCE_BIN): $(PKG_SOURCE_INPUTS) $(APP_BUILD_STAMP) $(SMB_LIBRARY) $(NTFS
 
 build/bfpilot/src/pkg_source_client.o: $(PKG_SOURCE_BIN:.elf=.lzma)
 
-$(FULL_ARCHIVE_BIN): $(FULL_ARCHIVE_INPUTS) scripts/build_full_archive_helper.py src/fs_at.c src/fs_at.h src/kernel_guard.c src/kernel_guard.h
+$(FULL_ARCHIVE_BIN): $(FULL_ARCHIVE_INPUTS) $(wildcard src/rar/*) scripts/build_rars.py scripts/build_full_archive_helper.py src/fs_at.c src/fs_at.h src/kernel_guard.c src/kernel_guard.h
 	$(call run,$(PYTHON) scripts/build_full_archive_helper.py)
 
 build/bfpilot/src/full_archive_client.o: $(FULL_ARCHIVE_BIN:.elf=.lzma)
@@ -358,7 +342,7 @@ endif
 
 build/bfpilot-archive/%.o: %.cpp Makefile compile_wrapper.py
 	$(call run,mkdir -p $(dir $@))
-	$(call run,$(CXX_CMD) $(ARCHIVE_WORKER_CXXFLAGS) $(ARCHIVE_WORKER_DEFINES) $(ARCHIVE_SEVENZ_DEFINES) $(ARCHIVE_WORKER_INCLUDES) -DUNRAR -DBFPILOT_ARCHIVE_INTEGRATED=1 -c $< -o $@)
+	$(call run,$(CXX_CMD) $(ARCHIVE_WORKER_CXXFLAGS) $(ARCHIVE_WORKER_DEFINES) $(ARCHIVE_SEVENZ_DEFINES) $(ARCHIVE_WORKER_INCLUDES) -DBFPILOT_ARCHIVE_INTEGRATED=1 -c $< -o $@)
 
 build/bfpilot-archive/%.o: %.c Makefile compile_wrapper.py
 	$(call run,mkdir -p $(dir $@))

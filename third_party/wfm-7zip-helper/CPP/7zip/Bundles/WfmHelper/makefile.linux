@@ -15,7 +15,12 @@ CFLAGS := -Os -Wall -Wextra -Werror -ffunction-sections -fdata-sections -pthread
 CXXFLAGS := $(CFLAGS) -fno-exceptions -fno-rtti
 ENGINE_CXXFLAGS := $(CFLAGS) -fno-rtti
 LDFLAGS := -pthread -Wl,--gc-sections
-LDLIBS :=
+RARS_LIB ?= $(BUILD_DIR)/rar/release/libbfpilot_rar.a
+RARS_SRC := ../../../../../../src/rar
+$(BUILD_DIR)/engine/WfmEngine.o: $(RARS_SRC)/bridge.hpp
+$(RARS_LIB): $(RARS_SRC)/Cargo.toml $(RARS_SRC)/Cargo.lock $(RARS_SRC)/lib.rs
+	cargo build --release --locked --manifest-path $(RARS_SRC)/Cargo.toml --target-dir $(BUILD_DIR)/rar
+LDLIBS := -ldl -lm
 
 .PHONY: all clean test-output test-input test-input-release
 
@@ -29,8 +34,11 @@ $(BUILD_DIR)/engine/BfpilotKernelGuard.o: ../../../../../../src/kernel_guard.c .
 
 all: $(PROG)
 
-$(BUILD_DIR)/EngineExtractTest: tests/EngineExtractTest.cpp WfmEngine.h $(ENGINE_OBJECTS) $(BUILD_DIR)/engine/BfpilotFsAt.o
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) $< $(filter %.o,$^) -o $@
+$(BUILD_DIR)/EngineExtractTest: tests/EngineExtractTest.cpp $(RARS_LIB) WfmEngine.h $(ENGINE_OBJECTS) $(BUILD_DIR)/engine/BfpilotFsAt.o
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) $< $(filter %.o,$^) $(RARS_LIB) $(LDLIBS) -o $@
+
+$(BUILD_DIR)/RarsWriteTest: ../../../../../../scripts/test_rars_write_fail.cpp $(RARS_LIB) WfmEngine.h $(ENGINE_OBJECTS) $(BUILD_DIR)/engine/BfpilotFsAt.o
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(LDFLAGS) $< $(filter %.o,$^) $(RARS_LIB) $(LDLIBS) -o $@
 
 test-input: $(BUILD_DIR)/ReadAheadTest
 	timeout 30s $<
@@ -56,7 +64,7 @@ $(BUILD_DIR)/engine/WfmEngine.o $(BUILD_DIR)/engine/WfmPerf.o $(BUILD_DIR)/engin
 $(BUILD_DIR)/engine/WfmEngine.o $(BUILD_DIR)/engine/WfmReadAhead.o: WfmReadAhead.h
 $(BUILD_DIR)/engine/WfmReadAhead.o: WfmPerf.h
 $(BUILD_DIR)/engine/DeflateDecoder.o: ENGINE_CXXFLAGS += -O3
-$(BUILD_DIR)/engine/DeflateDecoder.o $(BUILD_DIR)/engine/Rar5Decoder.o $(BUILD_DIR)/engine/WfmPerf.o: makefile.linux
+$(BUILD_DIR)/engine/DeflateDecoder.o $(BUILD_DIR)/engine/WfmPerf.o: makefile.linux
 
 test-output: $(BUILD_DIR)/OutputStreamTest
 	timeout 30s $<
@@ -67,7 +75,7 @@ $(BUILD_DIR)/OutputStreamTest: tests/OutputStreamTest.cpp WfmEngine.cpp WfmEngin
 	  -ffunction-sections -fdata-sections -pthread -Wl,--gc-sections \
 	  -Wl,--wrap=write -Wl,--wrap=close -Wl,--wrap=pthread_create -Wl,--wrap=malloc $< WfmPerf.cpp $(filter %.o,$^) -o $@
 
-$(PROG): $(OBJECTS)
+$(PROG): $(OBJECTS) $(RARS_LIB)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 	$(STRIP) $@
 

@@ -19,7 +19,8 @@ When updating, finish any active jobs and exit the previous version first.
 - Connect to SMB, FTP and WebDAV servers. On supported network moves, BFpilot
   verifies the destination before removing the original.
 - Extract multiple archives in sequence, including password-protected RAR and
-  AES-encrypted ZIP files. Automatic and manual 7z extraction share the same
+  AES-encrypted ZIP files. The built-in rars reader handles RAR in both
+  automatic and manual modes, including multipart sets. Automatic and manual 7z extraction share the same
   decoder and safety checks, including for split archives.
 - Browse NTFS disk images and edit text files.
 

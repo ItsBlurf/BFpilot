@@ -47,8 +47,8 @@ See [temporary files and recovery](PRIVATE_STAGING.md).
 
 Automatic mode uses the full archive service, with read-ahead and two 4 MiB output
 buffers. The decoder chooses its thread count and reports
-`threadMode: decoder-default`. With `threads=1..8`, RAR uses UnRAR and 7z
-passes the requested limit to the same 7-Zip service. The actual number of
+`threadMode: decoder-default`. With `threads=1..8`, the same service passes
+the requested limit to rars for RAR or to 7-Zip for 7z. The actual number of
 threads depends on the compression method. Integrated ZIP decoding uses one thread.
 
 The 7z service checks file counts and expansion before extracting, including
@@ -85,7 +85,7 @@ recovery stops for inspection instead of repeating the job.
 
 ## Source and licenses
 
-- UnRAR: `third_party/unrar-ps5/`
+- RAR: [rars 0.13.4](https://crates.io/crates/rars/0.13.4) and `src/rar/`
 - 7z/LZMA: `third_party/unrar-ps5/lzma2601/`
 - miniz: `third_party/miniz/`
 - Full archive service: `third_party/wfm-7zip-helper/`

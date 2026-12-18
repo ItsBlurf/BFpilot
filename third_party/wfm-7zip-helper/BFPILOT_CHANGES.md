@@ -7,7 +7,7 @@ the corresponding helper source/build scripts and applicable notices.
 
 The helper is built separately and embedded in BFpilot's single distributed ELF.
 It starts on demand with a BFpilot-owned process, lock, Unix socket and framed
-protocol identity (BF7Z/1 26.03-2-bf3). It never kills or replaces another daemon.
+protocol identity (BF7Z/1 26.03-2-bf4). It never kills or replaces another daemon.
 PS5 filesystem at-calls use BFpilot's checked syscall adapter. The build enables
 C++ exceptions explicitly and uses the workspace SDK wrappers and response-file
 linking. Source dependencies are tracked. TAR.ZST/TZST compound expansion is
@@ -29,3 +29,9 @@ On 18 December 2026 BFpilot added optional 7z thread limits to the private
 protocol and checks for the expanded size and member count of 7z streams,
 including archives opened through the split handler. Main.cpp, WfmEngine.cpp,
 WfmEngine.h and the extraction and output stream tests were updated.
+
+On 18 December 2026 BFpilot removed the RAR handlers, crypto modules and
+restricted RAR decoders from this helper. EngineObjects.mk and both build
+files now link BFpilot's Rust reader. WfmEngine.cpp routes RAR volumes to
+the same checked output streams, and Main.cpp sets a decoder stack size.
+The original third-party notices describe the upstream version.

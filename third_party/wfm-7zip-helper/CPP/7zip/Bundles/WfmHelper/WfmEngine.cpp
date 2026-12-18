@@ -118,7 +118,8 @@ static int OpenDirectoryTreeAt(int baseFd, const char *path, bool create,
   char *save = NULL;
   char *part;
   int fd = openat(baseFd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-  if (fd < 0 || strlen(path) >= sizeof(copy))
+  struct stat rootStat;
+  if (fd < 0 || strlen(path) >= sizeof(copy) || (chmodEntries && fstat(fd, &rootStat)))
   {
     if (fd >= 0) close(fd);
     return -1;
@@ -152,7 +153,8 @@ static int OpenDirectoryTreeAt(int baseFd, const char *path, bool create,
         return -1;
       }
     }
-    if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode))
+    if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode) ||
+        (chmodEntries && st.st_dev != rootStat.st_dev))
     {
       *unsafe = true;
       close(fd);
@@ -162,6 +164,13 @@ static int OpenDirectoryTreeAt(int baseFd, const char *path, bool create,
     if (next < 0)
     {
       if (errno == ELOOP || errno == ENOTDIR) *unsafe = true;
+      close(fd);
+      return -1;
+    }
+    struct stat opened;
+    if (fstat(next, &opened) != 0 || opened.st_dev != st.st_dev ||
+        opened.st_ino != st.st_ino) {
+      close(next);
       close(fd);
       return -1;
     }
@@ -411,6 +420,11 @@ public:
       return false;
     _committed = true;
     return true;
+  }
+  void SetRarTime(int64_t seconds, uint32_t nanos) {
+    _mTime.tv_sec = seconds;
+    _mTime.tv_nsec = nanos;
+    _hasMTime = true;
   }
   void SetMTime(const FILETIME &value)
     { _hasMTime = FILETIME_To_timespec(value, _mTime); }
@@ -1044,6 +1058,8 @@ static HRESULT OpenWithRegisteredFormats(CCodecs &codecs,
   return S_FALSE;
 }
 
+#include "../../../../../../src/rar/bridge.hpp"
+
 int WfmEngineExtract(const char *source, const char *destination,
     const char *password, bool overwrite,
     const WfmEngineCallbacks *callbacks,
@@ -1052,6 +1068,8 @@ int WfmEngineExtract(const char *source, const char *destination,
   WfmPerfStats perf(source);
   try
   {
+    if (IsRarSource(source))
+      return ExtractRar(source, destination, password, overwrite, callbacks, message, messageSize);
     const bool splitContainer = EndsWithNoCase(source, ".001");
     if (splitContainer)
     {

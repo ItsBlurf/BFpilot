@@ -12,7 +12,7 @@ ENGINE_CPP_OBJECT_NAMES := \
   7zDecode 7zExtract 7zHandler 7zHeader 7zIn 7zProperties 7zSpecStream 7zRegister \
   ArjHandler Bz2Handler CpioHandler GzHandler LzhHandler LzmaHandler PpmdHandler SplitHandler \
   XarHandler XzHandler ZstdHandler TarHandler TarHeader TarIn TarRegister CabBlockInStream CabHandler CabHeader CabIn CabRegister \
-  RarHandler Rar5Handler ZipHandler ZipIn ZipItem ZipRegister \
+  ZipHandler ZipIn ZipItem ZipRegister \
   Bcj2Coder Bcj2Register BcjCoder BcjRegister BitlDecoder BranchMisc \
   BranchRegister ByteSwap BZip2Crc BZip2Decoder BZip2Register CopyCoder \
   CopyRegister Deflate64Register DeflateDecoder DeflateRegister DeltaFilter \
@@ -20,9 +20,8 @@ ENGINE_CPP_OBJECT_NAMES := \
   LzmaDecoder LzmaRegister LzOutWindow LzxDecoder PpmdDecoder \
   PpmdRegister PpmdZip QuantumDecoder ShrinkDecoder XpressDecoder XzDecoder \
   ZlibDecoder ZDecoder ZstdDecoder \
-  Rar1Decoder Rar2Decoder Rar3Decoder Rar3Vm Rar5Decoder RarCodecsRegister \
   7zAes 7zAesRegister HmacSha1 HmacSha256 MyAes MyAesReg Pbkdf2HmacSha1 \
-  WzAes ZipCrypto ZipStrong RandGen Rar20Crypto Rar5Aes RarAes \
+  WzAes ZipCrypto ZipStrong RandGen \
   LoadCodecs
 
 ENGINE_C_OBJECT_NAMES := \

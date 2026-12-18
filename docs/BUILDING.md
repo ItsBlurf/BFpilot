@@ -6,6 +6,13 @@
 - LLVM 23.1.4, GNU Make and Python 3
 - For FTP, WebDAV and HTTPS: [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0)
   and [Mbed TLS 3.6.8](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8) source archives
+- For RAR decoding, install Rust nightly 2026-12-18 with rust-src. Set
+  `BFPILOT_RUST` to its rustup name. The build script adapts a private copy
+  of the standard library to PS5 threads. It leaves the installed library
+  untouched. Cargo uses the versions locked in `src/rar/Cargo.lock`.
+  Run `rustup toolchain install nightly-2026-12-18 --profile minimal --component rust-src`
+  and `export BFPILOT_RUST=nightly-2026-12-18` on Linux. On Windows use
+  `nightly-2026-12-18-x86_64-pc-windows-gnu` and MinGW.
 - For NTFS: Rust with the `x86_64-unknown-freebsd` target
 
 ## Basic build

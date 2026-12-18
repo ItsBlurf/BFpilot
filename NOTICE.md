@@ -3,6 +3,10 @@
 The [MIT license](LICENSE) covers BFpilot's own code. Bundled libraries,
 the embedded helpers and the SDK runtime keep their own terms. The MIT
 license alone does not cover redistribution of the entire compiled file.
+The combined 0.5.0 release payload is distributed under the
+[GNU GPL version 3](third_party/ps5-payload-sdk/LICENSE) or later, with
+corresponding source and build scripts. Individual components keep their
+original licenses and notices.
 
 - **strongt1me** contributed German, French and Italian translations, server
   message matching and translation tests in [PR #24](https://github.com/ItsBlurf/BFpilot/pull/24).
@@ -13,9 +17,15 @@ license alone does not cover redistribution of the entire compiled file.
   [German wording and status translations](https://github.com/ItsBlurf/BFpilot/pull/27).
 - **oz5hk:** RAR cancellation fix, including cancellation during output and
   clearing buffered output. [PR #15](https://github.com/ItsBlurf/BFpilot/pull/15).
-- **Alexander Roshal** wrote [UnRAR](third_party/unrar-ps5/src/license.txt).
-  BFpilot uses it for extraction only. See the [required notice and changes](third_party/unrar-ps5/BFPILOT_SOURCE.md).
-  Thanks to [bizkut](https://github.com/bizkut/unrar-ps5) for the original PS5 port.
+- **bitplane and rars contributors** provide the RAR reader via
+  [rars 0.13.4](https://github.com/bitplane/rars/tree/33b2cd8c3409254cd4560ab41be0053d6ce4f8da)
+  under Apache 2.0. The reader credits Igor Pavlov and Dmitry Shkarin for PPMd.
+  Only reading, encryption, parallel decoding and legacy name support are enabled.
+  Rust runtime adaptations in `scripts/build_rars.py` use the Rust Project
+  Developers' MIT or Apache 2.0 terms.
+- **Alexander Roshal** wrote UnRAR. Thanks to [bizkut](https://github.com/bizkut/unrar-ps5)
+  for the earlier PS5 port. [Historical notices](third_party/unrar-ps5/BFPILOT_SOURCE.md)
+  are retained. The 0.5.0 release build excludes both UnRAR and the 7-Zip RAR codecs.
 - **Igor Pavlov** wrote [7-Zip](https://www.7-zip.org/) and the public-domain
   [LZMA SDK](https://www.7-zip.org/sdk.html). The SDK's SHA-256 implementation
   credits Wei Dai's Crypto++.

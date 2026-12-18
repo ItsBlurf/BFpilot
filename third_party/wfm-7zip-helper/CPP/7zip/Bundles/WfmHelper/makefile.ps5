@@ -37,9 +37,11 @@ $(BUILD_DIR)/engine/WfmReadAhead.o: WfmPerf.h
 $(BUILD_DIR)/engine/DeflateDecoder.o: ENGINE_CXXFLAGS += -O3
 $(OBJECTS): makefile.ps5
 
-$(PROG): $(OBJECTS) force-link
+RARS_LIB := ../../../../../../build/rar/x86_64-bfpilot-freebsd/release/libbfpilot_rar.a
+$(BUILD_DIR)/engine/WfmEngine.o: ../../../../../../src/rar/bridge.hpp
+$(PROG): $(OBJECTS) $(RARS_LIB) force-link
 	$(file >$(BUILD_DIR)/helper-link.rsp,$(filter %.o,$^))
-	$(CXX) -x none -Wl,--gc-sections -o $@ @$(BUILD_DIR)/helper-link.rsp $(LDLIBS) -lc++ -lc++abi -lunwind
+	$(CXX) -x none -Wl,--gc-sections -o $@ @$(BUILD_DIR)/helper-link.rsp $(RARS_LIB) $(LDLIBS) -lc++ -lc++abi -lunwind
 	$(STRIP) $@
 
 $(BUILD_DIR)/engine/BfpilotFsAt.o: ../../../../../../src/fs_at.c ../../../../../../src/fs_at.h
