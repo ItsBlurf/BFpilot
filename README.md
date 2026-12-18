@@ -3,12 +3,12 @@
 A lightweight PS5 file manager in one payload. Manage files on your TV with
 a controller or from a phone or computer on the same network.
 
-[**Download**](https://github.com/ItsBlurf/BFpilot/releases) ·
-[Release notes](docs/RELEASE_NOTES_v0.5.0.md) ·
+[**Download Beta 2**](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.0-beta.2) ·
+[Release notes](docs/RELEASE_NOTES_v0.5.0-beta.2.md) ·
 [Documentation](#documentation) ·
 [Report a problem](https://github.com/ItsBlurf/BFpilot/issues/new/choose)
 
-**0.5.0 Stable** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
+**0.5.0 Beta 2** · Pre-release · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
 
 ![Files with the Saves folder and notes.txt selected](docs/images/files.png)
 
@@ -27,8 +27,8 @@ over 50 MB together, that’s a small amount of RAM on a PS5.
 
 ## Quick start
 
-1. Download **`bfpilot.elf`** from the **Assets** of the [0.5.0 release](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.0).
-   The older October 2026 file in the repository root also reports 0.5.0.
+1. Download **`bfpilot.elf`** from the **Assets** of the [Beta 2 release](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.0-beta.2).
+   The file in the repository root is an older build from October 2026.
 2. Once BFpilot is running, open it under **Media** on your PS5 or visit
    `http://YOUR_PS5_IP:5905/` in a browser on the same network.
 
@@ -136,7 +136,7 @@ Remove private paths, addresses and credentials before sharing logs.
 
 ## Credits and license
 
-BFpilot’s own code is [MIT licensed](LICENSE). The combined 0.5.0 payload
+BFpilot’s own code is [MIT licensed](LICENSE). The combined Beta 2 payload
 includes the PS5 SDK runtime and is distributed under [GPLv3 or later](third_party/ps5-payload-sdk/LICENSE).
 The release includes a source ZIP and third-party notices for anyone who wants
 to rebuild it. See [NOTICE.md](NOTICE.md) for the full credits and licenses.

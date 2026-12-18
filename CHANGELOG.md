@@ -1,8 +1,8 @@
 # Changelog
 
-## v0.5.0
+## v0.5.0-beta.2 (pre-release)
 
-[Stable release notes and changes since 0.4.4](docs/RELEASE_NOTES_v0.5.0.md)
+[Beta 2 release notes](docs/RELEASE_NOTES_v0.5.0-beta.2.md)
 
 ### Changes since Beta 1
 

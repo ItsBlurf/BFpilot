@@ -3,7 +3,7 @@
 The [MIT license](LICENSE) covers BFpilot's own code. Bundled libraries,
 the embedded helpers and the SDK runtime keep their own terms. The MIT
 license alone does not cover redistribution of the entire compiled file.
-The combined 0.5.0 release payload is distributed under the
+The combined 0.5.0 Beta 2 payload is distributed under the
 [GNU GPL version 3](third_party/ps5-payload-sdk/LICENSE) or later, with
 corresponding source and build scripts. Individual components keep their
 original licenses and notices.
@@ -25,7 +25,7 @@ original licenses and notices.
   Developers' MIT or Apache 2.0 terms.
 - **Alexander Roshal** wrote UnRAR. Thanks to [bizkut](https://github.com/bizkut/unrar-ps5)
   for the earlier PS5 port. [Historical notices](third_party/unrar-ps5/BFPILOT_SOURCE.md)
-  are retained. The 0.5.0 release build excludes both UnRAR and the 7-Zip RAR codecs.
+  are retained. The 0.5.0 Beta 2 build excludes both UnRAR and the 7-Zip RAR codecs.
 - **Igor Pavlov** wrote [7-Zip](https://www.7-zip.org/) and the public-domain
   [LZMA SDK](https://www.7-zip.org/sdk.html). The SDK's SHA-256 implementation
   credits Wei Dai's Crypto++.
