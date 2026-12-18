@@ -6,7 +6,7 @@ BFpilot reuses the writer's own empty checkpoint when both restart pages certify
 
 This copy takes the core `src/lib.rs`, `src/format.rs`, `src/crypto`, `src/engine`, `src/ondisk`, and `src/ops`. BFpilot carries a reduced Cargo manifest for an offline build of that core. The unused `src/ondisk/upcase-default.bin` and corresponding `RECOVERY_MAPPING` constant are omitted along with the offline recovery tools, formatting tools, Linux kernel adapter, and upstream tests. The reader gets its case mapping from the image.
 
-BFpilot's adapter in `src/ntfs_slate` has a separate reader and writer. The writer is used for disk images only; NTFS USB drives are opened read-only.
+BFpilot's adapter in `src/ntfs_slate` has a separate reader and writer. Disk images and supported USB volumes use the same writer. Physical drives open read-only and require explicit approval for a temporary write session.
 
 To include NTFS support in a BFpilot build, install the Rust `x86_64-unknown-freebsd` target and pass `BFPILOT_NTFS_IMAGE=1` to Make. Cargo runs offline with the vendored core and lockfile.
 

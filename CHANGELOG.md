@@ -1,8 +1,19 @@
 # Changelog
 
-## v0.5.0-beta.2 (unreleased)
+## v0.5.0
 
-See the [Beta 2 notes](docs/RELEASE_NOTES_v0.5.0-beta.2.md).
+[Release notes and changes since 0.4.4](docs/RELEASE_NOTES_v0.5.0.md)
+
+- Show NTFS USB drives in Files and Storage automatically. Recognize a PS5
+  partition even when the whole-disk scan returns no volumes. Offer explicit
+  write access for a single session on supported drives. Verify the volume,
+  permissions and journal first.
+- Avoid a second directory walk on USB copies. Check mounted drive capacity
+  consistently and skip symbolic links (#16).
+- Retain live package progress when saving status fails. Reject duplicate
+  submissions that overlap queue completion (#20).
+- Validate fallback DNS replies against the requested hostname. Ignore invalid
+  opt-in files and keep GitHub-only DNS off by default (#22).
 
 - Merged strongt1me’s sidebar, Exit and translation improvements (#25, #26 and #27).
 - Improved translated messages, date formatting, Arabic text direction and narrow layouts.

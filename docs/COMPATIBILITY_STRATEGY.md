@@ -59,12 +59,34 @@ a WebKit version from 2020, close to the browser of older firmwares. System func
 that some firmwares lack are optional: BFpilot starts without them and leaves out
 what needs them, such as fast file reservation or temperatures.
 
+## USB drives
+
+BFpilot lists exFAT volumes that the PS5 mounts. If the system does not mount
+a drive, BFpilot cannot display it through the exFAT path. Host tests covered
+17 allocation unit sizes from 512 bytes to 32 MiB using Linux exFAT images.
+The PS5 filesystem driver may accept a different range.
+
+NTFS discovery checks the disk and, where needed, the partition exposed by
+the console. Opening a drive is read-only. **Storage → Overview → Enable writing**
+opens a separate write session for the selected volume. The drive must pass
+checks for identity, supported geometry, folder permissions, a clean journal
+and flush support. Other applications can retain old filesystem data in memory.
+Close WFM and any other tools accessing the disk for the entire session.
+Use **Close NTFS volume** before switching tools or disconnecting the drive.
+
+On PS5 firmware 11.6, a 500 GB NTFS USB drive passed folder creation, uploads,
+rename, readback after reopening, folder copy to console storage and deletion.
+PC tests covered GPT and MBR disks with 512-byte and 4096-byte sectors.
+Keep a backup. A successful test on one drive cannot establish compatibility
+with every enclosure, formatting tool or power-loss scenario.
+
 ## Known limitations
 
-- Archives on a network share cannot be extracted in place. Copy them to the PS5
+- Archives on a network share or NTFS volume cannot be extracted in place. Copy them to the PS5
   first.
-- NTFS USB drives are read-only, and drives locked with BitLocker cannot be opened.
-  Reading them is tested with disk images on a PC, not yet with a real drive.
+- Locked BitLocker volumes cannot be opened. Unsupported NTFS layouts may
+  remain read-only. Use read-only mode for packages and keep the drive attached
+  until installation finishes.
 - A folder merge replaces files individually. An error does not undo replacements
   that already finished. See [temporary files and recovery](PRIVATE_STAGING.md).
 - An extraction batch accepts up to 2,048 local archive files.

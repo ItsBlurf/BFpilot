@@ -4,13 +4,11 @@ A lightweight file manager for PS5. Run one payload and manage files from your
 TV, phone or computer on the same local network.
 
 [**Download**](https://github.com/ItsBlurf/BFpilot/releases) ·
-[Release notes](docs/RELEASE_NOTES_v0.5.0-beta.1.md) ·
+[Release notes](docs/RELEASE_NOTES_v0.5.0.md) ·
 [Documentation](#documentation) ·
 [Report a problem](https://github.com/ItsBlurf/BFpilot/issues/new/choose)
 
-**0.5.0 Beta 1** · Tested on PS5 firmware 11.6 · [Stable version 0.4.4](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.4.4)
-
-[What’s changing in Beta 2](docs/RELEASE_NOTES_v0.5.0-beta.2.md)
+**0.5.0** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
 
 ![BFpilot Files with a folder and a text file selected](docs/images/files.png)
 
@@ -28,7 +26,7 @@ it open between jobs, so I wanted to keep it light.
 If you already use WFM, PLDMGR, PKGMGR or similar payloads, keep the setup
 that works for you. Even if those tools use over 50 MB of RAM together,
 that’s a small amount on a PS5 and unlikely to affect everyday use.
-You can run BFpilot alongside them and enable just the features you need.
+Enable just the features you need. Close other tools using an NTFS drive before writing to it.
 
 ## Quick start
 
@@ -37,6 +35,7 @@ The copy in the repository root is older.
 
 Once BFpilot is running, open it under **Media** on your PS5 or visit
 `http://YOUR_PS5_IP:5905/` in a browser on the same network.
+Use a trusted network. Anyone who can reach BFpilot can manage files without a password.
 
 ## Working with files
 
@@ -57,9 +56,24 @@ under **Settings → Copy and move**.
 - Extract ZIP, RAR, 7z and [other formats](docs/ARCHIVE_EXTRACTION.md), including
   passwords, split archives and several archives in a row.
 - Connect to [SMB, FTP and WebDAV](docs/NETWORK.md) servers.
-- Open NTFS disk images, and read NTFS USB drives.
+- Open NTFS disk images and [NTFS USB drives](#usb-drives).
 - Search all drives, edit text files, view images.
 - Load ELF, BIN and JS payloads and install PKG files.
+
+### USB drives
+
+**Files** shows supported USB drives automatically. After plugging one in,
+wait a few seconds or choose **Refresh**. For exFAT, BFpilot uses the
+drive mounted by the PS5.
+
+**NTFS opens read-only.** To make changes on a supported drive, turn on
+Storage under **Settings → Features**. Back up important files and close
+WFM and other tools using that drive. Choose **Storage → Overview → Enable
+writing** and check the drive shown in the confirmation.
+
+Finish all transfers, clear the selection in Files and choose **Close NTFS
+volume** (under **More** if needed) before unplugging or using another tool.
+Reopening starts read-only. See the [drive checks and limits](docs/COMPATIBILITY_STRATEGY.md#usb-drives).
 
 ## Make it yours
 

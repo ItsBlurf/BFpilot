@@ -73,3 +73,22 @@ fixtures. Other browser tests expect a running PC test server.
 
 The `ps5-*` Make targets run against a real console. Those that write only do so
 with `BF_ALLOW_PS5_WRITE=1`.
+
+### USB checks on Linux
+
+The drive tests use disposable images and loop devices. Run them as root on
+an isolated Linux test machine with a host build. The drive tests need
+`ntfs-3g`, `sfdisk` and a host build with NTFS enabled. The exFAT checks
+need `mkfs.exfat`, `mount.exfat-fuse` and `fsck.exfat`.
+
+- `scripts/host/test_ntfs_drive.py` checks discovery, stale confirmations,
+  read-only defaults, explicit write access, file operations and independent
+  readback on both 512-byte and 4096-byte logical sectors.
+- `scripts/host/test_exfat.py` checks mounted drives, free space, file hashes
+  and progress across allocation unit sizes.
+- `scripts/host/ui_ntfs.py` exercises the browser controls with simulated
+  drive responses. It needs Python Playwright, Chrome and the axe script
+  configured by `scripts/host/ui_harness.py`.
+
+Real drive testing requires a separate, backed-up device. Keep the drive
+connected through cleanup and verify the result after closing and reopening.
