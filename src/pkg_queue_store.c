@@ -13,6 +13,7 @@
 
 #define QUEUE_FILE "current.bin"
 #define QUEUE_TEMP ".current.tmp"
+#define QUEUE_DAMAGED "damaged.bin"
 #define QUEUE_LOCK ".owner"
 #define FRAME_SIZE 16U
 #define ADMISSION_SIZE 36U
@@ -200,6 +201,10 @@ int bfpilot_pkg_queue_load(int directory, bfpilot_pkg_queue_t *queue) {
   }
   if(!rc && !queue->count) rc = -EPROTO;
   return checked_close(fd, rc);
+}
+
+int bfpilot_pkg_queue_set_aside(int directory) {
+  return bfpilot_fs_renameat(directory, QUEUE_FILE, directory, QUEUE_DAMAGED) ? -errno : 0;
 }
 
 static int store_frame(int directory, size_t previous_size, int replace,
