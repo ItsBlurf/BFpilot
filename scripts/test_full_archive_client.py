@@ -7,7 +7,7 @@ project=Path(__file__).resolve().parents[1]
 temporary=Path(tempfile.mkdtemp(prefix='bfpilot-full-client-'))
 endpoint=temporary/'helper.sock';lock=temporary/'helper.lock';binary=temporary/'client'
 subprocess.run(['gcc','-O1','-g','-fsanitize=address,undefined','-I'+str(project/'src'),
- '-DBFPILOT_FULL_ARCHIVE_IDLE_MS=300','-DBFPILOT_FULL_ARCHIVE_SOCKET="'+str(endpoint)+'"','-DBFPILOT_FULL_ARCHIVE_LOCK="'+str(lock)+'"',
+ '-DBFPILOT_FULL_ARCHIVE_IDLE_MS=300','-DBFPILOT_FULL_ARCHIVE_SILENCE_MS=3000','-DBFPILOT_FULL_ARCHIVE_SOCKET="'+str(endpoint)+'"','-DBFPILOT_FULL_ARCHIVE_LOCK="'+str(lock)+'"',
  str(project/'scripts/test_full_archive_client.c'),str(project/'src/full_archive_client.c'),'-o',str(binary)],check=True)
 def frame(kind,identifier,payload=b''):
  return struct.pack('>4sHHIQ',b'B7HP',kind,0,len(payload),identifier)+payload
@@ -26,11 +26,12 @@ def fragmented(client,data):
  for i in range(0,len(data),3):client.sendall(data[i:i+3]);time.sleep(.0001)
 def error(code,message):
  return struct.pack('>II',len(code),len(message))+code+message
-def snapshot(source,destination):
+def snapshot(source,destination,state=2):
  current=b'finished-file'
- return struct.pack('>IIIIQQIII',2,1,0,1,100,73,len(current),0,0)+current+struct.pack('>II',len(source),len(destination))+source+destination
+ return struct.pack('>IIIIQQIII',state,1,0,1,100,73,len(current),0,0)+current+struct.pack('>II',len(source),len(destination))+source+destination
 results=[]
-for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_magic',
+# silent: nothing is reported for several waits, as while volumes are joined.
+for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_magic','silent',
              'stop_delay','stop_timeout','stop_unknown','stop_old_version',
              'idle_after','idle_leftover','idle_busy']:
  if endpoint.exists():endpoint.unlink()
@@ -70,6 +71,9 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
      assert payload[16:29]==b'test-password'
      if case=='busy':fragmented(client,frame(25,identifier,error(b'busy',b'already running')));continue
      fragmented(client,frame(20,identifier))
+     if case=='silent':
+      try:read_frame(client);raise AssertionError('unexpected frame while silent')
+      except (EOFError,socket.timeout):continue
      if case in ['reconnect','mismatch']:
       client.sendall(frame(21,identifier,struct.pack('>QQ',100,2))[:7]);continue
      fragmented(client,frame(21,identifier,struct.pack('>QQ',100,0)))
@@ -84,6 +88,10 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
      except EOFError:pass
     elif kind==14:
      counts['attach']+=1;assert identifier==task
+     if case=='silent':
+      fragmented(client,frame(26,identifier,snapshot(b'/owned/input.zip',b'/owned/private-stage',1 if counts['attach']<3 else 2)))
+      try:read_frame(client);raise AssertionError('unexpected frame while silent')
+      except (EOFError,socket.timeout):continue
      source=b'/owned/input.zip' if case=='reconnect' else b'/unrelated/input.zip'
      fragmented(client,frame(26,identifier,snapshot(source,b'/owned/private-stage')))
      if case=='reconnect':
@@ -99,7 +107,7 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
    finally:client.close()
  thread=threading.Thread(target=server);thread.start()
  start=time.monotonic()
- process=subprocess.run([str(binary),case],capture_output=True,text=True,timeout=15)
+ process=subprocess.run([str(binary),case],capture_output=True,text=True,timeout=30)
  elapsed=time.monotonic()-start
  stop.set();thread.join(5);listener.close();fcntl.flock(lock_file,fcntl.LOCK_UN);lock_file.close()
  if case.startswith('stop_'):
@@ -119,11 +127,12 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
   if not ok:print(json.dumps(results[-1],indent=2),flush=True)
   continue
  expected={ 'success':(0,1),'cancel':(-errno.ECANCELED,1),'no_space':(-errno.ENOSPC,1),'busy':(-errno.EBUSY,1),
-            'reconnect':(0,1),'mismatch':(-errno.EPROTO,0),'wrong_magic':(-errno.EPROTO,1)}[case]
+            'reconnect':(0,1),'silent':(0,1),'mismatch':(-errno.EPROTO,0),'wrong_magic':(-errno.EPROTO,1)}[case]
  pass_=process.returncode==0 and not errors and ('rc=%d quiet=%d'%expected) in process.stdout and counts['extract']==(0 if case=='wrong_magic' else 1)
  if case in ['reconnect','mismatch']:pass_=pass_ and counts['attach']==1
+ if case=='silent':pass_=pass_ and counts['attach']==3
  if case=='busy':pass_=pass_ and counts['ack']==0
- if case in ['success','cancel','no_space','reconnect']:pass_=pass_ and counts['ack']==1
+ if case in ['success','cancel','no_space','reconnect','silent']:pass_=pass_ and counts['ack']==1
  if case in ['success','cancel','no_space']:pass_=pass_ and 'decoder=50/100' in process.stdout
  if case=='reconnect':pass_=pass_ and 'decoder=73/100' in process.stdout
  results.append({'case':case,'pass':pass_,'counts':counts,'stdout':process.stdout,'stderr':process.stderr,'serverErrors':errors})

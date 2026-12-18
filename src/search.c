@@ -25,6 +25,7 @@
 #include <fcntl.h>
 
 #include "diag.h"
+#include "log_limit.h"
 #include "path_ops.h"
 #include "paths.h"
 #include "websrv.h"
@@ -169,6 +170,7 @@ search_diag_log(const char *fmt, ...) {
     line[n++] = '\n';
     line[n] = 0;
   }
+  bfpilot_log_limit(BFPILOT_SEARCH_CRAWL_LOG);
   int fd = open(BFPILOT_SEARCH_CRAWL_LOG, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600);
   if(fd < 0) return;
   struct stat st;

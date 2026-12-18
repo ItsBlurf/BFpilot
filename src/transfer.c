@@ -1471,6 +1471,14 @@ static int dav_revision_valid(const char *revision) {
 #include "copy_plan.inc"
 #include "remote_jobs.inc"
 
+/* Not every drive format supports this, so a failure only goes to the log. */
+static void sync_folder(const char *path) {
+  int fd = open(path, O_RDONLY | O_DIRECTORY);
+  int error = fd < 0 || fsync(fd) ? errno : 0;
+  if(fd >= 0) (void)close(fd);
+  if(error) bfpilot_log("folder sync errno=%d path=%s", error, path);
+}
+
 /* First check the whole source without deleting anything. Recheck each
  * entry at removal too, in case a writer raced the verification walk. */
 static int finish_local_move(const char *src, dev_t dev, struct remote_manifest *move) {
@@ -1820,6 +1828,10 @@ copy_worker(void *arg) {
               staging_dst, final_dst, merge_existing_dir, final_exists);
   bfpilot_search_mark_stale(a->is_move ? "move" : "copy");
   if(!a->is_move) return finish_local_job(a, 0, NULL);
+
+  /* The source goes next, so the new name has to survive a power loss. */
+  if(merge_existing_dir) sync_folder(final_dst);
+  sync_folder(a->dst);
 
   rc = finish_local_move(a->src, src_st.st_dev, &moved);
   remote_manifest_free(&moved);
@@ -6298,10 +6310,17 @@ check_free_space_for_bytes(const char *path, unsigned long long required,
 }
 
 
+/* Reads the rest of a refused body so the connection can be used again. A long
+ * one is not worth the wait: the connection ends instead. */
+#define DRAIN_LIMIT (1024 * 1024)
 static void
 drain_body(int fd, size_t already_read, size_t content_size) {
   char buf[8192];
   size_t remaining = content_size > already_read ? content_size - already_read : 0;
+  if(remaining > DRAIN_LIMIT) {
+    websrv_conn_set_keep_alive(0);
+    return;
+  }
   while(remaining > 0) {
     size_t want = remaining < sizeof(buf) ? remaining : sizeof(buf);
     ssize_t n = recv(fd, buf, want, 0);
@@ -6312,6 +6331,7 @@ drain_body(int fd, size_t already_read, size_t content_size) {
     if(n == 0) break;
     remaining -= (size_t)n;
   }
+  if(remaining) websrv_conn_set_keep_alive(0);
 }
 
 
@@ -6332,6 +6352,11 @@ sync_writeback_checkpoint(int fd, unsigned long long *bytes_since_sync,
 }
 
 
+/* How long an upload may receive nothing before it fails. Wi-Fi links to
+ * the console can pause for well over 8 s; TCP's own retry back-off after
+ * a loss alone can exceed that. */
+#define UPLOAD_IDLE_TIMEOUT_S 30
+
 #include "remote_upload.inc"
 
 static void local_upload_fail(const char *id, const char *stage, int failure_errno,
@@ -6351,11 +6376,6 @@ static void local_upload_fail(const char *id, const char *stage, int failure_err
   errno = failure_errno;
   job_end(-1, error);
 }
-
-/* How long an upload may receive nothing before it fails. Wi-Fi links to
- * the console can pause for well over 8 s; TCP's own retry back-off after
- * a loss alone can exceed that. */
-#define UPLOAD_IDLE_TIMEOUT_S 30
 
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
 struct ntfs_upload_body {
@@ -6724,9 +6744,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   if(target_rc) {
     const char *message = target_rc == -EEXIST ? "destination already exists" : strerror(-target_rc);
     upload_receipt_finish(upload_id, UPLOAD_FAILED, message);
-    /* Reading a large refused body would keep the sender busy for nothing. */
-    if(content_size > 1024 * 1024) websrv_conn_set_keep_alive(0);
-    else drain_body(req->fd, initial_size, content_size);
+    drain_body(req->fd, initial_size, content_size);
     return serve_error(req, target_rc == -EEXIST ? 409 : 500, message);
   }
   if(!job_begin("upload")) {

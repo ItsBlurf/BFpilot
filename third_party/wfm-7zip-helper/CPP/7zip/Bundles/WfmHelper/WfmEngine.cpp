@@ -1059,6 +1059,29 @@ static HRESULT OpenWithRegisteredFormats(CCodecs &codecs,
 }
 
 #include "../../../../../../src/rar/bridge.hpp"
+/* A handler that meets a damaged header lists what came before it and reports
+   success. Only these flags tell that the rest of the archive is missing. */
+static bool ArchiveIsIncomplete(IInArchive *archive, const char *source,
+    UInt64 sourceSize)
+{
+  NWindows::NCOM::CPropVariant prop;
+  if (archive->GetArchiveProperty(kpidErrorFlags, &prop) != S_OK ||
+      prop.vt != VT_UI4)
+    return false;
+  const UInt32 flags = prop.ulVal & (kpv_ErrorFlags_HeadersError |
+      kpv_ErrorFlags_EncryptedHeadersError | kpv_ErrorFlags_UnexpectedEnd |
+      kpv_ErrorFlags_DataError | kpv_ErrorFlags_CrcError);
+  if (flags == kpv_ErrorFlags_UnexpectedEnd && EndsWithNoCase(source, ".tar"))
+  {
+    /* Some programs leave out the two empty blocks at the end of a TAR. It is
+       complete when nothing follows the last file. */
+    NWindows::NCOM::CPropVariant size;
+    if (archive->GetArchiveProperty(kpidPhySize, &size) == S_OK &&
+        size.vt == VT_UI8 && size.uhVal.QuadPart == sourceSize)
+      return false;
+  }
+  return flags != 0;
+}
 
 int WfmEngineExtract(const char *source, const char *destination,
     const char *password, bool overwrite,
@@ -1236,7 +1259,9 @@ int WfmEngineExtract(const char *source, const char *destination,
       return WFM_ENGINE_OVERWRITE_REQUIRED;
     }
     perf.BeginExtract();
+    bool incomplete = ArchiveIsIncomplete(archive, source, packSize);
     result = archive->Extract(NULL, (UInt32)(Int32)-1, false, extractCallback);
+    incomplete = ArchiveIsIncomplete(archive, source, packSize) || incomplete;
     archive->Close();
     if (extractSpec->CurrentStreamNoSpace()) extractSpec->NoSpace = true;
     const bool canceled = IsCanceled(callbacks);
@@ -1244,7 +1269,7 @@ int WfmEngineExtract(const char *source, const char *destination,
         extractSpec->OverwriteRequired || extractSpec->NoSpace ||
         extractSpec->IoError ||
         (extractSpec->PasswordRequested && !password[0]) || result != S_OK ||
-        extractSpec->OperationResult != NArchive::NExtract::NOperationResult::kOK;
+        incomplete || extractSpec->OperationResult != NArchive::NExtract::NOperationResult::kOK;
     if (extractionFailed) extractSpec->AbortCurrentOutput();
     if (canceled) return WFM_ENGINE_CANCELED;
     if (extractSpec->UnsafePath)
@@ -1272,6 +1297,13 @@ int WfmEngineExtract(const char *source, const char *destination,
     {
       SetMessage(message, messageSize, "Archive password is required");
       return WFM_ENGINE_PASSWORD_REQUIRED;
+    }
+    if (result == S_OK && incomplete && extractSpec->OperationResult ==
+        NArchive::NExtract::NOperationResult::kOK)
+    {
+      SetMessage(message, messageSize,
+          "Archive is damaged or incomplete. Some files are missing");
+      return WFM_ENGINE_DATA_ERROR;
     }
     if (result != S_OK || extractSpec->OperationResult !=
         NArchive::NExtract::NOperationResult::kOK)
