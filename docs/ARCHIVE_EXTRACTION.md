@@ -49,10 +49,18 @@ Automatic mode uses the full archive service, with read-ahead and two 4 MiB outp
 buffers. The decoder chooses its thread count and reports
 `threadMode: decoder-default`. With `threads=1..8`, the same service passes
 the requested limit to rars for RAR or to 7-Zip for 7z. The actual number of
-threads depends on the compression method. Integrated ZIP decoding uses one thread.
+threads depends on the compression method. RAR5 and RAR7 can decode blocks
+in parallel in single-volume archives with dictionaries up to 256 MiB.
+For multipart, legacy and larger dictionaries, BFpilot keeps the 768 MiB
+decoder workspace limit, which can force serial decoding. The maximum
+declared dictionary is 4 GiB. A file can still exceed the workspace limit.
+The reader checks up to 250,000 output entries, 128 MiB of headers per
+volume and 65,536 volumes, and rejects unsafe paths.
+Integrated ZIP decoding uses one thread.
 
 The 7z service checks file counts and expansion before extracting, including
-split archives. ZIP directory checks run before automatic extraction. The integrated ZIP decoder uses 4 MiB input and 16 MiB output buffers
+split archives. ZIP directory checks run before automatic extraction.
+The integrated ZIP decoder uses 4 MiB input and 16 MiB output buffers
 and flushes output every 256 MiB during large members.
 
 ## Batch API

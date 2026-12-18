@@ -173,18 +173,38 @@ fn extract(
     free: u64,
 ) -> rars::Result<()> {
     let password = (!secret.is_empty()).then_some(secret);
-    let opts = Options::with_optional_password(password)
+    let mut opts = Options::with_optional_password(password)
         .with_threads(threads)
         .with_rar50_decode_workers(threads)
         .with_strict_member_sizes(true)
         .with_max_header_count(MAX_ITEMS + 16)
         .with_max_header_bytes(128 << 20)
         .with_max_reader_workspace_bytes(768 << 20)
-        .with_max_rar50_dictionary_bytes(512 << 20)
+        .with_max_rar50_dictionary_bytes(4u64 << 30)
         .with_max_total_output_bytes(free);
     let arc = volume(job, first, opts)?.ok_or_else(|| job.fail(MISSING))?;
     if arc.is_first_volume() == Some(false) {
         return Err(job.fail(MISSING).into());
+    }
+    // rars deliberately serializes block decoding under its aggregate
+    // workspace quota. For a single RAR5/7 volume we can inspect *all*
+    // dictionaries first. Bound those and the parallel queue separately.
+    // Keep the aggregate quota for legacy, multipart and large dictionaries.
+    if let Archive::Rar50Plus(v) = &arc {
+        if !arc.is_volume() && threads > 1 {
+            let mut max_dictionary = 0;
+            for item in v
+                .files()
+                .filter(|f| !f.is_stored() && !f.is_directory() && !f.is_redirection())
+            {
+                max_dictionary =
+                    max_dictionary.max(item.decoded_compression_info()?.dictionary_size);
+            }
+            if max_dictionary <= 256 << 20 {
+                opts.rar50_dictionary_size_limit = Some(256 << 20);
+                opts.max_reader_workspace_bytes = None;
+            }
+        }
     }
     let encoding = arc.detect_legacy_name_encoding();
     let mut total = 0u64;
@@ -215,7 +235,11 @@ fn extract(
         }
         index += 1;
         if index >= MAX_VOLUMES {
-            return Some(Err(job.fail(DATA).into()));
+            return if next == Some(true) {
+                Some(Err(job.fail(DATA).into()))
+            } else {
+                None
+            };
         }
         let path = match arc.volume_naming() {
             rars::volume_name::VolumeNaming::Part => {
