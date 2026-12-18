@@ -34,6 +34,8 @@ def read(name):
 
 
 put("a.sav", b"old")
+put("set.part01.rar", b"part1")
+put("set.part02.rar", b"part2")
 put("pack.zip", b"PK\x05\x06" + bytes(18))
 pw, browser, page, errors = session(VIEWPORTS[1])
 asked, answers = [], []
@@ -70,6 +72,13 @@ try:
     page.wait_for_timeout(400)
     check(page.is_visible("#archive-overlay") and "pack.zip" in page.inner_text("#archive-selection"),
           "opening an archive shows the extract dialog")
+    page.click("#archive-close")
+    page.dblclick("#list .file-row:has-text('set.part02.rar') .name")
+    page.wait_for_selector("#archive-overlay", state="visible")
+    check("set.part02.rar" in page.inner_text("#archive-selection"), "open a later part")
+    page.click("#archive-close")
+    page.evaluate("() => extractArchives(state.entries.filter(e => e.name.startsWith('set.part')))")
+    check(page.evaluate("archiveSelection.length") == 1, "related RAR parts queue only once")
     page.click("#archive-close")
     # Several items run as one job on the console, with a question per taken name.
     put("sub-a", b"1")

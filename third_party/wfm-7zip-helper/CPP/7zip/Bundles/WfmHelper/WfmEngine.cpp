@@ -1070,13 +1070,20 @@ int WfmEngineExtract(const char *source, const char *destination,
   {
     if (IsRarSource(source))
       return ExtractRar(source, destination, password, overwrite, callbacks, message, messageSize);
+    AString firstPart(source);
+    const int splitStatus=SplitStart(firstPart,callbacks);
+    if (splitStatus!=WFM_ENGINE_OK) {
+      SetMessage(message,messageSize,"Missing or invalid split archive volume");
+      return splitStatus;
+    }
+    source=firstPart.Ptr();
     const bool splitContainer = EndsWithNoCase(source, ".001");
     if (splitContainer)
     {
       AString next(source);
       next.ReplaceOneCharAtPos(next.Len() - 1, '2');
       struct stat volumeStat;
-      if (stat(next.Ptr(), &volumeStat) != 0)
+      if (lstat(next.Ptr(), &volumeStat) != 0 || !S_ISREG(volumeStat.st_mode))
       {
         const char *base = strrchr(next.Ptr(), '/');
         SetMessage(message, messageSize, base ? base + 1 : next.Ptr());

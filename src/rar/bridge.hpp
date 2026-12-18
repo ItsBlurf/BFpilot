@@ -56,8 +56,35 @@ extern "C" int bf_rar_input(uintptr_t context, const char *leaf) {
   if (!*leaf || !strcmp(leaf,".") || !strcmp(leaf,"..") || strchr(leaf,'/') ||
       strchr(leaf,'\\') || strlen(leaf)>255) return -WFM_ENGINE_UNSAFE_PATH;
   struct stat before, after;
-  if (fstatat(job.inputDir, leaf, &before, AT_SYMLINK_NOFOLLOW))
-    return errno == ENOENT ? -WFM_ENGINE_MISSING_VOLUME : -WFM_ENGINE_IO_ERROR;
+  char matched[256] = {};
+  if (fstatat(job.inputDir, leaf, &before, AT_SYMLINK_NOFOLLOW)) {
+    if (errno != ENOENT) return -WFM_ENGINE_IO_ERROR;
+    // A set copied from Windows may mix .RAR with .rar. Avoid scanning
+    // on the normal path, and never guess when two names match.
+    int scan=openat(job.inputDir,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    if (scan<0) return -WFM_ENGINE_IO_ERROR;
+    DIR *dir=fdopendir(scan);
+    if (!dir) { close(scan); return -WFM_ENGINE_IO_ERROR; }
+    int error=0;
+    for (unsigned n=0;;++n) {
+      errno=0;
+      const dirent *entry=readdir(dir);
+      if (!entry) { if (errno) error=WFM_ENGINE_IO_ERROR; break; }
+      if (n>=8192 || IsCanceled(job.cb)) {
+        error=n>=8192 ? WFM_ENGINE_MISSING_VOLUME : WFM_ENGINE_CANCELED;
+        break;
+      }
+      if (strcasecmp(entry->d_name,leaf)) continue;
+      if (*matched || strlen(entry->d_name)>=sizeof(matched)) {
+        error=WFM_ENGINE_UNSAFE_PATH; break;
+      }
+      strcpy(matched,entry->d_name);
+    }
+    if (closedir(dir) || error) return -(error ? error : WFM_ENGINE_IO_ERROR);
+    if (!*matched) return -WFM_ENGINE_MISSING_VOLUME;
+    leaf=matched;
+    if (fstatat(job.inputDir,leaf,&before,AT_SYMLINK_NOFOLLOW)) return -WFM_ENGINE_IO_ERROR;
+  }
   if (!S_ISREG(before.st_mode) || before.st_dev != job.device)
     return -WFM_ENGINE_UNSAFE_PATH;
   int fd=openat(job.inputDir, leaf, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
@@ -135,17 +162,51 @@ extern "C" int bf_rar_write(uintptr_t context, const void *data, size_t size) {
   return WFM_ENGINE_OK;
 }
 
-static bool IsRarSource(const char *path) {
-  if (EndsWithNoCase(path,".001")) return false; // let the split handler join first
-  const char *dot=strrchr(path,'.');
-  if (EndsWithNoCase(path,".rar") || (dot && strlen(dot)==4 &&
-      (dot[1]=='r'||dot[1]=='R') && strspn(dot+2,"0123456789")==2)) return true;
+// A file named .001 can be a byte-split stream (only .001 has a
+// signature), or an actual RAR set (each volume has a signature).
+static bool HasRarSignature(const char *path) {
   WfmScopedFd fd(open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK));
   unsigned char head[8];
   struct stat st;
   return fd.Get()>=0 && !fstat(fd.Get(),&st) && S_ISREG(st.st_mode) &&
       read(fd.Get(),head,sizeof head)==sizeof head &&
       ((!memcmp(head,"Rar!\x1a\x07",6) && head[6]<=1) || !memcmp(head,"RE~^",4));
+}
+
+static bool IsRarSource(const char *path) {
+  const char *dot=strrchr(path,'.');
+  if (EndsWithNoCase(path,".rar") || EndsWithNoCase(path,".cbr") ||
+      EndsWithNoCase(path,".exe") || EndsWithNoCase(path,".sfx") ||
+      (dot && strlen(dot)==4 && (dot[1]=='r' || dot[1]=='R') &&
+      strspn(dot+2,"0123456789")==2)) return true;
+  if (!HasRarSignature(path)) return false;
+  if (!EndsWithNoCase(path,".001")) return true;
+  AString second(path);
+  second.ReplaceOneCharAtPos(second.Len()-1,'2');
+  return HasRarSignature(second.Ptr());
+}
+
+// Raw split files have no volume headers. Only join a contiguous set in
+// the same directory, and require the chosen part to belong to it.
+static int SplitStart(AString &path,const WfmEngineCallbacks *callbacks) {
+  const char *dot=strrchr(path.Ptr(),'.');
+  if (!dot || strlen(dot)!=4 || strspn(dot+1,"0123456789")!=3) return WFM_ENGINE_OK;
+  const int part=atoi(dot+1);
+  if (part<=1) return WFM_ENGINE_OK;
+  struct stat chosen;
+  if (lstat(path.Ptr(),&chosen)!=0 || !S_ISREG(chosen.st_mode)) return WFM_ENGINE_UNSAFE_PATH;
+  const unsigned offset=path.Len()-3;
+  for (int i=part-1;i>=1;--i) {
+    if (IsCanceled(callbacks)) return WFM_ENGINE_CANCELED;
+    path.ReplaceOneCharAtPos(offset,'0'+i/100);
+    path.ReplaceOneCharAtPos(offset+1,'0'+i/10%10);
+    path.ReplaceOneCharAtPos(offset+2,'0'+i%10);
+    struct stat st;
+    if (lstat(path.Ptr(),&st)!=0)
+      return errno==ENOENT ? WFM_ENGINE_MISSING_VOLUME : WFM_ENGINE_IO_ERROR;
+    if (!S_ISREG(st.st_mode) || chosen.st_dev!=st.st_dev) return WFM_ENGINE_UNSAFE_PATH;
+  }
+  return WFM_ENGINE_OK;
 }
 
 static int ExtractRar(const char *source,const char *destination,const char *password,

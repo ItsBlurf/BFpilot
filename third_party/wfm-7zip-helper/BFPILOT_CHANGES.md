@@ -7,7 +7,7 @@ the corresponding helper source/build scripts and applicable notices.
 
 The helper is built separately and embedded in BFpilot's single distributed ELF.
 It starts on demand with a BFpilot-owned process, lock, Unix socket and framed
-protocol identity (BF7Z/1 26.03-2-bf4). It never kills or replaces another daemon.
+protocol identity (BF7Z/1 26.03-2-bf5). It never kills or replaces another daemon.
 PS5 filesystem at-calls use BFpilot's checked syscall adapter. The build enables
 C++ exceptions explicitly and uses the workspace SDK wrappers and response-file
 linking. Source dependencies are tracked. TAR.ZST/TZST compound expansion is
@@ -35,3 +35,7 @@ restricted RAR decoders from this helper. EngineObjects.mk and both build
 files now link BFpilot's Rust reader. WfmEngine.cpp routes RAR volumes to
 the same checked output streams, and Main.cpp sets a decoder stack size.
 The original third-party notices describe the upstream version.
+
+Later on 18 December, the bf5 service added first-volume discovery for
+RAR and raw byte splits. WfmEngine.cpp checks directory identities during
+descent and routes self-extracting RAR files to the reader as data.

@@ -23,7 +23,20 @@ assert(pathOps.includes('bfpilot_path_resolve_ci'), '#8 resolve_ci helper')
 assert(transfer.includes('path_for_list') || transfer.includes('bfpilot_path_resolve_ci'), '#8 list uses resolve')
 
 // #9 extract 7z
-assert(html.includes("endsWith('.7z')"), '#9 7z in isArchiveName')
+const archiveFunctions = html.slice(html.indexOf('function isArchiveName('), html.indexOf('function dateLocale('))
+const {isArchiveName, archiveStem, archiveSets} = new Function('entryPath',
+  archiveFunctions + '\nreturn {isArchiveName, archiveStem, archiveSets}')((entry) => entry.path)
+for (const name of ['a.7z', 'a.7z.001', 'a.part02.rar', 'a.PART002.RAR',
+                    'a.r00', 'a.s01', 'a.cbr', 'a.exe', 'a.sfx', 'a.rar.002']) {
+  assert(isArchiveName(name), name)
+  assert.equal(archiveStem(name), 'a', name)
+}
+for (const name of ['a.rev', 'a.bin', 'a.elf', 'a.txt']) assert(!isArchiveName(name), name)
+const selection = ['a/game.part02.rar','a/game.part01.rar','b/game.part01.rar',
+                   'b/old.rar','b/old.r00','b/old.r01','a/c.rar.001','a/c.rar.002',
+                   'a/file1.rar','a/file2.rar'].map(path => ({path, name:path.split('/')[1]}))
+assert.deepEqual(archiveSets(selection).map(e => e.path),
+  ['a/game.part02.rar','b/game.part01.rar','b/old.rar','a/c.rar.001','a/file1.rar','a/file2.rar'])
 assert(html.includes('extractSelected'), '#9 extractSelected')
 assert(html.includes('id="extract"'), '#9 Extract button')
 

@@ -4,6 +4,9 @@
 
 [Release notes and changes since 0.4.4](docs/RELEASE_NOTES_v0.5.0.md)
 
+- Find the first RAR volume when a later part is selected. Group standard
+  volume sets in Files, support RAR-based comics and read RAR self-extractors
+  without running them. Exclude the historical ELF from source archives.
 - Use rars for automatic and manual RAR extraction, including encrypted and
   split volumes. Scale RAR5 and RAR7 block workers with output size. Keep all
   decoders inside the single download.

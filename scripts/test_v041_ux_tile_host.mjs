@@ -138,7 +138,9 @@ assert(html.includes("lower.endsWith('.shn')") && transfer.includes('".shn"'),
 assert(html.includes("row.addEventListener('dblclick'") &&
        html.includes('openPath(next)'), '#7')
 assert(pathOps.includes('bfpilot_path_resolve_ci'), '#8')
-assert(html.includes("endsWith('.7z')"), '#9')
+const recognizeArchive = new Function(html.slice(html.indexOf('function isArchiveName('),
+  html.indexOf('function archiveStem(')) + '\nreturn isArchiveName')()
+assert(recognizeArchive('test.7z') && recognizeArchive('test.7Z.001'), '#9')
 assert(transfer.includes('chmod_request') || transfer.includes('/api/fs/chmod'), '#10')
 assert(html.includes('chmodSelected') || html.includes('id="chmod"'), '#10 ui')
 assert(html.includes('row-checkbox') && html.includes('select-all-checkbox'), '#11')

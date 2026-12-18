@@ -3,3 +3,6 @@
 *.elf binary
 third_party/cacert/cacert.pem -text
 third_party/cacert/cacert.pem.sha256 -text
+# The October binary and checksum are historical. Ship the tested assets separately.
+/bfpilot.elf export-ignore
+/SHA256SUMS export-ignore

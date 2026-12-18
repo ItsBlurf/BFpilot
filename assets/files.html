@@ -2856,30 +2856,39 @@
 
     function isArchiveName(name) {
       const lower = String(name || '').toLowerCase();
-      return lower.endsWith('.zip') ||
-        lower.endsWith('.rar') ||
-        lower.endsWith('.7z') ||
-        lower.endsWith('.7z.001') ||
-        /\.part\d+\.rar$/.test(lower) ||
-        /\.r\d\d$/.test(lower) ||
-        /\.(?:001|zipx|tar|gz|gzip|tgz|tpz|bz2|bzip2|tbz|tbz2|xz|txz|zst|tzst|z|taz|lzma|pmd|arj|cpio|lzh|lha|cab|xar|xip)$/.test(lower);
+      return /\.(?:zip|zipx|rar|cbr|exe|sfx|7z|tar|gz|gzip|tgz|tpz|bz2|bzip2|tbz|tbz2|xz|txz|zst|tzst|z|taz|lzma|pmd|arj|cpio|lzh|lha|cab|xar|xip)$/.test(lower) ||
+        /\.[r-y]\d\d$/.test(lower) || /\.(?!000)\d{3}$/.test(lower);
     }
 
     function archiveStem(name) {
-      let stem = String(name || 'archive');
-      const lower = stem.toLowerCase();
-      if (lower.endsWith('.7z.001')) return stem.slice(0, -7);
-      if (lower.endsWith('.zip.001')) return stem.slice(0, -8);
-      if (lower.endsWith('.001')) return stem.slice(0, -4);
-      if (lower.endsWith('.part1.rar')) return stem.slice(0, -10);
-      if (/\.part\d+\.rar$/i.test(stem)) {
-        return stem.replace(/\.part\d+\.rar$/i, '');
-      }
-      if (/\.tar\.(?:gz|bz2|xz|zst)$/i.test(stem)) return stem.replace(/\.tar\.(?:gz|bz2|xz|zst)$/i, '');
-      if (/\.(?:zip|zipx|rar|7z|tar|gz|gzip|tgz|tpz|bz2|bzip2|tbz|tbz2|xz|txz|zst|tzst|z|taz|lzma|pmd|arj|cpio|lzh|lha|cab|xar|xip)$/i.test(stem))
-        return stem.replace(/\.[^.]+$/, '');
-      if (/\.r\d\d$/i.test(stem)) return stem.replace(/\.r\d\d$/i, '');
+      const stem = String(name || 'archive');
+      if (/\.part\d+\.(rar|exe|sfx)$/i.test(stem))
+        return stem.replace(/\.part\d+\.(rar|exe|sfx)$/i, '');
+      if (/\.\d{3}$/.test(stem))
+        return stem.replace(/(?:\.(?:rar|zip|7z))?\.\d{3}$/i, '');
+      if (/\.tar\.(?:gz|bz2|xz|zst)$/i.test(stem)) return stem.replace(/\.tar\.[^.]+$/i, '');
+      if (isArchiveName(stem)) return stem.replace(/\.[^.]+$/, '');
       return stem;
+    }
+
+    // Fold conventional volume names in the same directory. Other numbered
+    // files (e.g. backup1.rar and backup2.rar) can be independent archives.
+    function archiveSets(entries) {
+      const grouped = new Map();
+      for (const entry of entries) {
+        const name = entry.name;
+        const path = entryPath(entry);
+        const dir = path.slice(0, path.lastIndexOf('/') + 1);
+        let key = path;
+        if (/\.part\d+\.(?:rar|exe|sfx)$/i.test(name))
+          key = dir + archiveStem(name) + '\0part';
+        else if (/\.(?:rar|[r-y]\d\d)$/i.test(name))
+          key = dir + archiveStem(name) + '\0rar';
+        else if (/\.\d{3}$/.test(name))
+          key = path.slice(0, -3) + '\0split';
+        if (!grouped.has(key)) grouped.set(key, entry);
+      }
+      return Array.from(grouped.values());
     }
 
     /* Dates follow the chosen language; Arabic keeps the English form. */
@@ -4893,6 +4902,7 @@
         toast(formatText('Copy archives to local storage before extracting.'), 'err');
         return;
       }
+      entries = archiveSets(entries);
       archiveSelection = entries.map(entry => ({ name: entry.name, path: entryPath(entry) }));
       archiveReturnFocus = document.activeElement;
       el('archive-title').textContent = formatText('Extract archives');

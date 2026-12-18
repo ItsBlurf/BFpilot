@@ -31,7 +31,8 @@ Enable just the features you need. Close other tools using an NTFS drive before 
 ## Quick start
 
 Download `bfpilot.elf` from the **Assets** of your chosen [release](https://github.com/ItsBlurf/BFpilot/releases).
-The copy in the repository root is older.
+The file and checksum at the root of this repository are from October 2026.
+That file also reports 0.5.0. Use the release assets for the current build.
 
 Once BFpilot is running, open it under **Media** on your PS5 or visit
 `http://YOUR_PS5_IP:5905/` in a browser on the same network.

@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     os::fd::FromRawFd,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicI32, Ordering},
         Arc,
@@ -149,25 +149,147 @@ fn volume(job: &Arc<Job>, leaf: &Path, options: Options<'_>) -> rars::Result<Opt
     Ok(Some(arc))
 }
 
-// Preserve the digit width and spelling of the user's first volume,
-// including disk_0.rar, disk.001.rar and uppercase .PART01.RAR.
-// The caller supplies just a basename. Never source a path from metadata.
-fn numbered(first: &Path, index: usize) -> Option<std::path::PathBuf> {
-    let stem = first.file_stem()?.to_str()?;
-    let prefix = stem.trim_end_matches(|c: char| c.is_ascii_digit());
-    let digits = &stem[prefix.len()..];
-    let base: usize = digits.parse().ok()?;
-    if base > 1 {
-        return None;
+// Numeric suffixes may be before the extension (part02.rar, disk_1.rar)
+// or after it (disk.rar.002). Only sibling basenames may be generated.
+struct Series<'a> {
+    prefix: &'a str,
+    suffix: &'a str,
+    number: usize,
+    width: usize,
+}
+impl<'a> Series<'a> {
+    fn parse(leaf: &'a Path) -> Option<Self> {
+        let name = leaf.file_name()?.to_str()?;
+        let end = if name.ends_with(|c: char| c.is_ascii_digit()) {
+            name.len()
+        } else {
+            name.rfind('.')?
+        };
+        let prefix = name[..end].trim_end_matches(|c: char| c.is_ascii_digit());
+        let digits = &name[prefix.len()..end];
+        let number = digits.parse().ok()?;
+        Some(Self {
+            prefix,
+            suffix: &name[end..],
+            number,
+            width: digits.len(),
+        })
     }
-    let number = base.checked_add(index)?;
-    let suffix = first.extension()?.to_str()?;
-    Some(format!("{prefix}{number:0width$}.{suffix}", width = digits.len()).into())
+
+    fn path(&self, number: usize, width: usize) -> PathBuf {
+        let extension = if number > self.number
+            && (self.suffix.eq_ignore_ascii_case(".exe")
+                || self.suffix.eq_ignore_ascii_case(".sfx"))
+        {
+            ".rar"
+        } else {
+            self.suffix
+        };
+        format!("{}{:0width$}{}", self.prefix, number, extension).into()
+    }
+}
+
+fn next_name(arc: &Archive, first: &Path, index: usize) -> Option<PathBuf> {
+    if arc.volume_naming() == rars::volume_name::VolumeNaming::Part {
+        if let Some(series) = Series::parse(first) {
+            if series.number <= 1 {
+                return Some(series.path(series.number + index, series.width));
+            }
+        }
+    }
+    arc.volume_path(first, index)
+}
+
+// Validate the selected volume first. In particular a standalone file named
+// "backup2.rar" must never be redirected to a different, nearby archive.
+fn first_volume(
+    job: &Arc<Job>,
+    selected: &Path,
+    opts: Options<'_>,
+) -> rars::Result<(PathBuf, Archive)> {
+    let part = volume(job, selected, opts)?.ok_or_else(|| job.fail(MISSING))?;
+    if !part.is_volume() || part.is_first_volume() == Some(true) {
+        return Ok((selected.to_owned(), part));
+    }
+    let mut candidates = Vec::new();
+    let mut add = |path: PathBuf| {
+        if path != selected && !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    };
+    let ext = selected
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .as_bytes();
+    if ext.len() == 3
+        && matches!(ext[0].to_ascii_lowercase(), b'r'..=b'z')
+        && ext[1..].iter().all(u8::is_ascii_digit)
+    {
+        for suffix in ["rar", "RAR", "exe", "EXE", "sfx"] {
+            add(selected.with_extension(suffix));
+        }
+    } else if let Some(series) = Series::parse(selected) {
+        // Header volume numbers are zero based. Some older headers only
+        // tell us a member started in a preceding volume.
+        if part.is_first_volume().is_none() && series.number <= 1 {
+            return Ok((selected.to_owned(), part));
+        }
+        for base in [1, 0] {
+            if series.number <= base {
+                continue;
+            }
+            let distance = series.number - base;
+            if distance >= MAX_VOLUMES || part.volume_index().is_some_and(|n| n != distance as u64)
+            {
+                continue;
+            }
+            // On reaching part10 the first file could be part1 or part01.
+            // There are at most five significant digits in a supported set.
+            // Preserve a longer explicit zero pad without probing every width.
+            let min_width = if series.width > 6 { series.width } else { 1 };
+            for width in (min_width..=series.width).rev() {
+                if series.path(series.number, width) != selected {
+                    continue;
+                }
+                let first = series.path(base, width);
+                add(first.clone());
+                if series.suffix.eq_ignore_ascii_case(".rar") {
+                    add(first.with_extension("exe"));
+                    add(first.with_extension("sfx"));
+                }
+            }
+        }
+    } else if part.is_first_volume().is_none() {
+        return Ok((selected.to_owned(), part));
+    }
+    let expected = part.volume_index();
+    drop(part);
+    for path in candidates {
+        let Some(first) = volume(job, &path, opts)? else {
+            continue;
+        };
+        if !first.is_volume()
+            || first.is_first_volume() == Some(false)
+            || first.has_next_volume() == Some(false)
+        {
+            continue;
+        }
+        if let Some(index) = expected {
+            if next_name(&first, &path, index as usize)
+                .is_none_or(|p| !p.as_os_str().eq_ignore_ascii_case(selected.as_os_str()))
+            {
+                continue;
+            }
+        }
+        return Ok((path, first));
+    }
+    Err(job.fail(MISSING).into())
 }
 
 fn extract(
     job: &Arc<Job>,
-    first: &Path,
+    selected: &Path,
     secret: &[u8],
     threads: usize,
     free: u64,
@@ -176,16 +298,17 @@ fn extract(
     let mut opts = Options::with_optional_password(password)
         .with_threads(threads)
         .with_rar50_decode_workers(0)
+        // Legacy RAR3 filters run in rars' instruction-bounded, no-I/O
+        // interpreter. No native program from the archive is launched.
+        .with_rar3_vm_programs(true)
         .with_strict_member_sizes(true)
         .with_max_header_count(MAX_ITEMS + 16)
         .with_max_header_bytes(128 << 20)
         .with_max_reader_workspace_bytes(768 << 20)
         .with_max_rar50_dictionary_bytes(4u64 << 30)
         .with_max_total_output_bytes(free);
-    let arc = volume(job, first, opts)?.ok_or_else(|| job.fail(MISSING))?;
-    if arc.is_first_volume() == Some(false) {
-        return Err(job.fail(MISSING).into());
-    }
+    let (first, arc) = first_volume(job, selected, opts)?;
+    let mut reached_selected = first == selected;
     let encoding = arc.detect_legacy_name_encoding();
     let mut total = 0u64;
     let mut large = false;
@@ -246,12 +369,7 @@ fn extract(
                 None
             };
         }
-        let path = match arc.volume_naming() {
-            rars::volume_name::VolumeNaming::Part => {
-                numbered(first, index).or_else(|| arc.volume_path(first, index))
-            }
-            _ => arc.volume_path(first, index),
-        };
+        let path = next_name(&arc, &first, index);
         let Some(path) = path else {
             return if next == Some(true) {
                 Some(Err(job.fail(MISSING).into()))
@@ -263,6 +381,9 @@ fn extract(
             Ok(Some(value)) => {
                 if value.volume_index().is_some_and(|n| n != index as u64) {
                     return Some(Err(job.fail(MISSING).into()));
+                }
+                if path.as_os_str().eq_ignore_ascii_case(selected.as_os_str()) {
+                    reached_selected = true;
                 }
                 next = value.has_next_volume();
                 Some(Ok(value))
@@ -301,6 +422,9 @@ fn extract(
         Ok(Box::new(Member(job.clone())))
     })?;
     job.check()?;
+    if !reached_selected {
+        return Err(job.fail(MISSING).into());
+    }
     Ok(())
 }
 

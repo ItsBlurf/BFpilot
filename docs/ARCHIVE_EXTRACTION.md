@@ -6,13 +6,29 @@ after the last extraction. No separate payload is required. State and logs are u
 
 ## Supported formats
 
-- **RAR:** RAR4/5, passwords and multipart `.partN.rar` / `.rNN` archives.
+- **RAR:** Legacy through RAR 7, including solid archives, encrypted names,
+  multipart archives and RAR-based comic books (`.cbr`). RAR self-extractors
+  (`.exe` or `.sfx`) are read as data. BFpilot never runs their installer.
 - **7z:** LZMA/LZMA2, passwords and `.7z.001` splits.
 - **ZIP/ZIPX:** stored/deflate/ZIP64, ZipCrypto, AES and supported extra methods.
 - TAR, gzip, bzip2, xz, zstd, Unix Compress, LZMA, PPMd, ARJ, CPIO, LZH/LHA,
   CAB and XAR/XIP, including supported compressed TAR forms and numbered splits.
 
 `GET /api/fs/archive/support` reports the available formats.
+
+## Multipart archives
+
+Keep all parts together and select any one of them. BFpilot checks the volume
+headers and looks for the start in the same folder. This works with numbered
+sets such as `game.part02.rar`, `game.003.rar`, `game_1.rar` and older
+`game.rar` plus `game.r00` sets. It also recognizes numbered splits such as
+`game.rar.002`. For conventional part names the Files page groups a selection
+of several volumes into one job. An ordinary standalone `backup2.rar` still
+opens directly. If names are inconsistent, restore the original names first.
+Recovery files (`.rev`) cannot replace a missing part in BFpilot.
+
+Legacy custom RAR3 filters use rars' instruction-limited interpreter, which
+has no filesystem access. Invalid or excessively expensive filters can fail.
 
 ## Using extraction
 

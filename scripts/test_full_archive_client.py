@@ -46,7 +46,7 @@ for case in ['success','cancel','no_space','busy','reconnect','mismatch','wrong_
    try:
     client.settimeout(4);kind,identifier,payload=read_frame(client)
     if kind==1:
-     pong=frame(2,identifier,b'unknown' if case=='stop_unknown' else b'BF7Z/1 25.01-0' if case=='stop_old_version' else b'BF7Z/1 26.03-2-bf4')
+     pong=frame(2,identifier,b'unknown' if case=='stop_unknown' else b'BF7Z/1 25.01-0' if case=='stop_old_version' else b'BF7Z/1 26.03-2-bf5')
      fragmented(client,(b'BAD!'+pong[4:]) if case=='wrong_magic' else pong)
      if case.startswith('stop_') and case!='stop_unknown':
       kind,identifier,payload=read_frame(client)
