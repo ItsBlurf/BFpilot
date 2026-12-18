@@ -719,7 +719,7 @@
     const f = frame(t('Packages'), [['all', t('All packages')], ['update', t('Updates')], ['not_installed', t('Not installed')],
       ['same', t('Already installed')], ['folders', t('Scan folders')]], pk.view, (k) => { pk.view = k; f.select(k); open(); }, 'packages');
     put(root, f.page);
-    let data = null;
+    let data = null, loads = 0, failed = false;
     const stateText = { not_installed: [t('Not installed'), ''], older: [t('Update for installed game'), 'warn'],
       same: [t('Same version installed'), 'ok'], newer: [t('Installed version is newer'), 'bad'], unknown: [t('Unknown'), ''] };
     const match = (p, v) => v === 'all' || (v === 'update' ? p.state === 'older' : v === 'same' ? (p.state === 'same' || p.state === 'newer') : p.state === v);
@@ -742,6 +742,7 @@
         scan, network, info]);
       put(scroll, grid);
       draw();
+      let drawn = '';
       function draw() {
         if (!data) { put(grid, empty(t('Looking for packages…'))); return; }
         network.disabled = data.scanning;
@@ -750,6 +751,10 @@
         info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…'))
           : [data.scanned_at && t('Scanned {when}', { when: when(data.scanned_at) }), msg(data.note)].filter(Boolean).join(' · ');
         const items = data.packages.filter(p => match(p, pk.view)).sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
+        // Rebuilding the same cards would take the focus away during a scan.
+        const content = JSON.stringify(items.length ? items : data.scanning);
+        if (content === drawn) return;
+        drawn = content;
         put(grid, ...(items.length ? items.map(p => {
           const [label, kind] = stateText[p.state] || stateText.unknown;
           return card(p.has_icon ? img('/api/fs/pkg/icon?path=' + encodeURIComponent(p.path), 'PKG') : tile('PKG'),
@@ -792,14 +797,21 @@
     }
     async function load(force) {
       const alive = viewAlive();
+      const mine = ++loads; // only the newest call keeps asking
       try {
         const fresh = await get('/api/packages/list' + (force ? '?refresh=1' : ''));
-        if (!alive()) return;
+        if (!alive() || mine !== loads) return;
         data = fresh;
+        failed = false;
         counts();
         drawPackages();
-        if (data.scanning) later(800, () => load(0));
-      } catch (e) { BF.toast(e.message, 'err'); }
+        if (data.scanning) later(800, () => { if (mine === loads) load(0); });
+      } catch (e) {
+        if (!alive() || mine !== loads) return;
+        if (!failed) BF.toast(e.message, 'err');
+        failed = true;
+        if (!data || data.scanning) later(3000, () => { if (mine === loads) load(0); });
+      }
     }
     open();
     load(0);
@@ -887,7 +899,8 @@
       put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:calc(12px * var(--ts))' }, summary, top), ntfs);
       findNtfs(found);
       placesReady.then(list => put(driveGrid, ...drives(list).map(driveCard))).catch(e => put(driveGrid, warn(msg(e.message))));
-      titlesReady.then(list => {
+      titlesReady.then(() => {
+        const list = titles;
         const by = { app: 0, patch: 0, addcont: 0 };
         for (const x of list) by[x.kind] = (by[x.kind] || 0) + 1;
         put(summary, h('h3', { text: t('Installed') }), titleWarning(), h('dl', { class: 'sx-kv' },
@@ -957,7 +970,8 @@
       const scroll = paneParts(f.pane, [h('h3', { text: t('Games and apps') }), search]);
       put(scroll, kindChips, note(t('Uninstalling asks the console to remove the title, the same way the home screen does. Saved data is kept.')), grid);
       let list = [];
-      try { list = await titlesReady; } catch (e) { put(grid, warn(msg(e.message))); return; }
+      // titles, not the first answer: an uninstalled title must stay gone.
+      try { await titlesReady; list = titles; } catch (e) { put(grid, warn(msg(e.message))); return; }
       const order = { app: 0, patch: 1, addcont: 2 };
       function drawKinds() {
         const by = { app: 0, patch: 0, addcont: 0 };
