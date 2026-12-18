@@ -2,11 +2,13 @@
 
 ## v0.5.0
 
-[Release notes and changes since 0.4.4](docs/RELEASE_NOTES_v0.5.0.md)
+[Stable release notes and changes since 0.4.4](docs/RELEASE_NOTES_v0.5.0.md)
+
+### Changes since Beta 1
 
 - Find the first RAR volume when a later part is selected. Group standard
-  volume sets as one archive in Files, support RAR-based comics and read RAR self-extractors
-  without running them. Exclude the historical ELF from source archives.
+  volume sets in Files. Read RAR comics and self-extractors without running
+  them. Exclude the historical ELF from source archives.
 - Use rars for automatic and manual RAR extraction, including encrypted and
   split volumes. Scale RAR5 and RAR7 block workers with output size. Keep all
   decoders inside the single download.
@@ -23,7 +25,6 @@
   submissions that overlap queue completion (#20).
 - Validate fallback DNS replies against the requested hostname. Ignore invalid
   opt-in files and keep GitHub-only DNS off by default (#22).
-
 - Merged strongt1me’s sidebar, Exit and translation improvements (#25, #26 and #27).
 - Improved translated messages, date formatting, Arabic text direction and narrow layouts.
 - Kept Exit on phones and computers separate from returning to the PS5 home screen.

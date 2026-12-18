@@ -1,159 +1,150 @@
 # BFpilot
 
-A lightweight file manager for PS5. Run one payload and manage files from your
-TV, phone or computer on the same local network.
+A lightweight PS5 file manager in one payload. Manage files on your TV with
+a controller or from a phone or computer on the same network.
 
 [**Download**](https://github.com/ItsBlurf/BFpilot/releases) ·
 [Release notes](docs/RELEASE_NOTES_v0.5.0.md) ·
 [Documentation](#documentation) ·
 [Report a problem](https://github.com/ItsBlurf/BFpilot/issues/new/choose)
 
-**0.5.0** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
+**0.5.0 Stable** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
 
-![BFpilot Files with a folder and a text file selected](docs/images/files.png)
+![Files with the Saves folder and notes.txt selected](docs/images/files.png)
 
-<sub>Files with all four optional features enabled. Screenshots use sample data.</sub>
+<sub>Files with all four optional features enabled. Both screenshots use sample data.</sub>
 
 ## Lightweight at idle
 
-With all four features enabled, BFpilot used **about 9–10 MB of RAM at idle**
-on my PS5. It frees the search index from memory when it’s no longer in use
-and closes the 7-Zip helper 30 seconds after extraction. Active jobs can use more.
+With all four features enabled, BFpilot used **about 9 MB of RAM at idle**
+on my PS5. It frees the search index when it’s no longer needed and closes
+the archive helper after 30 seconds of inactivity. Active jobs can use more.
 
-I built BFpilot mainly for my own PS5 and decided to share it. I often leave
-it open between jobs, so I wanted to keep it light.
-
-If you already use WFM, PLDMGR, PKGMGR or similar payloads, keep the setup
-that works for you. Even if those tools use over 50 MB of RAM together,
-that’s a small amount on a PS5 and unlikely to affect everyday use.
-Enable just the features you need. Close other tools using an NTFS drive before writing to it.
+I built BFpilot for my own PS5 and decided to share it. I often leave it open
+between jobs, so I wanted to keep it light. If you already use WFM, PLDMGR,
+PKGMGR or similar tools, keep the setup that works for you. Even if those tools use
+over 50 MB together, that’s a small amount of RAM on a PS5.
 
 ## Quick start
 
-Download `bfpilot.elf` from the **Assets** of your chosen [release](https://github.com/ItsBlurf/BFpilot/releases).
-The file and checksum at the root of this repository are from October 2026.
-That file also reports 0.5.0. Use the release assets for the current build.
+1. Download **`bfpilot.elf`** from the **Assets** of the [0.5.0 release](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.0).
+   The older October 2026 file in the repository root also reports 0.5.0.
+2. Once BFpilot is running, open it under **Media** on your PS5 or visit
+   `http://YOUR_PS5_IP:5905/` in a browser on the same network.
 
-Once BFpilot is running, open it under **Media** on your PS5 or visit
-`http://YOUR_PS5_IP:5905/` in a browser on the same network.
 Use a trusted network. Anyone who can reach BFpilot can manage files without a password.
 
 ## Working with files
 
-A fresh installation opens **Files** with **Settings** beside it. Select an item,
-choose **Copy**, open another folder and choose **Paste Here**. Change the controls
-under **Settings → Copy and move**.
+A fresh installation shows **Files** and **Settings**. Choose how to copy and
+move files under **Settings → Copy and move**.
 
 | Mode | How it works |
 | --- | --- |
-| **Clipboard** · default | Pick **Copy** or **Move**, browse to a folder, then choose **Paste Here**. |
-| **Destination** | Choose a folder in the side panel and use **Copy There** or **Move There**. |
+| **Clipboard** · default | Choose **Copy** or **Move**, then browse to a folder and select **Paste Here**. |
+| **Destination** | Pick a folder in the side panel, then choose **Copy There** or **Move There**. |
 | **Both** | Show both sets of controls. |
 
 ### More file tools
 
-- Browse, copy, move, rename, delete and change permissions, with progress and cancel.
-- Upload files and folders. Download individual files or a selection as TAR.
-- Extract ZIP, RAR, 7z and [other formats](docs/ARCHIVE_EXTRACTION.md), including
-  passwords, split archives and several archives in a row.
-- Connect to [SMB, FTP and WebDAV](docs/NETWORK.md) servers.
-- Open NTFS disk images and [NTFS USB drives](#usb-drives).
-- Search all drives, edit text files, view images.
-- Load ELF, BIN and JS payloads and install PKG files.
+- Copy, move or delete several items in one job. Check **Results** for recent jobs.
+- Upload files and folders. Download files individually or together as a TAR archive.
+- Extract ZIP, RAR, 7z and [other formats](docs/ARCHIVE_EXTRACTION.md).
+  Keep all parts of a standard multipart RAR in one folder and select any part.
+- Connect to [SMB, FTP and WebDAV](docs/NETWORK.md) servers and browse NTFS disk images.
+- Search indexed folders, rename files, change permissions, edit text and view images.
+- Open PKGs and load ELF, BIN or JS payloads directly from **Files**.
 
 ### USB drives
 
-**Files** shows supported USB drives automatically. After plugging one in,
-wait a few seconds or choose **Refresh**. For exFAT, BFpilot uses the
-drive mounted by the PS5.
+Plug in a drive and wait a few seconds or choose **Refresh**. **Files** detects
+supported NTFS drives even with Storage off. For exFAT, the PS5 must mount the drive first.
 
-**NTFS opens read-only.** To make changes on a supported drive, turn on
-Storage under **Settings → Features**. Back up important files and close
-WFM and other tools using that drive. Choose **Storage → Overview → Enable
-writing** and check the drive shown in the confirmation.
+**NTFS opens read-only.** To write to a supported drive for one session, back
+up important files and close WFM and any other tools using the drive. Turn on
+**Storage** under **Settings → Features**, then choose **Storage → Overview → Enable writing**.
+Check the drive name before confirming.
 
-Finish all transfers, clear the selection in Files and choose **Close NTFS
-volume** (under **More** if needed) before unplugging or using another tool.
-Reopening starts read-only. See the [drive checks and limits](docs/COMPATIBILITY_STRATEGY.md#usb-drives).
+Finish all transfers, clear your selection in Files and choose **Close NTFS volume**
+(under **More** if needed) before unplugging the drive or using another tool.
+Reopening starts read-only. See [drive checks and limits](docs/COMPATIBILITY_STRATEGY.md#usb-drives).
 
 ## Make it yours
 
-Under **Settings → Language**, choose **English** (default), **Deutsch**,
-**Français**, **Italiano** or **العربية**. Arabic uses a right-to-left layout.
-The browser remembers your choice when local storage is available.
+In **Settings**, choose a text size and language for each browser. English is
+the default. **Deutsch**, **Français**, **Italiano** and **العربية** are also
+available. Arabic uses a right-to-left layout.
 
-![BFpilot Settings with Clipboard selected and all four features off](docs/images/settings.png)
+![Settings with English and Clipboard selected and all four optional features off](docs/images/settings.png)
 
 ### Optional features
 
-All four start **off**. Enable them individually under **Settings → Features**.
-Changes take effect immediately. Files can still open PKGs and payloads directly.
+All four start **off** on a fresh installation. Turn them on individually
+under **Settings → Features**. Updates keep your saved choices.
 
 | Feature | What it does |
 | --- | --- |
-| Packages | Finds PKG files on your drives and compares them with what is installed |
-| Payloads | Organizes your library, checks for updates and manages downloads, autoload and running payloads. |
-| Storage | Shows free space, large files and folders, installed games and apps. |
-| Temperature and fan | Shows temperatures and fan speed. Changing the fan target is a separate action. |
+| Packages | Finds PKGs and compares them with installed versions. |
+| Payloads | Manages favorites, downloads, updates, autoload and running payloads. |
+| Storage | Shows free space, large files and folders, installed titles and NTFS controls. |
+| Temperature and fan | Shows temperatures and fan speed. Changing the fan target is optional. |
 
 ## Controller
 
 | Button | Action |
 | --- | --- |
-| D-pad | Move through items and controls |
-| R1 | Open the highlighted item, or press the focused button |
+| D-pad | Move through files and controls |
+| R1 | Open the highlighted item or press the focused button |
 | Square | Select or clear the highlighted file |
-| L2 / R2 | Move left or right through visible sections, including in Arabic |
-| X | Normal browser click |
+| L2 / R2 | Switch between visible sections, with directions mirrored in Arabic |
+| X | Click in the browser |
 
 ## Compatibility
 
-- BFpilot is designed to work across PS5 firmware versions. Reports from other versions are welcome.
-- Archives on a network share must be copied to the PS5 before extracting.
-- Check PS5 notifications for package installation progress. Keep a network
-  source online until installation finishes.
+BFpilot is designed for multiple PS5 firmware versions. Testing was on **11.6**.
+Some features depend on the system functions available on your firmware.
 
-See [installation and compatibility](docs/COMPATIBILITY_STRATEGY.md) for details and
-[known limitations](docs/COMPATIBILITY_STRATEGY.md#known-limitations). Keep backups
-of important files.
+- Copy archives from network shares or NTFS volumes to console storage before extracting.
+- Keep the PKG source connected until installation finishes. Check PS5 notifications
+  and installed content before retrying an unconfirmed submission.
+
+See [installation and compatibility](docs/COMPATIBILITY_STRATEGY.md) and
+[known limitations](docs/COMPATIBILITY_STRATEGY.md#known-limitations).
 
 ### Downloads and DNS
 
-Setting PS5 DNS to `127.0.0.1` tells the console to ask itself for website
-addresses. Without a local DNS service such as nanoDNS, most names won’t resolve.
+With PS5 DNS set to `127.0.0.1`, the console asks itself to look up website
+names. Without a local DNS service such as nanoDNS, most lookups fail.
 You can still open BFpilot by IP address and manage local files.
 
-Turn on **Settings → GitHub-only DNS** if you want GitHub downloads to work
-with that setup. When the console’s lookup fails, BFpilot asks `1.1.1.1` or
-`8.8.8.8` only about supported GitHub addresses and the built-in catalog.
-Other sites still depend on the PS5’s normal DNS. This option starts off,
-leaves system settings unchanged and does not filter network traffic.
+**Settings → GitHub-only DNS** is off by default. If a lookup fails, this
+option lets BFpilot ask `1.1.1.1` or `8.8.8.8` for supported GitHub and
+catalog addresses only. It leaves system DNS unchanged and does not block other traffic.
 
 ## Documentation
 
 | Topic | Guides |
 | --- | --- |
 | Setup | [Media tile, packages and firmware](docs/COMPATIBILITY_STRATEGY.md) |
-| Drives and shares | [SMB, FTP and WebDAV](docs/NETWORK.md) · [Archives](docs/ARCHIVE_EXTRACTION.md) |
+| Files | [USB drives](#usb-drives) · [Network shares](docs/NETWORK.md) · [Archives](docs/ARCHIVE_EXTRACTION.md) |
 | Troubleshooting | [Temporary files and recovery](docs/PRIVATE_STAGING.md) · [Transfers](docs/PERFORMANCE_STABILITY.md) · [Uploads](docs/UPLOAD_PERFORMANCE.md) |
 | Development | [Building and testing](docs/BUILDING.md) · [Folder-size API](docs/BACKGROUND_SIZE_API.md) · [Changelog](CHANGELOG.md) |
 
 When [reporting a problem](https://github.com/ItsBlurf/BFpilot/issues/new/choose),
-include your firmware, BFpilot version and the steps that led to the problem.
-Remove private paths, addresses and credentials from `/data/BFpilot/log.txt`
-before sharing any lines.
+include your firmware, BFpilot version and the steps to reproduce it.
+Remove private paths, addresses and credentials before sharing logs.
 
 ## Credits and license
 
-BFpilot's own code is [MIT licensed](LICENSE). The combined 0.5.0 payload
-uses [GPLv3 or later](third_party/ps5-payload-sdk/LICENSE) because it includes
-the PS5 SDK runtime. Only `bfpilot.elf` is needed to run BFpilot. Thanks to the PS5 homebrew community for
-the ideas and tools behind BFpilot. Packages and Payloads were inspired by
-[ItsPLK](https://github.com/itsPLK), Storage by
-[igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer), and the fan
-controls by [drakmor](https://github.com/drakmor/fan_target). Thanks to
-[strongt1me](https://github.com/strongt1me) for translations and SMB improvements.
-See [NOTICE.md](NOTICE.md) for original sources, contributions and third-party licenses.
+BFpilot’s own code is [MIT licensed](LICENSE). The combined 0.5.0 payload
+includes the PS5 SDK runtime and is distributed under [GPLv3 or later](third_party/ps5-payload-sdk/LICENSE).
+The release includes a source ZIP and third-party notices for anyone who wants
+to rebuild it. See [NOTICE.md](NOTICE.md) for the full credits and licenses.
+
+Thanks to [ItsPLK](https://github.com/itsPLK), [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer)
+and [drakmor](https://github.com/drakmor/fan_target) for the projects that inspired the optional features,
+[strongt1me](https://github.com/strongt1me) for translations, SMB, sidebar and Exit improvements,
+and [oz5hk](https://github.com/oz5hk) for work on RAR cancellation.
 
 ## Support
 
