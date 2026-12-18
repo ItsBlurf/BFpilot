@@ -192,9 +192,16 @@ acquire_install_identity(int major) {
     g_original_jaildir = kernel_get_proc_jaildir(pid);
     g_original_rootdir = kernel_get_proc_rootdir(pid);
   }
+  /* Write only what differs. A process from elfldr already has the system root
+     and no jail, so nothing is swapped and even a crash or SIGKILL, which skips
+     worker_exit(), costs no reference. 0 means "no jail"; never put the root
+     directory there. */
   intptr_t root = kernel_get_root_vnode();
-  if(!root || !g_original_rootdir || kernel_set_proc_rootdir(pid, root) != 0 ||
-     kernel_set_proc_jaildir(pid, root) != 0) rc = -1;
+  if(!root || !g_original_rootdir) rc = -1;
+  else {
+    if(kernel_get_proc_jaildir(pid) && kernel_set_proc_jaildir(pid, 0) != 0) rc = -1;
+    if(kernel_get_proc_rootdir(pid) != root && kernel_set_proc_rootdir(pid, root) != 0) rc = -1;
+  }
 
   uint64_t target = major >= 11 ? PS5_SYSTEM_INSTALL_AUTHID
                                 : PS5_SHELLCORE_AUTHID;

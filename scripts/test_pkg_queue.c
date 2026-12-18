@@ -308,6 +308,29 @@ int main(void) {
   fprintf(out, "%s torn terminal event keeps earlier results, never replays\n", torn ? "PASS" : "FAIL");
   failures += !torn;
 
+  journal = openat(g_pkg_directory, "current.bin", O_RDWR);
+  int damaged = journal >= 0 && pwrite(journal, "XXXX", 4, 20) == 4;
+  if(journal >= 0) close(journal);
+  reopen_queue();
+  int recovered = damaged && bfpilot_pkg_results_request(&request) == 0 && !g_pkg_store_error &&
+      !faccessat(g_pkg_directory, "damaged.bin", F_OK, 0);
+  reject = -1;
+  wrong_order = 0;
+  atomic_store(&calls, 0);
+  recovered = recovered && !bfpilot_pkg_install_start(paths, 2, NULL, &admission, error, sizeof(error));
+  for(int wait = 0; wait < 10000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
+  recovered = recovered && atomic_load(&calls) == 2;
+  fprintf(out, "%s a damaged journal is set aside and packages install again\n", recovered ? "PASS" : "FAIL");
+  failures += !recovered;
+
+  g_pkg_store_error = -EIO; /* as after a write that failed on a full drive */
+  atomic_store(&calls, 0);
+  int retried = !bfpilot_pkg_install_start(paths, 2, NULL, &admission, error, sizeof(error));
+  for(int wait = 0; wait < 10000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
+  retried = retried && atomic_load(&calls) == 2;
+  fprintf(out, "%s a past storage error does not block later packages\n", retried ? "PASS" : "FAIL");
+  failures += !retried;
+
   const char *running_states[] = {"queued", "starting", "submitting"};
   for(size_t i = 0; i < sizeof(running_states) / sizeof(running_states[0]); i++) {
     int count_before = atomic_load(&calls);
@@ -338,6 +361,7 @@ int main(void) {
   unlink(status_path);unlink(log_path);
   if(g_pkg_directory >= 0) {
     unlinkat(g_pkg_directory, "current.bin", 0);
+    unlinkat(g_pkg_directory, "damaged.bin", 0);
     unlinkat(g_pkg_directory, ".owner", 0);
     close(g_pkg_owner);
     close(g_pkg_directory);
