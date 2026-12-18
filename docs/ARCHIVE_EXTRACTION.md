@@ -51,6 +51,8 @@ buffers. The decoder chooses its thread count and reports
 the requested limit to rars for RAR or to 7-Zip for 7z. The actual number of
 threads depends on the compression method. RAR5 and RAR7 can decode blocks
 in parallel in single-volume archives with dictionaries up to 256 MiB.
+The decoder uses up to one block worker per 64 MiB of output, within the
+requested limit. For smaller archives it decodes directly on the calling thread.
 For multipart, legacy and larger dictionaries, BFpilot keeps the 768 MiB
 decoder workspace limit, which can force serial decoding. The maximum
 declared dictionary is 4 GiB. A file can still exceed the workspace limit.

@@ -21,7 +21,8 @@ When updating, finish any active jobs and exit the previous version first.
 - Extract multiple archives in sequence, including password-protected RAR and
   AES-encrypted ZIP files. The built-in rars reader handles RAR in both
   automatic and manual modes, including multipart sets. Large RAR5 and RAR7
-  files can use multiple threads when the format allows it. Automatic and manual 7z extraction share the same
+  files can use multiple threads. BFpilot adjusts the number of workers to
+  the size of the job. Automatic and manual 7z extraction share the same
   decoder and safety checks, including for split archives.
 - Browse NTFS disk images and edit text files.
 

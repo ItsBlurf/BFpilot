@@ -5,7 +5,7 @@
 [Release notes and changes since 0.4.4](docs/RELEASE_NOTES_v0.5.0.md)
 
 - Use rars for automatic and manual RAR extraction, including encrypted and
-  split volumes. Decode suitable RAR5 and RAR7 files in parallel. Keep all
+  split volumes. Scale RAR5 and RAR7 block workers with output size. Keep all
   decoders inside the single download.
 - Use the same 7-Zip service for automatic and manual 7z extraction,
   including password-protected and split archives. Clarify third-party credits

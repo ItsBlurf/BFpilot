@@ -175,7 +175,7 @@ fn extract(
     let password = (!secret.is_empty()).then_some(secret);
     let mut opts = Options::with_optional_password(password)
         .with_threads(threads)
-        .with_rar50_decode_workers(threads)
+        .with_rar50_decode_workers(0)
         .with_strict_member_sizes(true)
         .with_max_header_count(MAX_ITEMS + 16)
         .with_max_header_bytes(128 << 20)
@@ -185,26 +185,6 @@ fn extract(
     let arc = volume(job, first, opts)?.ok_or_else(|| job.fail(MISSING))?;
     if arc.is_first_volume() == Some(false) {
         return Err(job.fail(MISSING).into());
-    }
-    // rars deliberately serializes block decoding under its aggregate
-    // workspace quota. For a single RAR5/7 volume we can inspect *all*
-    // dictionaries first. Bound those and the parallel queue separately.
-    // Keep the aggregate quota for legacy, multipart and large dictionaries.
-    if let Archive::Rar50Plus(v) = &arc {
-        if !arc.is_volume() && threads > 1 {
-            let mut max_dictionary = 0;
-            for item in v
-                .files()
-                .filter(|f| !f.is_stored() && !f.is_directory() && !f.is_redirection())
-            {
-                max_dictionary =
-                    max_dictionary.max(item.decoded_compression_info()?.dictionary_size);
-            }
-            if max_dictionary <= 256 << 20 {
-                opts.rar50_dictionary_size_limit = Some(256 << 20);
-                opts.max_reader_workspace_bytes = None;
-            }
-        }
     }
     let encoding = arc.detect_legacy_name_encoding();
     let mut total = 0u64;
@@ -226,6 +206,31 @@ fn extract(
         unsafe { bf_rar_total(job.ctx, total) };
     } else {
         large = true;
+    }
+    // rars deliberately serializes block decoding under its aggregate
+    // workspace quota. For a single RAR5/7 volume we can inspect *all*
+    // dictionaries first. Bound those and the parallel queue separately.
+    // Keep the aggregate quota for legacy, multipart and large dictionaries.
+    if let Archive::Rar50Plus(v) = &arc {
+        // PS5 measurements show that scheduling more workers for small
+        // streams costs more than decoding them. Keep the user limit as
+        // a ceiling and scale block workers with actual output size.
+        let workers = threads.min(total.div_ceil(64 << 20) as usize);
+        if workers > 1 {
+            let mut max_dictionary = 0;
+            for item in v
+                .files()
+                .filter(|f| !f.is_stored() && !f.is_directory() && !f.is_redirection())
+            {
+                max_dictionary =
+                    max_dictionary.max(item.decoded_compression_info()?.dictionary_size);
+            }
+            if max_dictionary <= 256 << 20 {
+                opts.rar50_decode_workers = Some(workers);
+                opts.rar50_dictionary_size_limit = Some(256 << 20);
+                opts.max_reader_workspace_bytes = None;
+            }
+        }
     }
     let mut index = 0usize;
     let mut next = arc.has_next_volume();
