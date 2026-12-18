@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -223,25 +224,54 @@ bfpilot_path_resolve_ci(const char *in, char *out, size_t out_sz) {
   return 0;
 }
 
+/* Never change permissions on a parent that another program created. */
+static int ensure_shared_folder(const char *folder) {
+  struct stat st;
+  if(bfpilot_lstat(folder, &st) != 0) {
+    if(errno != ENOENT) return -1;
+    if(mkdir(folder, 0777) == 0) {
+#if defined(O_DIRECTORY) && defined(O_NOFOLLOW)
+      /* Apply the shared mode after umask, without following a swapped link.
+       * Removable media may not support changing Unix permission bits. */
+      int fd = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      if(fd < 0) return -1;
+      if(fchmod(fd, 0777) && errno != EOPNOTSUPP && errno != EINVAL && errno != EPERM) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+      }
+      return close(fd);
+#else
+      (void)chmod(folder, 0777);
+      return 0;
+#endif
+    }
+    if(errno != EEXIST || bfpilot_lstat(folder, &st)) return -1;
+  }
+  if(S_ISDIR(st.st_mode)) return 0;
+  errno = ENOTDIR;
+  return -1;
+}
+
 int
 bfpilot_path_mkdirs_shared(const char *path) {
-  char buf[1024];
-  size_t n = strlen(path);
-  if(n >= sizeof(buf)) {
-    errno = ENAMETOOLONG;
-    return -1;
-  }
-  memcpy(buf, path, n + 1);
-  for(size_t i = 1; i <= n; i++) {
-    if(buf[i] == '/' || buf[i] == 0) {
-      char saved = buf[i];
-      buf[i] = 0;
-      /* Only folders created here get the shared 0777 mode. Existing
-       * ancestors such as /data and private 0700 stores keep their mode. */
-      if(mkdir(buf, 0777) == 0) (void)chmod(buf, 0777);
-      else if(errno != EEXIST) return -1;
-      buf[i] = saved;
+  char folder[1024];
+  if(!bfpilot_path_is_safe(path)) { errno = EINVAL; return -1; }
+  if(strlen(path) >= sizeof(folder)) { errno = ENAMETOOLONG; return -1; }
+  size_t used = 0;
+  const char *part = path;
+  for(;;) {
+    part += strspn(part, "/");
+    if(!*part) return 0;
+    size_t length = strcspn(part, "/");
+    if(length != 1 || *part != '.') {
+      folder[used++] = '/';
+      memcpy(folder + used, part, length);
+      used += length;
+      folder[used] = 0;
+      if(ensure_shared_folder(folder)) return -1;
     }
+    part += length;
   }
-  return 0;
 }

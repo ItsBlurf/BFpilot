@@ -2,7 +2,6 @@
 
 #ifdef PS5_PAYLOAD
 #include <time.h>
-extern "C" void Ps5UnrarProgress(int Percent);
 extern "C" void Ps5ArchiveProgress64(unsigned long long Completed,
                                       unsigned long long Total);
 extern "C" void Ps5ArchiveInputSample(unsigned long long Bytes,
@@ -378,7 +377,6 @@ void ComprDataIO::ShowUnpRead(int64 ArcPos,int64 ArcSize)
 #ifdef PS5_PAYLOAD
     Ps5ArchiveProgress64((unsigned long long)ArcPos,
                          (unsigned long long)ArcSize);
-    Ps5UnrarProgress(CurPercent);
 #endif
     if (!Cmd->DisablePercentage && CurPercent!=LastPercent)
     {

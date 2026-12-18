@@ -35,7 +35,7 @@
 #ifndef BFPILOT_FULL_ARCHIVE_IDLE_MS
 #define BFPILOT_FULL_ARCHIVE_IDLE_MS 30000
 #endif
-#define FULL_VERSION "BF7Z/1 26.03-2-bf2"
+#define FULL_VERSION "BF7Z/1 26.03-2-bf3"
 #define FULL_MAX_PAYLOAD (1024U * 1024U)
 
 #ifdef BFPILOT_FULL_ARCHIVE_EMBED
@@ -365,6 +365,7 @@ int bfpilot_full_archive_extract(const char *source,const char *destination,
   if(quiescent)*quiescent=1;
   if(!source || !destination || source[0]!='/' || destination[0]!='/')return -EINVAL;
   if(!password)password="";
+  if(callbacks && callbacks->decode_threads > 8)return -EINVAL;
   size_t sl=strlen(source),dl=strlen(destination),pl=strlen(password);
   if(sl>1023 || dl>1023 || pl>511)return -ENAMETOOLONG;
   int rc=ensure_service(callbacks);
@@ -381,7 +382,8 @@ int bfpilot_full_archive_extract(const char *source,const char *destination,
     rc=callbacks->started(callbacks->context,c.id);
     if(rc){close(c.fd);return rc;}
   }
-  size_t length=24+pl+sl+dl;
+  unsigned threads = callbacks ? callbacks->decode_threads : 0;
+  size_t length=24+pl+sl+dl+(threads ? 9 : 0);
   unsigned char *request=calloc(1,length);
   unsigned char *payload=malloc(FULL_MAX_PAYLOAD+1);
   if(!request || !payload){free(request);free(payload);close(c.fd);return -ENOMEM;}
@@ -389,6 +391,10 @@ int bfpilot_full_archive_extract(const char *source,const char *destination,
   memcpy(request+16,password,pl);
   put32(request+16+pl,(uint32_t)sl);put32(request+20+pl,(uint32_t)dl);
   memcpy(request+24+pl,source,sl);memcpy(request+24+pl+sl,destination,dl);
+  if(threads) {
+    unsigned char *extra = request + length - 9;
+    put32(extra, 2); put32(extra+4, 1); extra[8]=(unsigned char)threads;
+  }
   /* No overwrite extension: output is an owned, initially empty private tree. */
   if(quiescent)*quiescent=0; /* A partial send/response can be ambiguous. */
   rc=send_frame(&c,10,request,length);

@@ -11,12 +11,20 @@
 #include "tree_chmod.h"
 #include "tree_walk.h"
 #include "staging.h"
-#include "rar.hpp"
-#include "ps5_7z.hpp"
+#include "archive_job_io.hpp"
+#include "archive_rar.hpp"
 
 #include "miniz.h"
 
-extern "C" void Ps5UnrarReleaseOutput();
+using archive_job::BaseName;
+using archive_job::DirName;
+using archive_job::IsDirPath;
+using archive_job::JoinPath;
+using archive_job::MkdirAll;
+using archive_job::PathExists;
+using archive_job::ReadSmallFile;
+using archive_job::Trim;
+using bfpilot_rar::RunUnrarExtract;
 
 #include <algorithm>
 #include <atomic>
@@ -79,9 +87,6 @@ extern "C" int posix_fallocate(int fd, off_t offset, off_t len);
 #define BFPILOT_ARCHIVE_PREALLOC_MIN_SIZE (64ULL * 1024ULL * 1024ULL)
 #define BFPILOT_ZIP_MAX_ENTRIES 250000ULL
 #define BFPILOT_ZIP_MAX_MEMBER_PATH 1024U
-#define BFPILOT_7Z_MAX_ENTRIES 250000U
-#define BFPILOT_7Z_BOMB_MIN_UNPACKED_BYTES (256ULL * 1024ULL * 1024ULL)
-#define BFPILOT_7Z_MAX_EXPANSION_RATIO 512ULL
 
 struct ArchiveConfig {
   std::string source;
@@ -137,7 +142,6 @@ struct WorkerStatus {
 static WorkerStatus g_status;
 static bool g_terminal_status_durable = false;
 static long g_last_status_ms = 0;
-static int g_last_progress = -1;
 static std::atomic<unsigned long long> g_io_input_bytes(0);
 static std::atomic<unsigned long long> g_io_output_bytes(0);
 static std::atomic<unsigned long long> g_io_input_ops(0);
@@ -224,103 +228,6 @@ Ps5ArchiveRarMtSample(unsigned blocks, unsigned threaded_blocks,
   }
 }
 
-static std::string
-Trim(const std::string &value) {
-  size_t start = 0;
-  while(start < value.size() && (unsigned char)value[start] <= ' ') start++;
-  size_t end = value.size();
-  while(end > start && (unsigned char)value[end - 1] <= ' ') end--;
-  return value.substr(start, end - start);
-}
-
-static std::string
-ToLowerAscii(const std::string &value) {
-  std::string out = value;
-  for(size_t i = 0; i < out.size(); i++) {
-    if(out[i] >= 'A' && out[i] <= 'Z') out[i] = (char)(out[i] - 'A' + 'a');
-  }
-  return out;
-}
-
-static bool
-EndsWithNoCase(const std::string &value, const std::string &suffix) {
-  if(value.size() < suffix.size()) return false;
-  return ToLowerAscii(value.substr(value.size() - suffix.size())) ==
-         ToLowerAscii(suffix);
-}
-
-static std::string
-BaseName(const std::string &path) {
-  size_t pos = path.find_last_of('/');
-  return pos == std::string::npos ? path : path.substr(pos + 1);
-}
-
-static std::string
-DirName(const std::string &path) {
-  size_t pos = path.find_last_of('/');
-  if(pos == std::string::npos) return ".";
-  if(pos == 0) return "/";
-  return path.substr(0, pos);
-}
-
-static std::string
-JoinPath(const std::string &left, const std::string &right) {
-  if(left.empty() || right.empty() || right[0] == '/') return right;
-  if(left[left.size() - 1] == '/') return left + right;
-  return left + "/" + right;
-}
-
-static bool
-MkdirAll(const std::string &path) {
-  if(path.empty() || path == "/") return true;
-
-  std::string cur;
-  size_t pos = path[0] == '/' ? 1 : 0;
-  if(path[0] == '/') cur = "/";
-
-  while(pos <= path.size()) {
-    size_t next = path.find('/', pos);
-    std::string part =
-        path.substr(pos, next == std::string::npos ? std::string::npos
-                                                   : next - pos);
-    if(!part.empty()) {
-      if(!cur.empty() && cur[cur.size() - 1] != '/') cur += "/";
-      cur += part;
-      if(mkdir(cur.c_str(), 0777) != 0 && errno != EEXIST) return false;
-    }
-    if(next == std::string::npos) break;
-    pos = next + 1;
-  }
-  return true;
-}
-
-static bool
-PathExists(const std::string &path) {
-  struct stat st;
-  return stat(path.c_str(), &st) == 0;
-}
-
-static bool
-IsDirPath(const std::string &path) {
-  struct stat st;
-  return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-static bool
-HasDotDotSegment(const std::string &path) {
-  size_t pos = 0;
-  while(pos <= path.size()) {
-    size_t next = path.find('/', pos);
-    std::string part =
-        path.substr(pos, next == std::string::npos ? std::string::npos
-                                                   : next - pos);
-    if(part == "..") return true;
-    if(next == std::string::npos) break;
-    pos = next + 1;
-  }
-  return false;
-}
-
 static bool
 StartsWithRoot(const std::string &path, const char *root) {
   size_t n = strlen(root);
@@ -330,7 +237,9 @@ StartsWithRoot(const std::string &path, const char *root) {
 
 static bool
 IsAllowedArchivePath(const std::string &path) {
-  if(path.empty() || path[0] != '/' || HasDotDotSegment(path)) return false;
+  if(path.empty() || path.front() != '/' || path.find('\0') != std::string::npos) return false;
+  if(path.find("/../") != std::string::npos ||
+     (path.size() >= 3 && path.compare(path.size() - 3, 3, "/..") == 0)) return false;
   if(StartsWithRoot(path, "/data")) return true;
   for(int i = 0; i < 8; i++) {
     char root[32];
@@ -514,7 +423,7 @@ static void
 LogLine(const char *fmt, ...) {
   if(!MkdirAll(BFPILOT_ARCHIVE_DIR)) return;
 
-  int fd = open(BFPILOT_ARCHIVE_LOG, O_WRONLY | O_CREAT | O_APPEND, 0666);
+  int fd = open(BFPILOT_ARCHIVE_LOG, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0666);
   if(fd < 0) return;
 
   char msg[2048];
@@ -817,7 +726,7 @@ WriteStatus(bool force) {
       g_status.files_done, g_status.total_files, elapsed_ms, mbps,
       g_status.errno_code, g_status.threads,
       g_status.effective_threads,
-      full ? "decoder-default" : g_status.threads == 0 ? "auto" : "manual",
+      full && !g_status.effective_threads ? "decoder-default" : g_status.threads == 0 ? "auto" : "manual",
       input_bytes, output_bytes, input_ops, output_ops,
       input_usec / 1000ULL, output_usec / 1000ULL,
       input_mbps, output_mbps, input_wait_mbps, output_wait_mbps,
@@ -863,19 +772,6 @@ SetStatus(const std::string &state, const std::string &current, bool force) {
 }
 
 extern "C" void
-Ps5UnrarProgress(int percent) {
-  if(percent < 0) return;
-  if(percent > 100) percent = 100;
-  if(percent == g_last_progress) {
-    WriteStatus(false);
-    return;
-  }
-  g_last_progress = percent;
-  g_status.percent = percent;
-  WriteStatus(false);
-}
-
-extern "C" void
 Ps5ArchiveProgress64(unsigned long long completed, unsigned long long total) {
   if(total > 0) {
     g_status.total_bytes = total;
@@ -884,26 +780,6 @@ Ps5ArchiveProgress64(unsigned long long completed, unsigned long long total) {
     if(g_status.percent > 100) g_status.percent = 100;
   }
   WriteStatus(false);
-}
-
-static bool
-ReadSmallFile(const std::string &path, std::string &data, size_t max_size) {
-  int fd = open(path.c_str(), O_RDONLY);
-  if(fd < 0) return false;
-  data.clear();
-  char buf[4096];
-  while(data.size() < max_size) {
-    ssize_t n = read(fd, buf, sizeof(buf));
-    if(n < 0) {
-      if(errno == EINTR) continue;
-      close(fd);
-      return false;
-    }
-    if(n == 0) break;
-    data.append(buf, (size_t)n);
-  }
-  close(fd);
-  return true;
 }
 
 static bool
@@ -967,21 +843,9 @@ LoadConfig(ArchiveConfig &cfg, std::string &error) {
     return false;
   }
 
-  size_t pos = 0;
-  while(pos < data.size()) {
-    size_t end = data.find('\n', pos);
-    std::string line =
-        data.substr(pos, end == std::string::npos ? std::string::npos
-                                                  : end - pos);
-    pos = end == std::string::npos ? data.size() : end + 1;
-    if(!line.empty() && line.back() == '\r') line.pop_back();
-    if(line.empty() || line[0] == '#' || line[0] == ';') continue;
-    size_t eq = line.find('=');
-    if(eq == std::string::npos) continue;
-    std::string key = Trim(line.substr(0, eq));
-    // Paths/passwords can legitimately start/end with spaces. Only option
-    // syntax is trimmed; private job writers never include CR line endings.
-    std::string value = line.substr(eq + 1);
+  std::string key, value;
+  size_t cursor = 0;
+  while(archive_job::NextField(data, cursor, key, value)) {
     if(key == "source") cfg.source = value;
     else if(key == "destination") cfg.destination = value;
     else if(key == "password") cfg.password = value;
@@ -994,8 +858,8 @@ LoadConfig(ArchiveConfig &cfg, std::string &error) {
     else if(key == "threads") cfg.threads = ParseArchiveThreads(Trim(value));
     else if(key == "nice") cfg.priority_nice = ParseArchiveNice(Trim(value));
     else if(key == "cleanupPartial") {
-      cfg.cleanup_partial =
-          Trim(value) == "1" || Trim(value) == "true" || Trim(value) == "yes" || Trim(value) == "on";
+      const std::string flag = Trim(value);
+      cfg.cleanup_partial = flag == "1" || flag == "true" || flag == "yes" || flag == "on";
     }
   }
 
@@ -1051,65 +915,35 @@ ArchiveTypeName(ArchiveType type) {
 
 static ArchiveType
 DetectArchiveType(const std::string &path) {
-  unsigned char magic[8] = {0};
-  size_t magic_size = 0;
-  int fd = open(path.c_str(), O_RDONLY);
-  if(fd >= 0) {
-    ssize_t n = read(fd, magic, sizeof(magic));
-    if(n > 0) magic_size = (size_t)n;
-    close(fd);
-  }
-  if(magic_size >= 7 && magic[0] == 0x52 && magic[1] == 0x61 &&
-     magic[2] == 0x72 && magic[3] == 0x21 && magic[4] == 0x1a &&
-     magic[5] == 0x07 && (magic[6] == 0x00 || magic[6] == 0x01)) {
-    return ARCHIVE_RAR;
-  }
-  if(magic_size >= 6 && magic[0] == 0x37 && magic[1] == 0x7a &&
-     magic[2] == 0xbc && magic[3] == 0xaf && magic[4] == 0x27 &&
-     magic[5] == 0x1c) {
-    return ARCHIVE_7Z;
-  }
-  if(magic_size >= 4 && magic[0] == 'P' && magic[1] == 'K' &&
-     (magic[2] == 3 || magic[2] == 5 || magic[2] == 7) &&
-     (magic[3] == 4 || magic[3] == 6 || magic[3] == 8)) {
-    return ARCHIVE_ZIP;
+  // Read only the signature, leaving multipart naming to the decoder.
+  int input = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+  if(input >= 0) {
+    unsigned char head[8];
+    ssize_t length;
+    do { length = read(input, head, sizeof(head)); } while(length < 0 && errno == EINTR);
+    close(input);
+    if(length >= 7 && !memcmp(head, "Rar!\x1a\x07", 6) && head[6] <= 1) return ARCHIVE_RAR;
+    if(length >= 6 && !memcmp(head, "7z\xbc\xaf\x27\x1c", 6)) return ARCHIVE_7Z;
+    if(length >= 4 && !memcmp(head, "PK", 2) &&
+       (head[2] == 3 || head[2] == 5 || head[2] == 7) && head[3] == head[2] + 1)
+      return ARCHIVE_ZIP;
   }
 
-  std::string name = ToLowerAscii(BaseName(path));
-  if(EndsWithNoCase(name, ".rar") ||
-     (name.size() > 4 && name[name.size() - 4] == '.' &&
-      name[name.size() - 3] == 'r' &&
-      name[name.size() - 2] >= '0' && name[name.size() - 2] <= '9' &&
-      name[name.size() - 1] >= '0' && name[name.size() - 1] <= '9')) {
+  std::string name = BaseName(path);
+  for(char &ch : name) if(ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+  auto has_suffix = [&name](const char *suffix) {
+    const size_t n = strlen(suffix);
+    return n <= name.size() && name.compare(name.size() - n, n, suffix) == 0;
+  };
+  if(has_suffix(".rar")) return ARCHIVE_RAR;
+  if(name.size() > 4 && name.compare(name.size() - 4, 2, ".r") == 0 &&
+     name.find_first_not_of("0123456789", name.size() - 2) == std::string::npos)
     return ARCHIVE_RAR;
-  }
-  if(EndsWithNoCase(name, ".7z") || EndsWithNoCase(name, ".7z.001")) {
+  if(has_suffix(".7z") || has_suffix(".7z.001")) {
     return ARCHIVE_7Z;
   }
-  if(EndsWithNoCase(name, ".zip")) return ARCHIVE_ZIP;
+  if(has_suffix(".zip")) return ARCHIVE_ZIP;
   return ARCHIVE_FULL;
-}
-
-static const char *
-RarExitReason(RAR_EXIT code) {
-  switch(code) {
-  case RARX_SUCCESS: return "success";
-  case RARX_WARNING: return "warning";
-  case RARX_FATAL: return "fatal extraction error";
-  case RARX_CRC: return "checksum or password error";
-  case RARX_LOCK: return "archive lock error";
-  case RARX_WRITE: return "write error";
-  case RARX_OPEN: return "open error";
-  case RARX_USERERROR: return "bad command or config";
-  case RARX_MEMORY: return "out of memory";
-  case RARX_CREATE: return "file create error";
-  case RARX_NOFILES: return "no files extracted";
-  case RARX_BADPWD: return "bad password";
-  case RARX_READ: return "read error";
-  case RARX_BADARC: return "bad archive";
-  case RARX_USERBREAK: return "user break";
-  }
-  return "unknown error";
 }
 
 static std::string
@@ -1127,56 +961,16 @@ RarExitDiagnostic(RAR_EXIT code, bool password_provided) {
   case RARX_OPEN:
   case RARX_READ:
     return "RAR open/read error; check that every multipart volume is present next to the .rar";
-  default:
-    return RarExitReason(code);
+  case RARX_WRITE: return "write error";
+  case RARX_CREATE: return "file create error";
+  case RARX_LOCK: return "archive lock error";
+  case RARX_NOFILES: return "no files extracted";
+  case RARX_BADARC: return "bad archive";
+  case RARX_MEMORY: return "out of memory";
+  case RARX_USERERROR: return "bad command or config";
+  case RARX_FATAL: return "fatal extraction error";
+  default: return "unknown error";
   }
-}
-
-static int
-RunUnrarExtract(const std::string &archive_path, const std::string &dest_path,
-                const std::string &password, unsigned threads) {
-  ErrHandler.Clean();
-  ErrHandler.SetSignalHandlers(false);
-
-  std::unique_ptr<CommandData> cmd(new CommandData);
-  cmd->Command = L"X";
-  CharToWide(archive_path, cmd->ArcName);
-  CharToWide(dest_path, cmd->ExtrPath);
-  AddEndSlash(cmd->ExtrPath);
-  cmd->AddArcName(cmd->ArcName);
-  cmd->FileArgs.AddString(MASKALL);
-  cmd->AllYes = true;
-  cmd->Overwrite = OVERWRITE_ALL;
-  cmd->IgnoreGeneralAttr = true;
-  cmd->DisableCopyright = true;
-  cmd->DisableDone = true;
-  cmd->DisableNames = true;
-  cmd->Threads = std::min<uint>(threads > 0 ? threads : 1, MaxPoolThreads);
-
-  if(!password.empty()) {
-    std::wstring password_w;
-    CharToWide(password, password_w);
-    cmd->Password.Set(password_w.c_str());
-  }
-
-  uiInit(SOUND_NOTIFY_OFF);
-
-  try {
-    CmdExtract extract(cmd.get());
-    extract.DoExtract();
-  } catch(RAR_EXIT err_code) {
-    ErrHandler.SetErrorCode(err_code);
-  } catch(std::bad_alloc &) {
-    ErrHandler.SetErrorCode(RARX_MEMORY);
-  } catch(std::length_error &) {
-    ErrHandler.SetErrorCode(RARX_MEMORY);
-  } catch(...) {
-    ErrHandler.SetErrorCode(RARX_FATAL);
-  }
-  Ps5UnrarReleaseOutput();
-
-  ErrHandler.MainExit = true;
-  return ErrHandler.GetErrorCode();
 }
 
 static unsigned short
@@ -2130,8 +1924,9 @@ static int RunFullArchive(const std::string &source, const std::string &stage,
   g_status.full_engine = true;
   g_status.timings.helper_started = NowUsec();
   g_status.timings.reattached = resume_id != 0;
-  g_status.effective_threads = 0; // The service uses its decoder's bounded defaults.
+  g_status.effective_threads = g_status.archive_type == "7z" ? g_status.threads : 0;
   bfpilot_full_archive_callbacks_t callbacks = {};
+  callbacks.decode_threads = g_status.effective_threads;
   callbacks.started = [](void *, uint64_t id) -> int {
     g_status.timings.record_started = NowUsec();
     int rc=SaveActiveFullArchive(id);
@@ -2294,69 +2089,9 @@ RunArchive(const ArchiveConfig &cfg, ArchiveType type, std::string &error) {
     return 0;
   }
 
-  if(type == ARCHIVE_7Z) {
-    g_status.effective_threads =
-        EffectiveArchiveThreadsForType(cfg.threads, type);
-    SevenZArchiveInfo info =
-        Probe7zArchive(cfg.source, cfg.password, g_status.effective_threads);
-    if(info.code != RARX_SUCCESS && info.code != RARX_WARNING) {
-      error = info.reason;
-      if(!info.missing_volume.empty()) {
-        error += ": ";
-        error += info.missing_volume;
-      }
-      return info.code;
-    }
-
-    g_status.total_bytes = info.total_bytes;
-    g_status.total_files = info.file_count;
-    if(info.file_count > BFPILOT_7Z_MAX_ENTRIES) {
-      char buf[160];
-      snprintf(buf, sizeof(buf), "7z has too many entries: %u",
-               info.file_count);
-      error = buf;
-      return RARX_FATAL;
-    }
-    if(info.unknown_size_count > 0) {
-      char buf[192];
-      snprintf(buf, sizeof(buf), "7z has %u entries without known sizes",
-               info.unknown_size_count);
-      error = buf;
-      return RARX_FATAL;
-    }
-    if(!CheckDestinationSpace(g_status.stage, info.total_bytes, "7z",
-                              error)) {
-      return RARX_FATAL;
-    }
-    if(info.input_bytes > 0 &&
-       info.total_bytes >= BFPILOT_7Z_BOMB_MIN_UNPACKED_BYTES &&
-       info.total_bytes / info.input_bytes > BFPILOT_7Z_MAX_EXPANSION_RATIO) {
-      char buf[256];
-      snprintf(buf, sizeof(buf),
-               "7z expansion ratio too high: %llu bytes from %llu bytes",
-               info.total_bytes, info.input_bytes);
-      error = buf;
-      return RARX_FATAL;
-    }
-    WriteStatus(true);
-    // Probe/entry/space/expansion checks remain common to both engines.
-    if(cfg.threads == 0)
-      return RunFullArchive(cfg.source, g_status.stage, cfg.password, error);
-    errno = 0;
-    SevenZExtractResult result =
-        Run7zExtract(cfg.source, g_status.stage, cfg.password,
-                     g_status.effective_threads);
-    if(result.code != RARX_SUCCESS && result.code != RARX_WARNING) {
-      error = result.reason;
-      if(!result.missing_volume.empty()) {
-        error += ": ";
-        error += result.missing_volume;
-      }
-      return result.code;
-    }
-    g_status.percent = 100;
-    return 0;
-  }
+  // Check and extract with the same open decoder, including split streams.
+  if(type == ARCHIVE_7Z)
+    return RunFullArchive(cfg.source, g_status.stage, cfg.password, error);
 
   if(type == ARCHIVE_ZIP) {
     g_status.effective_threads = 1;
@@ -2596,7 +2331,6 @@ bfpilot_archive_run_prepared_job_impl(void) {
   g_status.incomplete_output = false;
   g_status.archive_type.clear();
   g_last_status_ms = 0;
-  g_last_progress = -1;
   g_stage_owned = false;
   ResetIoCounters();
   LogLine("archive job entry reached");
@@ -2742,7 +2476,6 @@ MarkInterruptedArchiveStatus(const std::string &old_status) {
       "staging folder recorded in the previous status before cleanup";
   g_status.archive_type = "unknown";
   g_last_status_ms = 0;
-  g_last_progress = -1;
   ResetIoCounters();
   WriteStatus(true);
 

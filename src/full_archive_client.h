@@ -12,6 +12,7 @@ typedef struct bfpilot_full_archive_callbacks {
   int (*cancelled)(void *context);
   void (*progress)(void *context, uint64_t completed, uint64_t total);
   void (*current)(void *context, const char *path);
+  unsigned decode_threads; /* zero selects the decoder default */
 } bfpilot_full_archive_callbacks_t;
 /* quiescent is true only when the service confirms that extraction stopped.
  * An uncertain transport failure must retain its private stage. */

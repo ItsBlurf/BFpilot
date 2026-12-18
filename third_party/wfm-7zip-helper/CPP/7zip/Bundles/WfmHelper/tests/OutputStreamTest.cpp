@@ -139,7 +139,7 @@ int main()
   assert(faccessat(parent, "part", F_OK, 0) != 0);
   assert(faccessat(parent, "final", F_OK, 0) != 0);
   bool canceled = false;
-  WfmEngineCallbacks callbacks = { &canceled, Canceled, NULL, NULL };
+  WfmEngineCallbacks callbacks = { &canceled, Canceled, NULL, NULL, 0 };
   {
     const int fd = openat(parent, "part", O_WRONLY | O_CREAT | O_EXCL, 0600);
     assert(fd >= 0);

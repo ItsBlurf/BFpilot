@@ -1009,7 +1009,7 @@ static bool InspectArchiveItems(IInArchive *archive, int rootFd,
 
 static HRESULT OpenWithRegisteredFormats(CCodecs &codecs,
     const UString &source, int preferredFormat,
-    WfmOpenCallback *openSpec, CMyComPtr<IInArchive> &archive)
+    WfmOpenCallback *openSpec, CMyComPtr<IInArchive> &archive, bool &sevenZip)
 {
   const unsigned count = codecs.Formats.Size();
   for (unsigned pass = 0; pass <= count; ++pass)
@@ -1032,6 +1032,7 @@ static HRESULT OpenWithRegisteredFormats(CCodecs &codecs,
     const HRESULT result = candidate->Open(file, &scanSize, openSpec);
     if (result == S_OK)
     {
+      sevenZip = codecs.Formats[(unsigned)formatIndex].Name.IsEqualTo_NoCase(L"7z");
       archive = candidate;
       return S_OK;
     }
@@ -1094,8 +1095,9 @@ int WfmEngineExtract(const char *source, const char *destination,
       else
         openSpec->SourceDirectory = "./";
     }
+    bool sevenZip = false;
     HRESULT result = OpenWithRegisteredFormats(codecs, sourceU,
-        preferredFormat, openSpec, archive);
+        preferredFormat, openSpec, archive, sevenZip);
     if (result != S_OK)
     {
       if (IsCanceled(callbacks)) return WFM_ENGINE_CANCELED;
@@ -1118,6 +1120,31 @@ int WfmEngineExtract(const char *source, const char *destination,
           "Cannot open archive" : "Archive format is not available");
       return result == E_FAIL ? WFM_ENGINE_IO_ERROR :
           WFM_ENGINE_UNSUPPORTED_FORMAT;
+    }
+
+    // BFpilot, 18 December 2026. Inspect the decoder that will actually
+    // extract the stream, including the inner archive of a joined split.
+    if (sevenZip)
+    {
+      UInt32 entries = 0;
+      if (archive->GetNumberOfItems(&entries) != S_OK || entries > 250000)
+      {
+        archive->Close();
+        SetMessage(message, messageSize, "7z entry count is unavailable or too large");
+        return WFM_ENGINE_DATA_ERROR;
+      }
+      if (callbacks && callbacks->decodeThreads)
+      {
+        Z7_DECL_CMyComPtr_QI_FROM(ISetProperties, settings, archive)
+        const wchar_t *property = L"mt";
+        NWindows::NCOM::CPropVariant limit((UInt32)callbacks->decodeThreads);
+        if (!settings || settings->SetProperties(&property, &limit, 1) != S_OK)
+        {
+          archive->Close();
+          SetMessage(message, messageSize, "Cannot set 7z thread count");
+          return WFM_ENGINE_DATA_ERROR;
+        }
+      }
     }
 
     bool unsafeRoot = false;
@@ -1160,6 +1187,13 @@ int WfmEngineExtract(const char *source, const char *destination,
     {
       archive->Close();
       return WFM_ENGINE_CANCELED;
+    }
+    if (sevenZip && (!unpackSizeDefined || !packSize ||
+        (unpackSize >= (256ULL << 20) && unpackSize / packSize > 512)))
+    {
+      archive->Close();
+      SetMessage(message, messageSize, "7z size is unknown or expansion ratio is too high");
+      return WFM_ENGINE_DATA_ERROR;
     }
     struct statvfs space;
     if (unpackSizeDefined && unpackSize &&

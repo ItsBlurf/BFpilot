@@ -1,7 +1,8 @@
 # Contributions and third-party code
 
-BFpilot is licensed under MIT; bundled third-party projects retain
-their own licenses and notices.
+The [MIT license](LICENSE) covers BFpilot's own code. Bundled libraries,
+the embedded helpers and the SDK runtime keep their own terms. The MIT
+license alone does not cover redistribution of the entire compiled file.
 
 - **strongt1me** contributed German, French and Italian translations, server
   message matching and translation tests in [PR #24](https://github.com/ItsBlurf/BFpilot/pull/24).
@@ -12,8 +13,23 @@ their own licenses and notices.
   [German wording and status translations](https://github.com/ItsBlurf/BFpilot/pull/27).
 - **oz5hk:** RAR cancellation fix, including cancellation during output and
   clearing buffered output. [PR #15](https://github.com/ItsBlurf/BFpilot/pull/15).
-- The UnRAR, 7-Zip/LZMA and miniz components under `third_party/` retain their
-  shipped licenses. PS5 integration changes do not replace those licenses.
+- **Alexander Roshal** wrote [UnRAR](third_party/unrar-ps5/src/license.txt).
+  BFpilot uses it for extraction only. See the [required notice and changes](third_party/unrar-ps5/BFPILOT_SOURCE.md).
+  Thanks to [bizkut](https://github.com/bizkut/unrar-ps5) for the original PS5 port.
+- **Igor Pavlov** wrote [7-Zip](https://www.7-zip.org/) and the public-domain
+  [LZMA SDK](https://www.7-zip.org/sdk.html). The SDK's SHA-256 implementation
+  credits Wei Dai's Crypto++.
+- **Rich Geldreich, Tenacious Software LLC, RAD Game Tools, Valve Software
+  and Martin Raiber** wrote [miniz](https://github.com/richgel999/miniz).
+  See the [MIT notice](third_party/miniz/miniz_zip.c).
+- **John Törnblom and contributors** maintain the
+  [PS5 payload SDK 0.50](https://github.com/ps5-payload-dev/sdk/tree/v0.50).
+  The build links SDK startup code and runtime routines. See the
+  [GPLv3](third_party/ps5-payload-sdk/LICENSE) or later and the individual
+  file terms, including BSD notices for FreeBSD code. The SDK builds its C++
+  runtimes from [LLVM](third_party/ps5-payload-sdk/LLVM-LICENSE.txt).
+- **The Rust Project Developers** provide the Rust runtime used by the NTFS
+  library under [MIT or Apache 2.0](https://www.rust-lang.org/policies/licenses).
 - **owendswang / WFM 7-Zip Helper:** the separately built helper source under
   `third_party/wfm-7zip-helper` is based on commit
   `131ef9d75ded2f1c3b3f886a6c06dde4d5cda82f` and 7-Zip 26.03. Most code is
@@ -51,7 +67,8 @@ their own licenses and notices.
 - [WFM v1.16](https://github.com/owendswang/ps5-web-file-manager/releases/tag/v1.16)
   (GPL-3.0) showed that reserving internal SSD space with
   `sceFsBfsExtendFile` speeds up large writes. BFpilot's implementation is
-  independently written; no WFM code is included. WFM also showed that NTFS
+  independently written. The separate WFM 7-Zip Helper is credited above.
+  WFM also showed that NTFS
   USB drives can be read through the console's raw `/dev/da` devices.
 - [P2JB](https://github.com/matem6/P2JB-Y2JB-Porting) and
   [Relapse](https://github.com/ntfargo/Relapse-Exploit) clear the kernel
@@ -74,8 +91,7 @@ their own licenses and notices.
 - [seregonwar/zftpd](https://github.com/seregonwar/zftpd) (MIT): PS5 socket
   buffer tuning for high-throughput transfers.
 
-The 0.5.0 sections follow the public behavior of these projects. BFpilot's
-code for them is written from scratch; no source is copied.
+These projects also informed the design of the 0.5.0 features.
 
 - [itsPLK/ps5-payload-manager](https://github.com/itsPLK/ps5-payload-manager)
   v0.6.6 (GPLv3): payload library, autoload and running-payload management.
@@ -104,5 +120,5 @@ code for them is written from scratch; no source is copied.
 These projects are credited as the original public work in areas BFpilot
 also implements, following the credits in
 [ps5-web-file-manager](https://github.com/owendswang/ps5-web-file-manager).
-BFpilot's code for them is its own; apart from a few generic one-line idioms,
-none of their source is included.
+The credits above distinguish the original references from the components
+used in the build.

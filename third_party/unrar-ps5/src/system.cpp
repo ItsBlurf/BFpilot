@@ -1,5 +1,12 @@
 #include "rar.hpp"
 
+// BFpilot, 2026-12-18. Use the LZMA SDK CPU feature checks on PS5.
+#if defined(PS5_PAYLOAD) && defined(__x86_64__) && !defined(__linux__)
+extern "C" int CPU_IsSupported_AVX2(void);
+extern "C" int CPU_IsSupported_SSE41(void);
+extern "C" int CPU_IsSupported_SSSE3(void);
+#endif
+
 static int SleepTime=0;
 
 void InitSystemOptions(int SleepTime)
@@ -202,15 +209,6 @@ bool IsUserAdmin()
 #ifdef USE_SSE
 SSE_VERSION _SSE_Version=GetSSEVersion();
 
-#if defined(PS5_PAYLOAD) && defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
-static void GetCpuId(uint Leaf,uint SubLeaf,uint Regs[4])
-{
-  __asm__ volatile("cpuid"
-                   : "=a"(Regs[0]), "=b"(Regs[1]), "=c"(Regs[2]), "=d"(Regs[3])
-                   : "a"(Leaf), "c"(SubLeaf));
-}
-#endif
-
 SSE_VERSION GetSSEVersion()
 {
 #ifdef _MSC_VER
@@ -238,29 +236,12 @@ SSE_VERSION GetSSEVersion()
     if ((CPUInfo[3] & 0x2000000)!=0)
       return SSE_SSE;
   }
-#elif defined(PS5_PAYLOAD) && defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
-  uint CPUInfo[4];
-  GetCpuId(0,0,CPUInfo);
-  uint MaxSupported=CPUInfo[0];
-
-  if (MaxSupported>=7)
-  {
-    GetCpuId(7,0,CPUInfo);
-    if ((CPUInfo[1] & 0x20)!=0)
-      return SSE_AVX2;
-  }
-  if (MaxSupported>=1)
-  {
-    GetCpuId(1,0,CPUInfo);
-    if ((CPUInfo[2] & 0x80000)!=0)
-      return SSE_SSE41;
-    if ((CPUInfo[2] & 0x200)!=0)
-      return SSE_SSSE3;
-    if ((CPUInfo[3] & 0x4000000)!=0)
-      return SSE_SSE2;
-    if ((CPUInfo[3] & 0x2000000)!=0)
-      return SSE_SSE;
-  }
+#elif defined(PS5_PAYLOAD) && defined(__x86_64__) && !defined(__linux__)
+  if (CPU_IsSupported_AVX2())
+    return SSE_AVX2;
+  if (CPU_IsSupported_SSE41())
+    return SSE_SSE41;
+  return CPU_IsSupported_SSSE3() ? SSE_SSSE3 : SSE_SSE2;
 #elif defined(__GNUC__)
   if (__builtin_cpu_supports("avx2"))
     return SSE_AVX2;

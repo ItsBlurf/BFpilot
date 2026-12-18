@@ -467,24 +467,36 @@ monotonic_ms(void) {
   return (long)ts.tv_sec * 1000L + (long)(ts.tv_nsec / 1000000L);
 }
 
+/* Publish the path as one update, even when the worker and planner overlap. */
 static void
 job_set_current(const char *path) {
+  size_t length = path ? strnlen(path, sizeof(g_job.current) - 1) : 0;
   pthread_mutex_lock(&g_job.lock);
-  snprintf(g_job.current, sizeof(g_job.current), "%s", path ? path : "");
+  if(length) memcpy(g_job.current, path, length);
+  g_job.current[length] = 0;
   pthread_mutex_unlock(&g_job.lock);
 }
 
+/* Report the first failure even if cleanup also fails. Caller holds g_job.lock. */
+static void job_error_locked(const char *message) {
+  if(!message || g_job.error[0]) return;
+  size_t length = strnlen(message, sizeof(g_job.error) - 1);
+  memcpy(g_job.error, message, length);
+  g_job.error[length] = 0;
+}
 
 static void
 job_set_error(const char *fmt, ...) {
+  int cause = errno;
+  char message[sizeof(g_job.error)];
+  va_list args;
+  va_start(args, fmt);
+  int length = vsnprintf(message, sizeof(message), fmt, args);
+  va_end(args);
   pthread_mutex_lock(&g_job.lock);
-  if(!g_job.error[0]) {
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(g_job.error, sizeof(g_job.error), fmt, ap);
-    va_end(ap);
-  }
+  job_error_locked(length < 0 ? "failed" : message);
   pthread_mutex_unlock(&g_job.lock);
+  errno = cause;
 }
 
 
@@ -522,20 +534,22 @@ job_reset(const char *verb) {
   pthread_mutex_lock(&g_job.lock);
   /* A status request can arrive before the copy worker inspects its source. */
   atomic_store(&g_job.total_known, strcmp(verb, "copy") != 0 && strcmp(verb, "move") != 0);
-  atomic_store(&g_job.plan_bytes, 0);
-  atomic_store(&g_job.plan_files, 0);
-  atomic_store(&g_job.total_bytes, 0);
-  atomic_store(&g_job.copied_bytes, 0);
-  atomic_store(&g_job.total_files, 0);
-  atomic_store(&g_job.done_files, 0);
-  atomic_store(&g_job.failed_files, 0);
-  atomic_store(&g_job.elapsed_ms, 0);
-  atomic_store(&g_job.read_bytes, 0);
-  atomic_store(&g_job.written_bytes, 0);
-  atomic_store(&g_job.last_errno, 0);
-  atomic_store(&g_job.pipeline_files, 0);
-  atomic_store(&g_job.serial_files, 0);
-  atomic_store(&g_job.writeback_syncs, 0);
+  /* The status snapshot shares this lock. Reset only per-item measurements,
+   * so cancelling a batch also stops items that have not started yet. */
+  atomic_store_explicit(&g_job.plan_files, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.plan_bytes, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.total_files, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.total_bytes, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.done_files, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.copied_bytes, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.failed_files, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.last_errno, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.read_bytes, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.written_bytes, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.pipeline_files, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.serial_files, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.writeback_syncs, 0, memory_order_relaxed);
+  atomic_store_explicit(&g_job.elapsed_ms, 0, memory_order_relaxed);
   g_job.current[0] = 0;
   g_job.source[0] = 0;
   g_job.destination[0] = 0;
@@ -576,9 +590,7 @@ job_end(int rc, const char *err) {
   atomic_store(&g_job.elapsed_ms,
                ended_ms > g_job.started_ms ? ended_ms - g_job.started_ms : 0);
   atomic_store(&g_job.last_errno, rc == 0 ? 0 : saved_errno);
-  if(rc != 0 && err && !g_job.error[0]) {
-    snprintf(g_job.error, sizeof(g_job.error), "%s", err);
-  }
+  if(rc) job_error_locked(err);
   pthread_mutex_unlock(&g_job.lock);
   long elapsed_ms = atomic_load(&g_job.elapsed_ms);
   long written = atomic_load(&g_job.written_bytes);
@@ -590,7 +602,7 @@ job_end(int rc, const char *err) {
               g_job.verb, rc, atomic_load(&g_job.last_errno),
               atomic_load(&g_job.read_bytes), written, elapsed_ms, mbps,
               g_job.source_dev, g_job.destination_dev, g_job.current,
-              err ? err : "");
+              g_job.error);
   atomic_store(&g_job.last_rc, rc);
   if(atomic_load(&g_job.batch_running)) return; /* the batch reports once */
   char verb[sizeof(g_job.verb)], name[256];
@@ -1637,21 +1649,34 @@ ntfs_import_worker(struct copy_arg *a) {
 }
 #endif
 
-/* Some USB drives briefly report "not found" for an item that is there.
- * Try once more, but only when a second look confirms the move is possible. */
-static int
-rename_retrying_not_found(const char *src, const char *parent, const char *dst) {
-  if(rename(src, dst) == 0) return 0;
-  if(errno != ENOENT) return -1;
-  struct stat st;
+/* All local worker exits release the request before publishing the result.
+ * The message is a literal or was already recorded by job_set_error. */
+static void *finish_local_job(void *request, int error, const char *message) {
+  free(request);
+  errno = error;
+  job_end(error ? -1 : 0, message);
+  return NULL;
+}
+
+/* USB can briefly report a missing name. Only retry when the same source
+ * and parent are still present and the target is still absent. Return the
+ * error directly so logging and cleanup cannot change the fallback decision. */
+static int try_local_move(const struct copy_arg *a, const char *target,
+                          const struct stat *source, const struct stat *parent) {
+  if(job_cancelled()) return ECANCELED;
+  if(!rename(a->src, target)) return 0;
+  if(errno != ENOENT) return errno;
   usleep(200000);
-  if(lstat(src, &st) == 0 && stat(parent, &st) == 0 && S_ISDIR(st.st_mode) &&
-     lstat(dst, &st) != 0 && errno == ENOENT) {
-    bfpilot_log("transfer move: false not-found, trying once more src=%s", src);
-    return rename(src, dst);
-  }
-  errno = ENOENT;
-  return -1;
+  struct stat current;
+  if(lstat(a->src, &current)) return errno;
+  if(!remote_identity(source, &current, 1)) return EAGAIN;
+  if(lstat(a->dst, &current)) return errno;
+  if(!remote_identity(parent, &current, 0)) return EAGAIN;
+  if(!lstat(target, &current)) return EEXIST;
+  if(errno != ENOENT) return errno;
+  if(job_cancelled()) return ECANCELED;
+  bfpilot_log("transfer move: retry after verifying USB paths src=%s", a->src);
+  return rename(a->src, target) ? errno : 0;
 }
 
 
@@ -1671,17 +1696,9 @@ copy_worker(void *arg) {
 
   bfpilot_log("transfer worker start verb=%s src=%s dst=%s",
               a->is_move ? "move" : "copy", a->src, a->dst);
-  if(lstat(a->src, &src_st) != 0) {
-    job_end(-1, "source not found");
-    free(a);
-    return NULL;
-  }
-  if(!S_ISREG(src_st.st_mode) && !S_ISDIR(src_st.st_mode)) {
-    errno = EOPNOTSUPP;
-    job_end(-1, "source type is not supported");
-    free(a);
-    return NULL;
-  }
+  if(lstat(a->src, &src_st)) return finish_local_job(a, errno, "source not found");
+  if(!S_ISREG(src_st.st_mode) && !S_ISDIR(src_st.st_mode))
+    return finish_local_job(a, EOPNOTSUPP, "source type is not supported");
   pthread_mutex_lock(&g_job.lock);
   snprintf(g_job.source, sizeof(g_job.source), "%s", a->src);
   snprintf(g_job.destination, sizeof(g_job.destination), "%s", a->dst);
@@ -1691,137 +1708,86 @@ copy_worker(void *arg) {
   atomic_store(&g_job.total_known, 0);
   job_set_current(a->src);
 
-  if(lstat(a->dst, &dst_st) == 0) {
-    if(!S_ISDIR(dst_st.st_mode)) {
-      job_end(-1, "target exists and is not a folder");
-      free(a);
-      return NULL;
-    }
-  } else {
+  if(lstat(a->dst, &dst_st)) {
     if(errno != ENOENT) {
-      char err[160];
-      snprintf(err, sizeof(err), "target: %s", strerror(errno));
-      job_end(-1, err);
-      free(a);
-      return NULL;
+      int error = errno;
+      job_set_error("target: %s", strerror(error));
+      return finish_local_job(a, error, NULL);
     }
-    if(mkdirs(a->dst) != 0) {
-      char err[160];
-      snprintf(err, sizeof(err), "mkdir target: %s", strerror(errno));
-      job_end(-1, err);
-      free(a);
-      return NULL;
+    if(mkdirs(a->dst)) {
+      int error = errno;
+      job_set_error("mkdir target: %s", strerror(error));
+      return finish_local_job(a, error, NULL);
     }
+    if(lstat(a->dst, &dst_st))
+      return finish_local_job(a, errno, "Destination folder is unavailable");
   }
-  if(lstat(a->dst, &dst_st) || !S_ISDIR(dst_st.st_mode)) {
-    job_end(-1, "Destination folder is unavailable");
-    free(a);
-    return NULL;
-  }
+  if(!S_ISDIR(dst_st.st_mode))
+    return finish_local_job(a, ENOTDIR, "target exists and is not a folder");
   pthread_mutex_lock(&g_job.lock);
   g_job.destination_dev = (unsigned long)dst_st.st_dev;
   pthread_mutex_unlock(&g_job.lock);
 
-  const char *base = path_basename(a->src);
-  if(join_path_checked(final_dst, sizeof(final_dst), a->dst, base) != 0) {
-    job_end(-1, "target path too long");
-    free(a);
-    return NULL;
-  }
+  if(join_path_checked(final_dst, sizeof(final_dst), a->dst, path_basename(a->src)))
+    return finish_local_job(a, errno, "target path too long");
 
-  /*
-   * Keep an existing regular destination intact until its replacement has been
-   * fully written and closed. The final same-directory rename replaces it.
-   */
-  if(lstat(final_dst, &final_st) == 0) {
-    final_exists = 1;
-    if(!a->overwrite) {
-      job_end(-1, "destination already exists");
-      free(a);
-      return NULL;
-    }
-    if((src_st.st_mode & S_IFMT) != (final_st.st_mode & S_IFMT)) {
-      job_end(-1, "source and destination types conflict");
-      free(a);
-      return NULL;
-    }
+  /* Snapshot the target before writing. A directory merge is staged even on
+   * the same drive, so type conflicts can be checked before replacement. */
+  final_exists = !lstat(final_dst, &final_st);
+  if(!final_exists && errno != ENOENT) {
+    int error = errno;
+    job_set_error("destination: %s", strerror(error));
+    return finish_local_job(a, error, NULL);
+  }
+  if(final_exists) {
+    if(!a->overwrite) return finish_local_job(a, EEXIST, "destination already exists");
+    if((src_st.st_mode & S_IFMT) != (final_st.st_mode & S_IFMT))
+      return finish_local_job(a, EEXIST, "source and destination types conflict");
     merge_existing_dir = S_ISDIR(final_st.st_mode);
-  } else if(errno != ENOENT) {
-    char err[160];
-    snprintf(err, sizeof(err), "destination: %s", strerror(errno));
-    job_end(-1, err);
-    free(a);
-    return NULL;
   }
-
-  if(!strcmp(a->src, final_dst)) {
-    job_end(-1, "source and destination are the same");
-    free(a);
-    return NULL;
-  }
-  if(S_ISDIR(src_st.st_mode) &&
-     path_is_same_or_child(a->src, final_dst)) {
-    job_end(-1, "refusing to place a folder inside itself");
-    free(a);
-    return NULL;
-  }
+  if(!strcmp(a->src, final_dst) || (final_exists && src_st.st_ino &&
+                                    remote_identity(&src_st, &final_st, 0)))
+    return finish_local_job(a, EINVAL, "source and destination are the same");
+  if(S_ISDIR(src_st.st_mode) && path_is_same_or_child(a->src, final_dst))
+    return finish_local_job(a, EINVAL, "refusing to place a folder inside itself");
 
   if(a->is_move && !merge_existing_dir) {
-    job_set_current(a->src);
-    if(job_cancelled()) {
-      job_end(-1, "cancelled");
-      free(a);
-      return NULL;
-    }
-    if(rename_retrying_not_found(a->src, a->dst, final_dst) == 0) {
-      /* A same-device rename does not read/copy the tree or invent counts. */
+    int error = try_local_move(a, final_dst, &src_st, &dst_st);
+    switch(error) {
+    case 0:
       job_set_current("Moved by atomic rename");
-      bfpilot_search_mark_stale(a->is_move ? "move" : "copy");
-      job_end(0, NULL);
-      free(a);
-      return NULL;
+      bfpilot_search_mark_stale("move");
+      return finish_local_job(a, 0, NULL);
+    case EXDEV:
+      bfpilot_log("transfer move cross-device fallback src=%s final=%s", a->src, final_dst);
+      break;
+    case ECANCELED:
+      return finish_local_job(a, error, "cancelled");
+    default:
+      job_set_error("rename: %s", strerror(error));
+      return finish_local_job(a, error, NULL);
     }
-    if(errno != EXDEV) {
-      char err[160];
-      snprintf(err, sizeof(err), "rename: %s", strerror(errno));
-      job_end(-1, err);
-      free(a);
-      return NULL;
-    }
-    bfpilot_log("transfer move cross-device fallback src=%s final=%s", a->src, final_dst);
   }
 
   if(bfpilot_stage_path_avoiding(a->dst, "copy",
-      S_ISDIR(src_st.st_mode) ? a->src : NULL, staging_dst, sizeof(staging_dst)) != 0) {
-    char error[192];
-    snprintf(error, sizeof(error), "private staging: %s", strerror(errno));
-    job_end(-1, error); free(a); return NULL;
+      S_ISDIR(src_st.st_mode) ? a->src : NULL, staging_dst, sizeof(staging_dst))) {
+    int error = errno;
+    job_set_error("private staging: %s", strerror(error));
+    return finish_local_job(a, error, NULL);
   }
   struct copy_plan plan;
   copy_plan_start(&plan, a->src, &src_st, a->dst);
   struct remote_manifest moved = {0};
   int rc = copy_recursive(a->src, staging_dst, src_st.st_dev, a->is_move ? &moved : NULL);
-  int copy_errno = errno;
+  int copy_errno = rc ? (errno ? errno : EIO) : 0;
   copy_plan_finish(&plan);
-  errno = copy_errno;
-  if(rc != 0) {
-    int saved_errno = errno;
-    char err[160];
-    snprintf(err, sizeof(err), "copy: %s",
-             job_cancelled() ? "cancelled" : strerror(saved_errno));
+  if(rc || job_cancelled()) {
+    int error = copy_errno ? copy_errno : ECANCELED;
     remote_manifest_free(&moved);
     (void)delete_recursive_force(staging_dst);
-    errno = saved_errno;
-    job_end(-1, err);
-    free(a);
-    return NULL;
-  }
-  if(job_cancelled()) {
-    remote_manifest_free(&moved);
-    (void)delete_recursive_force(staging_dst);
-    job_end(-1, "cancelled");
-    free(a);
-    return NULL;
+    if(error == ECANCELED && !rc) return finish_local_job(a, error, "cancelled");
+    job_set_error("copy: %s", job_cancelled() ? "cancelled" : strerror(error));
+    return finish_local_job(a, error, NULL);
   }
   job_set_current("Finalizing destination");
   int finalize_rc;
@@ -1843,38 +1809,26 @@ copy_worker(void *arg) {
   } else {
     finalize_rc = rename(staging_dst, final_dst);
   }
-  if(finalize_rc != 0) {
-    int saved_errno = errno;
-    char err[160];
-    snprintf(err, sizeof(err), "finalize: %s", strerror(saved_errno));
+  if(finalize_rc) {
+    int error = errno ? errno : EIO;
     remote_manifest_free(&moved);
     (void)delete_recursive_force(staging_dst);
-    errno = saved_errno;
-    job_end(-1, err);
-    free(a);
-    return NULL;
+    job_set_error("finalize: %s", strerror(error));
+    return finish_local_job(a, error, NULL);
   }
   bfpilot_log("transfer finalized staging=%s final=%s merge=%d existed=%d",
               staging_dst, final_dst, merge_existing_dir, final_exists);
   bfpilot_search_mark_stale(a->is_move ? "move" : "copy");
-  rc = a->is_move ? finish_local_move(a->src, src_st.st_dev, &moved) : 0;
-  remote_manifest_free(&moved);
-  if(rc) {
-    errno = -rc;
-    char err[160];
-    snprintf(err, sizeof(err), "Copied. Check remaining source files: %s",
-             job_cancelled() ? "cancelled" : strerror(errno));
-    job_end(-1, err);
-    free(a);
-    return NULL;
-  }
-  if(a->is_move) {
-    bfpilot_log("transfer source cleanup complete src=%s", a->src);
-  }
+  if(!a->is_move) return finish_local_job(a, 0, NULL);
 
-  job_end(0, NULL);
-  free(a);
-  return NULL;
+  rc = finish_local_move(a->src, src_st.st_dev, &moved);
+  remote_manifest_free(&moved);
+  if(rc)
+    job_set_error("Copied. Check remaining source files: %s",
+                  job_cancelled() ? "cancelled" : strerror(-rc));
+  else
+    bfpilot_log("transfer source cleanup complete src=%s", a->src);
+  return finish_local_job(a, -rc, NULL);
 }
 
 
@@ -1930,37 +1884,20 @@ delete_worker(void *arg) {
   }
   long items = 0, bytes = 0;
   struct stat root_st;
-  if(lstat(a->path, &root_st) != 0) {
-    job_end(-1, "source not found");
-    free(a);
-    return NULL;
-  }
+  if(lstat(a->path, &root_st)) return finish_local_job(a, errno, "source not found");
   job_set_current("Scanning folder");
-  if(size_walker(a->path, root_st.st_dev, &items, &bytes, 1) != 0) {
-    int saved_errno = errno;
-    char err[192];
-    snprintf(err, sizeof(err), "delete scan: %s",
-             job_cancelled() ? "cancelled" : strerror(saved_errno));
-    errno = saved_errno;
-    job_end(-1, err);
-    free(a);
-    return NULL;
+  if(size_walker(a->path, root_st.st_dev, &items, &bytes, 1)) {
+    int error = errno;
+    job_set_error("delete scan: %s", job_cancelled() ? "cancelled" : strerror(error));
+    return finish_local_job(a, error, NULL);
   }
   atomic_store(&g_job.total_files, (int)(items > 0 ? items : 1));
   atomic_store(&g_job.total_bytes, bytes);
 
-  if(delete_recursive(a->path, root_st.st_dev, 1) != 0) {
-    char err[160];
-    snprintf(err, sizeof(err), "delete: %s",
-             job_cancelled() ? "cancelled" : strerror(errno));
-    job_end(-1, err);
-    free(a);
-    return NULL;
-  }
-  bfpilot_search_mark_stale("delete");
-  job_end(0, NULL);
-  free(a);
-  return NULL;
+  int error = delete_recursive(a->path, root_st.st_dev, 1) ? errno : 0;
+  if(error) job_set_error("delete: %s", job_cancelled() ? "cancelled" : strerror(error));
+  if(!error || atomic_load(&g_job.done_files)) bfpilot_search_mark_stale("delete");
+  return finish_local_job(a, error, NULL);
 }
 
 
@@ -3337,6 +3274,8 @@ rename_handler(const http_request_t *req) {
 static int
 status_handler(const http_request_t *req) {
   (void)download_expire_pending();
+  /* Do not mix the previous item's counts and speed with a new item's path. */
+  pthread_mutex_lock(&g_job.lock);
   int busy = atomic_load(&g_job.busy);
   long tb = atomic_load(&g_job.total_bytes);
   long cb = atomic_load(&g_job.copied_bytes);
@@ -3366,7 +3305,8 @@ status_handler(const http_request_t *req) {
   time_t started_at;
   time_t ended_at;
 
-  pthread_mutex_lock(&g_job.lock);
+  int batch_index = atomic_load(&g_job.batch_index);
+  int batch_total = atomic_load(&g_job.batch_total);
   snprintf(verb, sizeof(verb), "%s", g_job.verb);
   snprintf(current, sizeof(current), "%s", g_job.current);
   snprintf(source, sizeof(source), "%s", g_job.source);
@@ -3377,21 +3317,14 @@ status_handler(const http_request_t *req) {
   started_ms = g_job.started_ms;
   started_at = g_job.started_at;
   ended_at = g_job.ended_at;
-  pthread_mutex_unlock(&g_job.lock);
-
-  pthread_mutex_lock(&g_download.lock);
-  unsigned long download_id = g_download.id;
-  pthread_mutex_unlock(&g_download.lock);
 
   time_t now = time(NULL);
   time_t ref_at = busy ? now : (ended_at ? ended_at : now);
   long elapsed = started_at > 0 && ref_at > started_at
                      ? (long)(ref_at - started_at)
                      : 0;
-  if(busy) {
-    long now_ms = monotonic_ms();
-    elapsed_ms = now_ms > started_ms ? now_ms - started_ms : 0;
-  }
+  long now_ms = busy ? monotonic_ms() : 0;
+  if(busy) elapsed_ms = now_ms > started_ms ? now_ms - started_ms : 0;
   double speed_bps = elapsed_ms > 0 && cb > 0
                          ? ((double)cb * 1000.0) / (double)elapsed_ms
                          : 0.0;
@@ -3400,8 +3333,6 @@ status_handler(const http_request_t *req) {
 
   double instant_bps = 0.0;
   if(busy) {
-    long now_ms = monotonic_ms();
-    pthread_mutex_lock(&g_job.lock);
     long w_dt = now_ms - g_job.window_sample_ms;
     long w_db = cb - g_job.window_sample_bytes;
     if(w_dt >= 600 && w_db >= 0) {
@@ -3412,8 +3343,12 @@ status_handler(const http_request_t *req) {
     } else {
       instant_bps = g_job.last_instant_bps;
     }
-    pthread_mutex_unlock(&g_job.lock);
   }
+  pthread_mutex_unlock(&g_job.lock);
+
+  pthread_mutex_lock(&g_download.lock);
+  unsigned long download_id = g_download.id;
+  pthread_mutex_unlock(&g_download.lock);
   if(instant_bps <= 0.0 && speed_bps > 0.0) {
     instant_bps = speed_bps;
   }
@@ -3453,7 +3388,7 @@ status_handler(const http_request_t *req) {
       "\"etaSeconds\":%ld}",
       download_id, tb, cb, known ? "true" : "false", tf, df, ff, (long)started_at, (long)ended_at,
       elapsed, elapsed_ms, read_bytes, written_bytes,
-      atomic_load(&g_job.batch_index), atomic_load(&g_job.batch_total), pipeline_files,
+      batch_index, batch_total, pipeline_files,
       serial_files, writeback_syncs, (unsigned int)COPY_BUF_SIZE, source_dev,
       destination_dev, last_errno, speed, avg_mbps, instant_speed, instant_mbps, eta) != 0) {
     free(b.data);
@@ -6749,27 +6684,22 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   size_t dlen = strlen(dir);
   while(dlen > 1 && dir[dlen - 1] == '/') dir[--dlen] = 0;
 
-  if(has_relpath && relpath[0]) {
-    char tmp[768];
-    snprintf(tmp, sizeof(tmp), "%s", relpath);
-    char *seg = tmp;
-    while(seg && *seg) {
-      char *slash = strchr(seg, '/');
-      if(slash) *slash = 0;
-      if(*seg) {
-        if(!upload_segment_safe(seg)) {
-          drain_body(req->fd, initial_size, content_size);
-          return serve_error(req, 400, "bad relative path");
-        }
-        size_t used = strlen(dir);
-        if(used + strlen(seg) + 2 >= sizeof(dir)) {
-          drain_body(req->fd, initial_size, content_size);
-          return serve_error(req, 400, "upload path too long");
-        }
-        snprintf(dir + used, sizeof(dir) - used, "/%s", seg);
+  if(has_relpath) {
+    char *next = NULL;
+    for(char *part = strtok_r(relpath, "/", &next); part; part = strtok_r(NULL, "/", &next)) {
+      if(!upload_segment_safe(part)) {
+        drain_body(req->fd, initial_size, content_size);
+        return serve_error(req, 400, "bad relative path");
       }
-      if(!slash) break;
-      seg = slash + 1;
+      size_t length = strlen(part);
+      size_t separator = dir[dlen - 1] == '/' ? 0 : 1;
+      if(length + separator >= sizeof(dir) - dlen) {
+        drain_body(req->fd, initial_size, content_size);
+        return serve_error(req, 400, "upload path too long");
+      }
+      if(separator) dir[dlen++] = '/';
+      memcpy(dir + dlen, part, length + 1);
+      dlen += length;
     }
   }
 

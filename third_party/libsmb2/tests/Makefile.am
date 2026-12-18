@@ -7,23 +7,10 @@ LDADD = ../lib/libsmb2.la
 noinst_PROGRAMS = prog_ls prog_mkdir prog_rmdir prog_cat \
 	smb2-dcerpc-coder-test
 
-EXTRA_PROGRAMS = ld_sockerr
-CLEANFILES = ld_sockerr.o ld_sockerr.so
+# Tool-dependent tests are only available in the upstream distribution.
+T = $(shell grep -L -E "ld_sockerr|smb2-cp" test_*.sh)
 
-ld_sockerr_SOURCES = ld_sockerr.c
-ld_sockerr_CFLAGS = $(AM_CFLAGS) -fPIC
-
-bin_SCRIPTS = ld_sockerr.so
-
-ld_sockerr.o: ld_sockerr-ld_sockerr.o
-	$(LIBTOOL) --mode=link $(CC) -o $@ $^
-
-ld_sockerr.so: ld_sockerr.o
-	$(CC) -shared -o ld_sockerr.so ld_sockerr.o -ldl
-
-T = `ls test_*.sh`
-
-test: $(noinst_PROGRAMS) $(bin_SCRIPTS)
+test: $(noinst_PROGRAMS)
 	for TEST in $(T); do \
 		echo "Running $$TEST"; \
 		echo "--------------"; \

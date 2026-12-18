@@ -4,6 +4,9 @@
 
 [Release notes and changes since 0.4.4](docs/RELEASE_NOTES_v0.5.0.md)
 
+- Use the same 7-Zip service for automatic and manual 7z extraction,
+  including password-protected and split archives. Clarify third-party credits
+  and distribution terms in [NOTICE.md](NOTICE.md).
 - Show NTFS USB drives in Files and Storage automatically. Recognize a PS5
   partition even when the whole-disk scan returns no volumes. Offer explicit
   write access for a single session on supported drives. Verify the volume,

@@ -3,19 +3,13 @@
  **************************************************************************/
 #include "rar.hpp"
 
-#ifdef USE_SSE
-#include <wmmintrin.h>
+// BFpilot, 2026-12-18. Use the LZMA SDK CPU feature checks on PS5.
+#if defined(PS5_PAYLOAD) && defined(__x86_64__) && !defined(__linux__)
+extern "C" int CPU_IsSupported_AES(void);
 #endif
 
-#if defined(PS5_PAYLOAD) && defined(USE_SSE) && defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
-static bool CpuHasAesNi()
-{
-  uint Regs[4];
-  __asm__ volatile("cpuid"
-                   : "=a"(Regs[0]), "=b"(Regs[1]), "=c"(Regs[2]), "=d"(Regs[3])
-                   : "a"(1), "c"(0));
-  return (Regs[2] & 0x2000000)!=0;
-}
+#ifdef USE_SSE
+#include <wmmintrin.h>
 #endif
 
 static byte S[256]=
@@ -129,8 +123,8 @@ void Rijndael::Init(bool Encrypt,const byte *key,uint keyLen,const byte * initVe
   }
   else
     AES_NI=false;
-#elif defined(PS5_PAYLOAD) && defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
-  AES_NI=CpuHasAesNi();
+#elif defined(PS5_PAYLOAD) && defined(__x86_64__) && !defined(__linux__)
+  AES_NI=CPU_IsSupported_AES()!=0;
 #elif defined(__GNUC__)
   AES_NI=__builtin_cpu_supports("aes");
 #endif

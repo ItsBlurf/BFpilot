@@ -41,3 +41,9 @@ Remote walkers also require bounded depth and visited directory identities.
 Host GCC build fix (11 Dec 2026): removed a duplicated `static` specifier on
 `smb2_getinfo_async_flags`, introduced by the BFpilot change above. Clang only
 warned; GCC rejects it. No behavior change.
+
+On 18 December 2026 BFpilot removed three separate GPLv3+ tools that
+were never used by the payload build. They are the RPM packaging script,
+the socket fault injector and the standalone copy utility. The auxiliary
+Automake files omit the corresponding targets and dependent tests.
+The complete upstream tree is available at the revision in BFPILOT_SOURCE.json.

@@ -46,12 +46,13 @@ See [temporary files and recovery](PRIVATE_STAGING.md).
 ## Decoder settings
 
 Automatic mode uses the full archive service, with read-ahead and two 4 MiB output
-buffers. The decoder chooses its thread count; status reports
-`threadMode: decoder-default`. Choosing `threads=1..8` uses the integrated RAR/7z
-decoders instead. Integrated ZIP decoding is single-threaded.
+buffers. The decoder chooses its thread count and reports
+`threadMode: decoder-default`. With `threads=1..8`, RAR uses UnRAR and 7z
+passes the requested limit to the same 7-Zip service. The actual number of
+threads depends on the compression method. Integrated ZIP decoding uses one thread.
 
-ZIP directory checks and 7z path, space and expansion checks run before automatic
-extraction. The integrated ZIP decoder uses 4 MiB input and 16 MiB output buffers
+The 7z service checks file counts and expansion before extracting, including
+split archives. ZIP directory checks run before automatic extraction. The integrated ZIP decoder uses 4 MiB input and 16 MiB output buffers
 and flushes output every 256 MiB during large members.
 
 ## Batch API

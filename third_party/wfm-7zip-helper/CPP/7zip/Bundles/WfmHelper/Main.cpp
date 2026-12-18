@@ -29,7 +29,7 @@
 #include <sys/prctl.h>
 #endif
 
-#define WFM_HELPER_VERSION "BF7Z/1 26.03-2-bf2"
+#define WFM_HELPER_VERSION "BF7Z/1 26.03-2-bf3"
 #define WFM_HELPER_PROCESS_NAME "bfpilot-7zip"
 
 #ifdef WFM_PLATFORM_PS5
@@ -63,6 +63,7 @@ struct ExtractWork
   size_t itemCount;
   char *password;
   int overwrite;
+  unsigned decodeThreads;
   int cancelRequested;
   uint32_t state;
   uint32_t currentIndex;
@@ -309,6 +310,12 @@ static int ParseExtractRequest(const char *payload, uint32_t payloadSize,
       if (extensionLength != 1 || data[offset] > 1) return -1;
       work->overwrite = data[offset];
     }
+    else if (extensionId == 2)
+    {
+      if (extensionLength != 1 || data[offset] < 1 || data[offset] > 8 ||
+          work->decodeThreads) return -1;
+      work->decodeThreads = data[offset];
+    }
     offset += extensionLength;
   }
   return 0;
@@ -415,6 +422,7 @@ static void *ExtractWorker(void *argument)
   char message[256] = { 0 };
 
   callbacks.context = work;
+  callbacks.decodeThreads = work->decodeThreads;
   callbacks.isCanceled = EngineIsCanceled;
   callbacks.setProgress = EngineSetProgress;
   callbacks.setCurrentFile = EngineSetCurrentFile;

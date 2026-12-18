@@ -9,6 +9,7 @@ struct WfmEngineCallbacks
   int (*isCanceled)(void *context);
   void (*setProgress)(void *context, uint64_t done, uint64_t total);
   void (*setCurrentFile)(void *context, const char *path);
+  unsigned decodeThreads;
 };
 
 enum WfmEngineResult

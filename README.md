@@ -144,8 +144,9 @@ before sharing any lines.
 
 ## Credits and license
 
-BFpilot is [MIT licensed](LICENSE). It builds on and learned from the work of many
-people in the PS5 homebrew community. Packages and Payloads were inspired by
+BFpilot's own code is [MIT licensed](LICENSE). The libraries, archive helper and
+SDK runtime have their own terms. Thanks to the PS5 homebrew community for
+the ideas and tools behind BFpilot. Packages and Payloads were inspired by
 [ItsPLK](https://github.com/itsPLK), Storage by
 [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer), and the fan
 controls by [drakmor](https://github.com/drakmor/fan_target). Thanks to

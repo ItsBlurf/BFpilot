@@ -7,7 +7,7 @@ the corresponding helper source/build scripts and applicable notices.
 
 The helper is built separately and embedded in BFpilot's single distributed ELF.
 It starts on demand with a BFpilot-owned process, lock, Unix socket and framed
-protocol identity (BF7Z/1 26.03-2-bf2). It never kills or replaces another daemon.
+protocol identity (BF7Z/1 26.03-2-bf3). It never kills or replaces another daemon.
 PS5 filesystem at-calls use BFpilot's checked syscall adapter. The build enables
 C++ exceptions explicitly and uses the workspace SDK wrappers and response-file
 linking. Source dependencies are tracked. TAR.ZST/TZST compound expansion is
@@ -24,3 +24,8 @@ routing, failures, cancellation and coordinator restart during finalization.
 The source-only reference and unchanged-engine controls remain available outside
 the product tree for fair comparison. Do not label local modifications as an
 unchanged upstream benchmark.
+
+On 18 December 2026 BFpilot added optional 7z thread limits to the private
+protocol and checks for the expanded size and member count of 7z streams,
+including archives opened through the split handler. Main.cpp, WfmEngine.cpp,
+WfmEngine.h and the extraction and output stream tests were updated.
