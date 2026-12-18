@@ -90,10 +90,16 @@ fn child_descriptor(
         let parent = read_descriptor(volume, mft, record, secure, index, &mut rest[..MAX_DESCRIPTOR])?;
         let owner = parent.owner.ok_or(Status::AccessDenied)?.raw();
         let group = parent.group.ok_or(Status::AccessDenied)?.raw();
-        // Windows removable volumes commonly grant create rights to Everyone
-        // rather than directly to the owner. Include S-1-1-0 in both allow
-        // and deny checks, without assuming any privileged group membership.
-        let groups = [TokenSid { sid: &[1,1,0,0,0,0,0,1,0,0,0,0], deny_only: false }];
+        // Model the directory owner locally, like Slate's mapped caller.
+        // Include Everyone and Authenticated Users for ordinary account SIDs.
+        // Never assume Administrators membership or modify an existing ACL.
+        let everyone = [1,1,0,0,0,0,0,1,0,0,0,0];
+        let authenticated = [1,1,0,0,0,0,0,5,11,0,0,0];
+        let account = owner.len() == 28 && owner.starts_with(&[1,5,0,0,0,0,0,5,21,0,0,0]);
+        let groups = [
+            TokenSid { sid: &everyone, deny_only: false },
+            TokenSid { sid: &authenticated, deny_only: !account },
+        ];
         if !parent.check_file_access(&FileAccessToken { user: owner, groups: &groups }, access)? {
             return Err(Status::AccessDenied);
         }
@@ -117,6 +123,61 @@ fn writable_boot(image: &mut Image) -> AbiResult<BootSector> {
     }
     image.source.length = volume_bytes;
     Ok(boot)
+}
+
+/// Probe the root through the read callback only. Never initialize or
+/// modify the journal while deciding whether a drive can enter write mode.
+/// # Safety
+/// The source and caller-owned buffers must remain valid through the call.
+#[no_mangle]
+pub unsafe extern "C" fn bfntfs_check_write(
+    source: *const Source, scratch: *mut c_void, size: usize, stage: *mut u32,
+) -> c_int {
+    if stage.is_null() || source.is_null() || scratch.is_null() || size < METADATA_SCRATCH_BYTES {
+        return Status::Argument as c_int;
+    }
+    *stage = 1;
+    let mut src = source.read();
+    let work = slice::from_raw_parts_mut(scratch.cast::<u8>(), size);
+    let check = (|| -> AbiResult<()> {
+        let mut sector = [0; BOOT_SECTOR_BYTES];
+        src.read_exact_at(0, &mut sector)?;
+        let boot = BootSector::parse(&sector)?;
+        if !boot.writable_geometry() { return Err(Status::Unsupported); }
+        let mut volume = Volume::new(src, boot)?;
+        *stage = 2;
+        let mut desc = [0; 4096];
+        if let Err(err) = directory_descriptor(&mut volume, work, 0, &mut desc) {
+            // Keep the rejection stage useful without logging account names,
+            // identifiers or any files on the volume.
+            if matches!(err, Status::AccessDenied) {
+                let record_size = boot.record_bytes as usize;
+                let index_size = descriptor_scratch_bytes(boot.index_block_bytes as usize);
+                let _ = with_record(&mut volume, work, 0, |volume, mft, _, record, work| {
+                    let (secure, rest) = work.split_at_mut(record_size);
+                    let (index, rest) = rest.split_at_mut(index_size);
+                    let sd = read_descriptor(volume, mft, record, secure, index, &mut rest[..0x20014])?;
+                    *stage = match (sd.owner, sd.group) {
+                        (None, _) => 21,
+                        (_, None) => 22,
+                        _ => 23, // Both present, directory creation denied.
+                    };
+                    Ok(())
+                });
+            }
+            return Err(err);
+        }
+        *stage = 3;
+        child_descriptor(&mut volume, work, 0, false, &mut desc)?;
+        *stage = 4;
+        Writer::prepare_with_diagnostics(&mut src, boot, work, |reason| {
+            // A small stable identifier for the failing validation step.
+            *stage = reason.bytes().fold(4_u32, |v, byte| v.wrapping_mul(31) + u32::from(byte));
+        })?;
+        *stage = 0;
+        Ok(())
+    })();
+    result_code(check)
 }
 
 /// Run one operation inside a writer session. A writer that hit an I/O

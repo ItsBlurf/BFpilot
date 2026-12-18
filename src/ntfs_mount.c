@@ -601,7 +601,11 @@ int bfpilot_ntfs_enable_writes(const char *root) {
     if (!rc && (!same_selection() || !bfpilot_ntfs_drive_path(opened_path))) rc = -ESTALE;
     if (!rc && drive_in_use()) rc = -EBUSY;
     if (!rc) rc = check_package_sources(root);
-    if (!rc) rc = bfpilot_ntfs_drive_enable(image, opened_partition);
+    if (!rc) {
+        uint32_t stage = 0;
+        rc = bfpilot_ntfs_drive_enable(image, opened_partition, &stage);
+        if (rc) bfpilot_log("ntfs: drive preflight stage=%u rc=%d", stage, rc);
+    }
     if (!rc) {
         space_cached = 0;
         rc = bfpilot_ntfs_image_generation(image, generation);

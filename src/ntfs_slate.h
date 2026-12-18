@@ -54,6 +54,7 @@ struct bfntfs_write_source {
     bfntfs_flush flush;
 };
 
+int bfntfs_check_write(const struct bfntfs_source *, void *, size_t, uint32_t *stage);
 int bfntfs_mkdir(const struct bfntfs_write_source *, void *, size_t, uint64_t parent,
                  const char *, size_t, uint64_t ntfs_timestamp);
 

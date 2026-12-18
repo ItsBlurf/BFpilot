@@ -835,7 +835,7 @@ int bfpilot_ntfs_drive_writable(const struct bfpilot_ntfs_image *image) {
 
 /* No on-disk write permission. Revalidate the device, partition, volume
  * serial and flush support through the new handle before any modification. */
-int bfpilot_ntfs_drive_enable(struct bfpilot_ntfs_image *image, unsigned partition) {
+int bfpilot_ntfs_drive_enable(struct bfpilot_ntfs_image *image, unsigned partition, uint32_t *stage) {
     if (!image || !image->drive || image->drive->revision) return -EINVAL;
     int rc = bfpilot_ntfs_image_check(image);
     if (rc) return rc;
@@ -855,6 +855,15 @@ int bfpilot_ntfs_drive_enable(struct bfpilot_ntfs_image *image, unsigned partiti
                 check.serial != image->serial)) rc = -ESTALE;
     if (!rc && (info.dirty || info.sector_bytes != check.drive->sector ||
                 (info.record_bytes != 1024 && info.record_bytes != 4096))) rc = -EROFS;
+    if (!rc) {
+        void *scratch = malloc(BFNTFS_WRITE_WORKSPACE_BYTES);
+        if (!scratch) rc = -ENOMEM;
+        else {
+            int status = bfntfs_check_write(&check.source, scratch, BFNTFS_WRITE_WORKSPACE_BYTES, stage);
+            rc = check.io_error ? check.io_error : slate_status(status);
+            free(scratch);
+        }
+    }
     if (!rc) rc = volume_flush(&check);
     struct timespec now;
     if (!rc && clock_gettime(CLOCK_MONOTONIC, &now)) rc = -errno;
