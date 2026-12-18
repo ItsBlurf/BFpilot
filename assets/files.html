@@ -2024,7 +2024,13 @@
       // can return to the first one and leave Back to the browser.
       const current = window.history.state && window.history.state.bfpilotPath
         ? (window.history.state.bfpilotIndex || 0) : -1;
-      const data = { bfpilotPath: clean, bfpilotIndex: Math.max(0, replace ? current : current + 1) };
+      // Where Back leads from here. "Up" uses Back only when that is the parent.
+      const entry = window.history.state;
+      const previous = entry ? (replace ? entry.bfpilotPrevious : entry.bfpilotPath) : '';
+      const data = {
+        bfpilotPath: clean, bfpilotIndex: Math.max(0, replace ? current : current + 1),
+        bfpilotPrevious: previous || ''
+      };
       if (replace && window.history.replaceState) {
         window.history.replaceState(data, '', hash);
       } else {
@@ -2228,6 +2234,9 @@
       }, ms);
     }
 
+    // Building the comparison rules for every pair made large folders slow.
+    const nameOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+
     function sortEntries(entries) {
       const key = state.sort.key;
       const direction = state.sort.direction;
@@ -2235,24 +2244,16 @@
         if (a.dir !== b.dir) return a.dir ? -1 : 1;
         let result = 0;
         if (key === 'type') {
-          result = fileType(a).localeCompare(fileType(b), 'en', {
-            numeric: true, sensitivity: 'base'
-          });
+          result = nameOrder.compare(fileType(a), fileType(b));
         } else if (key === 'size') {
           result = Number(a.size || 0) - Number(b.size || 0);
         } else if (key === 'mtime') {
           result = Number(a.mtime || 0) - Number(b.mtime || 0);
         } else if (key === 'mode') {
           result = Number(a.mode || 0) - Number(b.mode || 0);
-        } else {
-          result = displayFsText(a.name).localeCompare(displayFsText(b.name), 'en', {
-            numeric: true, sensitivity: 'base'
-          });
         }
         if (result === 0) {
-          result = displayFsText(a.name).localeCompare(displayFsText(b.name), 'en', {
-            numeric: true, sensitivity: 'base'
-          });
+          result = nameOrder.compare(displayFsText(a.name), displayFsText(b.name));
         }
         return result * direction;
       });
@@ -3831,18 +3832,27 @@
       }
     }
 
+    let listRequest = 0;
     async function runSearch() {
       const query = el('search-query').value.trim();
       if (!query) {
         state.search.active = false;
         state.search.query = '';
-        await refresh();
+        await reloadFolder();
         return;
       }
+      // Only the newest search or folder load may fill the list.
+      const request = ++listRequest;
+      while (state.loadingPath) await new Promise(done => setTimeout(done, 50));
+      if (request !== listRequest) return;
+      // The selected rows are about to disappear, so no action may use them.
+      state.selected.clear();
       showLoading();
+      updateSelection();
       try {
         const data = await api('/api/fs/search?q=' + encodeURIComponent(query) +
           '&limit=500&scope=path');
+        if (request !== listRequest) return;
         state.search.active = true;
         state.search.query = query;
         state.search.root = data.indexedRoot || data.root || state.search.root || 'all';
@@ -3859,6 +3869,7 @@
           suffix + formatText(' matches | ') + Number(data.elapsedMs || 0).toFixed(0) + 'ms' +
           (data.stale ? formatText(' | stale') : '');
       } catch (err) {
+        if (request !== listRequest) return;
         state.entries = [];
         state.search.active = true;
         drawList();
@@ -3877,15 +3888,20 @@
       el('search-query').value = '';
       state.search.active = false;
       state.search.query = '';
-      await refresh();
+      await reloadFolder();
       await refreshSearchStatus(true);
+    }
+
+    /* The open folder, not a path that was typed but never opened. */
+    function reloadFolder() {
+      return loadDirectory(state.path, { historyMode: '' });
     }
 
     async function refreshCurrentView() {
       if (state.search.active && (el('search-query').value || '').trim()) {
         await runSearch();
       } else {
-        await refresh();
+        await reloadFolder();
       }
     }
 
@@ -3898,6 +3914,7 @@
       const previousSearchActive = state.search.active;
       const targetPath = cleanPath(path || previousPath);
       state.loadingPath = true;
+      listRequest++;
       el('paste').disabled = true;
       state.search.active = false;
       setPathInput(targetPath);
@@ -3986,12 +4003,13 @@
         toast(formatText('Finish or cancel the active task first'), 'err');
         return;
       }
-      if (state.historyReady && historyPath() === state.path &&
-          window.history && window.history.back) {
+      const previousPath = state.path;
+      const entry = window.history && window.history.state;
+      if (state.historyReady && historyPath() === previousPath && entry &&
+          entry.bfpilotPrevious === parentPath(previousPath) && window.history.back) {
         window.history.back();
         return;
       }
-      const previousPath = state.path;
       openPath(parentPath(previousPath), { revealPath: previousPath });
     }
 
@@ -4785,12 +4803,19 @@
       el('archive-stop').disabled = Boolean(batch.cancelRequested);
       return text;
     }
-    function pollArchiveBatch(identifier, quiet = false) {
+    let watchedBatch = '';
+    function showArchiveResult(batch) {
+      watchedBatch = '';
+      const text = renderArchiveBatch(batch);
+      if (Number(batch.succeeded)) refreshCurrentView();
+      toast(text, batch.failed || batch.state === 'error' ? 'err' : 'ok');
+    }
+    function pollArchiveBatch(identifier) {
       const epoch = ++archivePollEpoch;
-      archiveBatchId = identifier;
+      archiveBatchId = watchedBatch = identifier;
       if (state.archiveTimer) clearInterval(state.archiveTimer);
       if (state.jobHideTimer) clearTimeout(state.jobHideTimer);
-      if (!quiet) el('job').classList.add('show');
+      el('job').classList.add('show');
 
       let inFlight = false;
       async function tick() {
@@ -4817,8 +4842,7 @@
             clearInterval(state.archiveTimer); state.archiveTimer = 0;
             // Completed history belongs in the toolbar, not an old progress meter.
             el('job').classList.remove('show');
-            if (Number(batch.succeeded) && !quiet) refreshCurrentView();
-            if (!quiet) toast(text, batch.failed || batch.state === 'error' ? 'err' : 'ok');
+            showArchiveResult(batch);
           }
         } catch (err) {
           if (epoch === archivePollEpoch) el('job-text').textContent = formatText('Waiting for archive status...') + ' ' + translateMessage(err.message);
@@ -4837,15 +4861,18 @@
 
         if (batch.count) archiveBatchId = batch.id;
         if (['prepared', 'running', 'recovering'].includes(batch.state)) {
-          pollArchiveBatch(batch.id, true);
-          el('job').classList.add('show');
+          pollArchiveBatch(batch.id);
         } else if (state.archiveTimer || el('job-verb').textContent === 'Extract') {
           const job = await api('/api/fs/archive/status');
           if (['prepared', 'starting', 'recovering', 'running', 'finalizing'].includes(job.state)) return;
+          const watched = state.archiveTimer && watchedBatch === batch.id;
+          // A single archive has its own timer, which reports the result itself.
+          if (state.archiveTimer && !watched) return;
           ++archivePollEpoch;
-          if (state.archiveTimer) clearInterval(state.archiveTimer);
+          if (watched) clearInterval(state.archiveTimer);
           state.archiveTimer = 0;
           el('job').classList.remove('show');
+          if (watched) showArchiveResult(batch); // ended while the page was hidden
         }
       } catch (_) {
         // Keep an uncertain active task visible; never replay it after sleep.
@@ -4926,7 +4953,9 @@
         toast(formatText('No selection'), 'err');
         return;
       }
-      if (!confirm(formatText('Delete ') + paths.length + formatText(' item(s)?'))) return;
+      const names = paths.slice(0, 5).map(path => displayFsText(baseName(path)));
+      if (paths.length > names.length) names.push('…');
+      if (!confirm(formatText('Delete ') + paths.length + formatText(' item(s)?') + '\n\n' + names.join('\n'))) return;
 
       const ntfs = state.networkProtocol === 'ntfs';
       const folder = state.path;
@@ -5662,8 +5691,7 @@
     }
 
     function updateChmodCheckboxes(oct) {
-      const { u, g, o, full } = parseOctalDigits(oct);
-      el('chmod-octal').value = full;
+      const { u, g, o } = parseOctalDigits(oct);
       el('chmod-ur').checked = !!(u & 4);
       el('chmod-uw').checked = !!(u & 2);
       el('chmod-ux').checked = !!(u & 1);
@@ -5673,6 +5701,11 @@
       el('chmod-or').checked = !!(o & 4);
       el('chmod-ow').checked = !!(o & 2);
       el('chmod-ox').checked = !!(o & 1);
+    }
+
+    function setChmodMode(oct) {
+      el('chmod-octal').value = parseOctalDigits(oct).full;
+      updateChmodCheckboxes(oct);
     }
 
     function calculateChmodOctal() {
@@ -5693,10 +5726,10 @@
         targetEl.textContent = displayFsText(entryPath(entries[0]));
         let mode = entries[0].mode !== undefined ? (entries[0].mode & 0777) : 0755;
         let modeStr = '0' + mode.toString(8);
-        updateChmodCheckboxes(modeStr);
+        setChmodMode(modeStr);
       } else {
         targetEl.textContent = entries.length + formatText(' items selected');
-        updateChmodCheckboxes('0755');
+        setChmodMode('0755');
       }
 
       const hasDir = entries.some(e => e.dir);
@@ -5769,8 +5802,9 @@
           const text = data.text || '';
           const writable = data.writable === undefined ? !readOnly : data.writable;
           editorVersion = data.version || '';
-          editorOriginalContent = text;
           el('editor-textarea').value = text;
+          // The field turns Windows line endings into plain ones.
+          editorOriginalContent = el('editor-textarea').value;
           el('editor-textarea').disabled = false;
           el('editor-textarea').readOnly = !writable;
           el('editor-save').disabled = !writable;
@@ -6273,8 +6307,26 @@
 
       // Log viewer setup
       let logTimer = null;
+      let logRequest = 0;   // newest request; older answers are dropped
+      let logBusy = false;  // a slow console gets no overlapping requests
 
       async function fetchLogs() {
+        const request = ++logRequest;
+        logBusy = true;
+        // Only the live log can be cleared; the others are files on the console.
+        el('log-clear').disabled = el('log-select').value !== 'live';
+        try { await loadLogs(() => request === logRequest); }
+        finally { if (request === logRequest) logBusy = false; }
+      }
+
+      function closeLogs() {
+        el('log-overlay').style.display = 'none';
+        if (logTimer) { clearInterval(logTimer); logTimer = null; }
+        logRequest++;
+        logBusy = false;
+      }
+
+      async function loadLogs(current) {
         const select = el('log-select');
         if (!select) return;
         const value = select.value;
@@ -6286,6 +6338,7 @@
             const r = await fetch('/api/diag/logs?fmt=text&tail=300');
             if (!r.ok) throw new Error('HTTP ' + r.status);
             let t = await r.text();
+            if (!current()) return;
             const filter = el('log-filter') ? el('log-filter').value.trim().toLowerCase() : '';
             if (filter) {
               t = t.split('\n').filter(line => line.toLowerCase().includes(filter)).join('\n');
@@ -6294,7 +6347,7 @@
             lc.textContent = t || formatText('Live log buffer is empty.');
             if (autoScroll) lc.scrollTop = lc.scrollHeight;
           } catch (err) {
-            lc.textContent = formatText('Error reading live logs: ') + translateMessage(err.message);
+            if (current()) lc.textContent = formatText('Error reading live logs: ') + translateMessage(err.message);
           }
           return;
         }
@@ -6304,7 +6357,8 @@
             const r = await fetch('/fs/system_data/priv/error/history?fmt=json');
             if (!r.ok) throw new Error('HTTP ' + r.status);
             const entries = await r.json();
-            
+            if (!current()) return;
+
             // Sort by mtime descending (newest first)
             entries.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
             
@@ -6321,6 +6375,7 @@
                 const fr = await fetch('/fs' + filePath);
                 if (!fr.ok) continue;
                 const txt = await fr.text();
+                if (!current()) return;
                 const cleanTxt = txt.replace(/^\uFEFF/, '');
                 const obj = JSON.parse(cleanTxt);
                 
@@ -6342,13 +6397,14 @@
                 // Ignore parse errors for individual files
               }
             }
+            if (!current()) return;
             const filter = el('log-filter') ? el('log-filter').value.trim().toLowerCase() : '';
             if (filter && combinedText) {
               combinedText = combinedText.split('\n').filter(l => l.toLowerCase().includes(filter)).join('\n');
             }
             lc.textContent = combinedText || formatText('Failed to parse error history.');
           } catch (err) {
-            lc.textContent = formatText('Error loading error history: ') + translateMessage(err.message);
+            if (current()) lc.textContent = formatText('Error loading error history: ') + translateMessage(err.message);
           }
           return;
         }
@@ -6365,6 +6421,7 @@
           const r = await fetch('/fs' + path + '?tail=100000');
           if (!r.ok) throw new Error('HTTP ' + r.status);
           let t = await r.text();
+          if (!current()) return;
           const filter = el('log-filter') ? el('log-filter').value.trim().toLowerCase() : '';
           if (filter && t) {
             t = t.split('\n').filter(l => l.toLowerCase().includes(filter)).join('\n');
@@ -6373,7 +6430,7 @@
           lc.textContent = t || formatText('No logs found.');
           if (autoScroll) lc.scrollTop = lc.scrollHeight;
         } catch (err) {
-          lc.textContent = formatText('Error loading log: ') + translateMessage(err.message);
+          if (current()) lc.textContent = formatText('Error loading log: ') + translateMessage(err.message);
         }
       }
 
@@ -6381,13 +6438,10 @@
         el('log-overlay').style.display = 'flex';
         fetchLogs();
         if (logTimer) clearInterval(logTimer);
-        logTimer = setInterval(fetchLogs, 2000);
+        logTimer = setInterval(() => { if (!logBusy) fetchLogs(); }, 2000);
       });
 
-      el('log-close').addEventListener('click', () => {
-        el('log-overlay').style.display = 'none';
-        if (logTimer) { clearInterval(logTimer); logTimer = null; }
-      });
+      el('log-close').addEventListener('click', closeLogs);
 
       el('log-clear').addEventListener('click', async () => {
         const value = el('log-select') ? el('log-select').value : '';
@@ -6415,7 +6469,8 @@
 
       el('up').addEventListener('click', navigateParent);
       el('go').addEventListener('click', refresh);
-      el('refresh').addEventListener('click', () => { refreshPlaces(true, true); refresh(); });
+      // Go opens the typed path; Refresh reloads the folder that is open.
+      el('refresh').addEventListener('click', () => { refreshPlaces(true, true); reloadFolder(); });
       el('add-shortcut').addEventListener('click', () => addShortcut());
       el('save-folder-shortcut').addEventListener('click', () => {
         const folder = selectedEntries()[0];
@@ -6488,7 +6543,7 @@
           } else if (el('editor-overlay').style.display === 'flex') {
             closeEditor();
           } else if (el('log-overlay') && el('log-overlay').style.display === 'flex') {
-            el('log-overlay').style.display = 'none';
+            closeLogs();
           } else if (el('pkg-overlay') && el('pkg-overlay').style.display === 'flex') {
             closePkgModal();
           } else if (el('chmod-overlay') && el('chmod-overlay').style.display === 'flex') {
@@ -6500,7 +6555,10 @@
         if (event.key === 'Enter') refresh();
       });
       el('path').addEventListener('blur', () => setPathInput(el('path').value));
-      window.addEventListener('resize', () => setPathInput(state.path));
+      // An on-screen keyboard resizes the page; keep what is being typed.
+      window.addEventListener('resize', () => {
+        if (document.activeElement !== el('path')) setPathInput(state.path);
+      });
       window.addEventListener('popstate', async (event) => {
         if (!state.historyReady) return;
         if (state.rewindingHistory) {
@@ -6655,11 +6713,13 @@
         });
       });
       el('chmod-octal').addEventListener('input', () => {
-        updateChmodCheckboxes(el('chmod-octal').value);
+        // Never rewrite the field while the number is being typed.
+        const mode = el('chmod-octal').value.trim();
+        if (/^[0-7]{3,4}$/.test(mode)) updateChmodCheckboxes(mode);
       });
       document.querySelectorAll('.chmod-preset').forEach(btn => {
         btn.addEventListener('click', () => {
-          updateChmodCheckboxes(btn.dataset.mode);
+          setChmodMode(btn.dataset.mode);
         });
       });
       el('open-folder').addEventListener('click', openSelectedFolder);
@@ -6839,7 +6899,7 @@
         }
       });
       window.addEventListener('drop', async (event) => {
-        if (!hasDroppedFiles(event)) return;
+        if (event.defaultPrevented || !hasDroppedFiles(event)) return; // the file list took it
         event.preventDefault();
         dragDepth = 0;
         if (browser) browser.classList.remove('drag-active');
@@ -6871,7 +6931,7 @@
         if (IS_PS5_BROWSER && (code === 117 || key === 'F6' || key === 'R1')) {
           event.preventDefault(); if (!event.repeat) openFocusedFromR1('keyboard'); return;
         }
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        if ((tag === 'INPUT' && event.target.type !== 'checkbox') || tag === 'TEXTAREA' || tag === 'SELECT') {
           if (key === 'Escape' || code === 27) event.target.blur();
           return;
         }
