@@ -782,9 +782,11 @@
       const scroll = paneParts(f.pane, [h('h3', { text: f.nav.querySelector('[aria-selected="true"] span').textContent }),
         scan, network, info]);
       put(scroll, grid);
+      let drawn = '';
       draw();
       function draw(failed) {
         if (failed) {
+          drawn = '';
           scan.disabled = network.disabled = false;
           scan.textContent = t('Scan again');
           info.textContent = '';
@@ -798,6 +800,10 @@
         info.textContent = data.scanning ? (data.network ? t('Scanning network…') : t('Scanning…'))
           : [data.scanned_at && t('Scanned {when}', { when: when(data.scanned_at) }), msg(data.note)].filter(Boolean).join(' · ');
         const items = data.packages.filter(p => match(p, pk.view)).sort((a, b) => a.title.localeCompare(b.title) || a.path.localeCompare(b.path));
+        // Rebuilding the same cards would take the focus away during a scan.
+        const content = JSON.stringify(items.length ? items : data.scanning);
+        if (content === drawn) return;
+        drawn = content;
         put(grid, ...(items.length ? items.map(p => {
           const [label, kind] = stateText[p.state] || stateText.unknown;
           return card(p.has_icon ? img('/api/fs/pkg/icon?path=' + encodeURIComponent(p.path), 'PKG') : tile('PKG'),
@@ -951,7 +957,8 @@
       put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:calc(12px * var(--ts))' }, summary, top), ntfs);
       findNtfs(found);
       placesReady.then(list => put(driveGrid, ...drives(list).map(driveCard))).catch(e => put(driveGrid, warn(msg(e.message))));
-      titlesReady.then(list => {
+      titlesReady.then(() => {
+        const list = titles;
         const by = { app: 0, patch: 0, addcont: 0 };
         for (const x of list) by[x.kind] = (by[x.kind] || 0) + 1;
         put(summary, h('h3', { text: t('Installed') }), titleWarning(), h('dl', { class: 'sx-kv' },

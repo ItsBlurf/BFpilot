@@ -78,4 +78,38 @@ for (const p of ['/data', '/data/test']) { s2.path = p; a2.writeHistoryPath(p, f
 m2.win.history.back(); m2.flush((e) => { s2.path = e.state.bfpilotPath })
 assert.equal(s2.path, '/data', 'Back inside a folder returns to its parent entry')
 
+/* "Up" opens the parent folder even when the entry before is another folder. */
+{
+  const m = makeHistory()
+  const s = { path: '/', historyReady: false, rewindingHistory: false }
+  const opened = []
+  const names = ['cleanPath', 'parentPath', 'historyPath', 'pathHistoryChain', 'writeHistoryPath', 'seedHistoryPath', 'navigateParent']
+  const ui = new Function('window', 'state', 'openPath', 'pathNavigationBlocked', `${names.map(take).join('\n')}
+    return { writeHistoryPath, seedHistoryPath, navigateParent }`)(m.win, s, path => opened.push(path), () => false)
+  const go = (path, replace) => { s.path = path; ui.writeHistoryPath(path, replace) }
+  const up = () => {
+    opened.length = 0
+    ui.navigateParent()
+    m.flush(event => { s.path = event.state.bfpilotPath })
+    if (opened.length) go(opened[0], false)
+    return s.path
+  }
+  m.win.history.pushState(null, '', '#/')
+  ui.seedHistoryPath('/')
+  for (const path of ['/data', '/data/homebrew']) go(path, false)
+  assert.equal(up(), '/data', 'Up goes back to the parent entry')
+  assert.equal(opened.length, 0, 'Up uses the existing history entry')
+  go('/mnt/usb0/pkg', false) // "Show in Files" from another section
+  assert.equal(up(), '/mnt/usb0', 'Up after a jump opens the parent, not the folder before')
+  go('/@ntfs-image/1/vol', false); go('/@ntfs-image/1/vol/sub', false)
+  go('/data', true) // closing the volume replaces the entry
+  assert.equal(up(), '/', 'Up after a replaced entry opens the parent')
+}
+
+/* Refresh reloads the open folder; a path typed but not opened is Go's job. */
+const refreshHandler = /el\('refresh'\)\.addEventListener\('click', \(\) => \{([^}]*)\}\);/.exec(html)
+assert(refreshHandler && /\breloadFolder\(\)/.test(refreshHandler[1]) && !/\brefresh\(\)/.test(refreshHandler[1]), 'Refresh reloads the open folder')
+assert(html.includes("el('go').addEventListener('click', refresh);"), 'Go opens the typed path')
+assert(/function reloadFolder\(\) \{\n\s+return loadDirectory\(state\.path,/.test(take('reloadFolder')), 'reloadFolder uses the open path')
+
 console.log('root history host checks passed')
