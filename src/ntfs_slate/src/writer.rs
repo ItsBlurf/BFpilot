@@ -6,7 +6,7 @@ use ntfs_rs::file_lifecycle::{NodeKind, Removal};
 use ntfs_rs::namespace_writer::RenameTarget;
 use ntfs_rs::linux_names::{encode_linux, windows_reserved};
 use ntfs_rs::resident_writer::{WriteIo, Writer, MAX_WRITE, METADATA_SCRATCH_BYTES};
-use ntfs_rs::security::FileAccessToken;
+use ntfs_rs::security::{FileAccessToken, TokenSid};
 use ntfs_rs::security_create;
 use ntfs_rs::security_store::{descriptor_scratch_bytes, read_descriptor};
 use ntfs_rs::volume::{ReadAt, Volume};
@@ -90,7 +90,11 @@ fn child_descriptor(
         let parent = read_descriptor(volume, mft, record, secure, index, &mut rest[..MAX_DESCRIPTOR])?;
         let owner = parent.owner.ok_or(Status::AccessDenied)?.raw();
         let group = parent.group.ok_or(Status::AccessDenied)?.raw();
-        if !parent.check_file_access(&FileAccessToken { user: owner, groups: &[] }, access)? {
+        // Windows removable volumes commonly grant create rights to Everyone
+        // rather than directly to the owner. Include S-1-1-0 in both allow
+        // and deny checks, without assuming any privileged group membership.
+        let groups = [TokenSid { sid: &[1,1,0,0,0,0,0,1,0,0,0,0], deny_only: false }];
+        if !parent.check_file_access(&FileAccessToken { user: owner, groups: &groups }, access)? {
             return Err(Status::AccessDenied);
         }
         let length = security_create::descriptor(parent.raw(), owner, group, mode, directory, descriptor)?;

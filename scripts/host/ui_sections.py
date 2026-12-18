@@ -177,13 +177,13 @@ for vp in VIEWPORTS:
         page.click('#sections [data-section="storage"]')
         page.click('.sx-nav [data-view="overview"]')
         page.wait_for_selector("text=Look for NTFS drives")
-        page.wait_for_selector("text=NTFS drive 1")
+        page.wait_for_selector('.sx-row:has-text("NTFS drive 1")')
         check(f"{vname} discovery does not select a volume",
               asked and all(url.endswith("/ntfs/drives") for url in asked), asked)
         with page.expect_response("**/api/fs/ntfs/drives"):
             page.click("text=Look for NTFS drives")
-        page.wait_for_selector("text=NTFS drive 1")
-        page.locator("text=NTFS drive 1").scroll_into_view_if_needed()
+        page.wait_for_selector('.sx-row:has-text("NTFS drive 1")')
+        page.locator('.sx-row:has-text("NTFS drive 1")').scroll_into_view_if_needed()
         page.screenshot(path=str(OUT / f"{vname}-storage-ntfs.png"))
         page.click('.sx-row:has-text("NTFS drive 1") button.primary')
         page.wait_for_function("() => /could not be read/.test(document.getElementById('toast').textContent)")
