@@ -16,7 +16,7 @@ TV, phone or computer on the same local network.
 
 ## Lightweight at idle
 
-With all four features enabled, BFpilot used **about 9 MB of RAM at idle**
+With all four features enabled, BFpilot used **about 9–10 MB of RAM at idle**
 on my PS5. It frees the search index from memory when it’s no longer in use
 and closes the 7-Zip helper 30 seconds after extraction. Active jobs can use more.
 

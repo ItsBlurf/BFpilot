@@ -4,6 +4,8 @@
 Starts and restarts the host server itself.
 Usage: test_features.py BIN FIXTURE_ROOT FAKE_DIR REPO
 """
+import http.client
+import select
 import json
 import os
 import socket
@@ -283,22 +285,27 @@ start()
 # ---- idle connections close by themselves; a used one stays open
 idle = socket.create_connection(("127.0.0.1", 5905))
 used = socket.create_connection(("127.0.0.1", 5905))
-started = time.time()
+started = time.monotonic()
 idle.settimeout(25)
 used.settimeout(5)
 ok = True
-while time.time() - started < 20:
+closed = False
+while time.monotonic() - started < 20:
     used.sendall(b"GET /api/settings/prefs HTTP/1.1\r\nHost: x\r\n\r\n")
-    ok = ok and used.recv(4096).startswith(b"HTTP/1.1 200")
-    time.sleep(1)
-    idle.setblocking(False)
-    try:
-        if idle.recv(1) == b"":
-            break
-    except BlockingIOError:
-        pass
-waited = time.time() - started
-check(ok and 14 <= waited <= 18, f"an unused connection closes after 15 seconds ({waited:.0f}), a used one stays")
+    # TCP can split a response between header and body. Consume both before
+    # sending the next request, and observe the idle socket as it closes.
+    with http.client.HTTPResponse(used) as reply:
+        reply.begin()
+        reply.read()
+        ok = ok and reply.status == 200 and not reply.will_close
+    if select.select([idle], [], [], 1)[0]:
+        closed = idle.recv(1) == b""
+        break
+waited = time.monotonic() - started
+idle.close()
+used.close()
+check(closed and 14 <= waited <= 18, f"idle socket closes after 15 seconds ({waited:.3f}s)")
+check(ok, "all responses on the active socket were complete and successful")
 slow = socket.create_connection(("127.0.0.1", 5905))
 slow.settimeout(30)
 slow.sendall(b"GET /api/settings/prefs HTTP/1.1\r\n")

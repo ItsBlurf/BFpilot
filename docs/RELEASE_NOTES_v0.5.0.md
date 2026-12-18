@@ -62,7 +62,7 @@ if needed) before disconnecting the drive. Reopening starts read-only again.
 
 ## Lightweight at idle
 
-With all four features enabled, BFpilot used **about 9 MB at idle** on my PS5.
+With all four features enabled, BFpilot used **about 9–10 MB at idle** on my PS5.
 It releases the search index from memory and closes the 7-Zip helper after
 extraction. Active jobs can use more.
 
