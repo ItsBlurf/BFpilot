@@ -20,6 +20,9 @@ int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partitio
 /* A USB drive's device name, such as /dev/da0. It opens like an image, with
  * its own sector size, and refuses every write with -EROFS. */
 int bfpilot_ntfs_drive_path(const char *path);
+int bfpilot_ntfs_drive_open(const char *path, unsigned *sector, struct bfpilot_ntfs_image **out);
+int bfpilot_ntfs_probe_slot(struct bfpilot_ntfs_image *, unsigned sector, unsigned partition,
+                            struct bfntfs_info *info);
 void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image);
 
 /* Recheck descriptor and path identity without reading volume metadata. */

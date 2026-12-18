@@ -520,7 +520,8 @@ job_begin(const char *verb) {
 static void
 job_reset(const char *verb) {
   pthread_mutex_lock(&g_job.lock);
-  atomic_store(&g_job.total_known, 1);
+  /* A status request can arrive before the copy worker inspects its source. */
+  atomic_store(&g_job.total_known, strcmp(verb, "copy") != 0 && strcmp(verb, "move") != 0);
   atomic_store(&g_job.plan_bytes, 0);
   atomic_store(&g_job.plan_files, 0);
   atomic_store(&g_job.total_bytes, 0);
@@ -2719,47 +2720,24 @@ fs_totals(const char *path, fs_total_info_t *info) {
   memset(info, 0, sizeof(*info));
   if(statvfs(path, &vfs) != 0) return;
 
+  /* Counts are in f_frsize units. The preferred I/O size can be different,
+   * especially on removable media. Do not wrap a bogus size into a drive. */
   unsigned long long block = vfs.f_frsize ? vfs.f_frsize : vfs.f_bsize;
-  info->total = (unsigned long long)vfs.f_blocks * block;
-  info->free_bytes = (unsigned long long)vfs.f_bfree * block;
-  info->available = (unsigned long long)vfs.f_bavail * block;
-  info->reserved = info->free_bytes > info->available
-                       ? info->free_bytes - info->available
-                       : 0;
-  info->used = info->total > info->free_bytes
-                   ? info->total - info->free_bytes
-                   : 0;
-  info->usable_total = info->total > info->reserved
-                           ? info->total - info->reserved
-                           : info->total;
-  info->usable_used = info->usable_total > info->available
-                          ? info->usable_total - info->available
-                          : 0;
-  info->used_pct = info->total > 0
-                       ? ((double)info->used * 100.0) / (double)info->total
-                       : 0.0;
-  info->usable_used_pct =
-      info->usable_total > 0
-          ? ((double)info->usable_used * 100.0) / (double)info->usable_total
-          : 0.0;
-  info->ok = 1;
+  if(!block || vfs.f_blocks > ULLONG_MAX / block ||
+     vfs.f_bfree > vfs.f_blocks || vfs.f_bavail > vfs.f_bfree) return;
+  fs_total_values(info, vfs.f_blocks * block, vfs.f_bfree * block, vfs.f_bavail * block);
 }
 
 
 static int
-append_fs_place(json_buf_t *b, int *first, const char *label,
-                const char *path, const char *kind, int custom,
-                int mounted) {
-  struct stat st;
-  int network=bfpilot_io_virtual_path(path);
-  memset(&st,0,sizeof(st));
-  if(!network && (stat(path, &st) != 0 || !S_ISDIR(st.st_mode))) return 0;
-
+append_place_info(json_buf_t *b, int *first, const char *label,
+                  const char *path, const char *kind, int custom,
+                  const struct stat *st) {
   if(!*first && json_append(b, ",") != 0) return -1;
   *first = 0;
 
   fs_total_info_t fs = {0};
-  if(!network)fs_totals(path, &fs);
+  if(st) fs_totals(path, &fs);
 
   if(json_append(b, "{\"label\":") != 0 ||
      json_string(b, label && label[0] ? label : safe_basename_label(path)) != 0 ||
@@ -2768,15 +2746,15 @@ append_fs_place(json_buf_t *b, int *first, const char *label,
      json_append(b, ",\"kind\":") != 0 ||
      json_string(b, kind ? kind : "path") != 0 ||
      json_appendf(b,
-                  ",\"custom\":%s,\"mounted\":%s,\"dev\":%lu,"
+                  ",\"custom\":%s,\"mounted\":true,\"dev\":%lu,"
                   "\"statvfs\":%s,\"totalBytes\":%llu,\"freeBytes\":%llu,"
                   "\"availableBytes\":%llu,\"reservedBytes\":%llu,"
                   "\"usedBytes\":%llu,\"usedPercent\":%.2f,"
                   "\"usableTotalBytes\":%llu,\"usableUsedBytes\":%llu,"
                   "\"usableUsedPercent\":%.2f,"
                   "\"writable\":null,\"writeProbe\":\"skipped-read-only\"}",
-                  custom ? "true" : "false", mounted ? "true" : "false",
-                  (unsigned long)st.st_dev, fs.ok ? "true" : "false",
+                  custom ? "true" : "false",
+                  st ? (unsigned long)st->st_dev : 0UL, fs.ok ? "true" : "false",
                   fs.total, fs.free_bytes, fs.available, fs.reserved,
                   fs.used, fs.used_pct, fs.usable_total, fs.usable_used,
                   fs.usable_used_pct) != 0) {
@@ -2787,10 +2765,20 @@ append_fs_place(json_buf_t *b, int *first, const char *label,
 
 
 static int
+append_fs_place(json_buf_t *b, int *first, const char *label,
+                const char *path, const char *kind, int custom) {
+  struct stat st;
+  int network = bfpilot_io_virtual_path(path);
+  if(!network && (lstat(path, &st) || !S_ISDIR(st.st_mode))) return 0;
+  return append_place_info(b, first, label, path, kind, custom, network ? NULL : &st);
+}
+
+
+static int
 append_mount_candidate(json_buf_t *b, int *first, const char *path,
                        const char *kind, dev_t mnt_dev) {
   struct stat st;
-  if(stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+  if(lstat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
 
   if(st.st_dev == mnt_dev) {
     return 0;
@@ -2807,14 +2795,14 @@ append_mount_candidate(json_buf_t *b, int *first, const char *path,
     snprintf(label, sizeof(label), "%s", path + strlen("/mnt/"));
     for(char *p = label; *p; p++) *p = (char)toupper((unsigned char)*p);
   }
-  return append_fs_place(b, first, label, path, kind, 0, 1);
+  return append_place_info(b, first, label, path, kind, 0, &st);
 }
 
 
 struct smb_places {json_buf_t *buffer;int *first;};
 static int append_smb_place(const bfpilot_smb_record_t *record,void *context) {
   struct smb_places *places=context;char path[64];snprintf(path,sizeof(path),"/smb/%s",record->id);
-  return append_fs_place(places->buffer,places->first,record->label,path,"network",0,1);
+  return append_fs_place(places->buffer,places->first,record->label,path,"network",0);
 }
 #ifdef BFPILOT_ENABLE_NET_READ
 static int append_net_place(const bfpilot_net_record_t *record, int has_password,
@@ -2824,7 +2812,7 @@ static int append_net_place(const bfpilot_net_record_t *record, int has_password
   char path[32];
   snprintf(path, sizeof(path), "/net/%s", record->id);
   return append_fs_place(places->buffer, places->first, record->label,
-                         path, "network", 0, 1);
+                         path, "network", 0);
 }
 #endif
 static int
@@ -2837,11 +2825,11 @@ places_request(const http_request_t *req) {
                       "],\"places\":[") != 0) return -1;
   int first = 1;
 
-  if(append_fs_place(&b, &first, "Root", "/", "root", 0, 1) != 0 ||
-     append_fs_place(&b, &first, "Homebrew", "/data/homebrew", "homebrew", 0, 1) != 0 ||
-     append_fs_place(&b, &first, "Mounts", "/mnt", "mounts", 0, 1) != 0 ||
-     append_fs_place(&b, &first, "User", "/user", "user", 0, 1) != 0 ||
-     append_fs_place(&b, &first, "Data", "/data", "internal", 0, 1) != 0) {
+  if(append_fs_place(&b, &first, "Root", "/", "root", 0) != 0 ||
+     append_fs_place(&b, &first, "Homebrew", "/data/homebrew", "homebrew", 0) != 0 ||
+     append_fs_place(&b, &first, "Mounts", "/mnt", "mounts", 0) != 0 ||
+     append_fs_place(&b, &first, "User", "/user", "user", 0) != 0 ||
+     append_fs_place(&b, &first, "Data", "/data", "internal", 0) != 0) {
     free(b.data);
     return -1;
   }
@@ -2851,36 +2839,35 @@ places_request(const http_request_t *req) {
     char volume[1024];
     int writable = 0;
     if(!bfpilot_ntfs_selected_volume(volume, &writable) &&
-       append_fs_place(&b, &first, "NTFS volume", BFPILOT_NTFS_IMAGE_ROOT, "ntfs", 0, 1) != 0) {
+       append_fs_place(&b, &first, "NTFS volume", BFPILOT_NTFS_IMAGE_ROOT, "ntfs", 0) != 0) {
       free(b.data);
       return -1;
     }
   }
 #endif
 
+  /* Reuse the exact same USB and extended drive snapshot in both arrays.
+   * A disconnect during this request cannot turn one slot into two answers. */
+  size_t mounts_start = b.len;
   struct stat mnt_st;
-  dev_t mnt_dev = 0;
-  if(stat("/mnt", &mnt_st) == 0) mnt_dev = mnt_st.st_dev;
-
-  for(int i = 0; i < 8; i++) {
-    char path[24];
-    snprintf(path, sizeof(path), "/mnt/usb%d", i);
-    if(append_mount_candidate(&b, &first, path, "usb", mnt_dev) != 0) {
-      free(b.data);
-      return -1;
+  if(lstat("/mnt", &mnt_st) == 0 && S_ISDIR(mnt_st.st_mode)) {
+    static const char *const kinds[] = {"usb", "ext"};
+    for(int kind = 0; kind < 2; ++kind) {
+      for(int i = 0; i < 8; ++i) {
+        char path[24];
+        snprintf(path, sizeof(path), "/mnt/%s%d", kinds[kind], i);
+        if(append_mount_candidate(&b, &first, path, kinds[kind], mnt_st.st_dev)) {
+          free(b.data);
+          return -1;
+        }
+      }
     }
   }
-  for(int i = 0; i < 8; i++) {
-    char path[24];
-    snprintf(path, sizeof(path), "/mnt/ext%d", i);
-    if(append_mount_candidate(&b, &first, path, "ext", mnt_dev) != 0) {
-      free(b.data);
-      return -1;
-    }
-  }
+  if(b.data[mounts_start] == ',') ++mounts_start;
+  size_t mounts_len = b.len - mounts_start;
 
   struct smb_places network={&b,&first};
-  if(append_fs_place(&b,&first,"Network","/smb","network",0,1)!=0||
+  if(append_fs_place(&b,&first,"Network","/smb","network",0)!=0||
      bfpilot_smb_records(append_smb_place,&network)!=0){free(b.data);return serve_error(req,500,"cannot read saved SMB connections");}
 #ifdef BFPILOT_ENABLE_NET_READ
   if(bfpilot_net_records(append_net_place, &network) != 0) {
@@ -2897,34 +2884,26 @@ places_request(const http_request_t *req) {
   }
   for(int i = 0; i < shortcut_count; i++) {
     if(append_fs_place(&b, &first, shortcuts[i].label, shortcuts[i].path,
-                       "custom", 1, 1) != 0) {
+                       "custom", 1) != 0) {
       free(b.data);
       return -1;
     }
   }
 
+#ifdef BFPILOT_ENABLE_NTFS_IMAGE
+  if(json_appendf(&b, "],\"usbDevices\":\"%llx\",\"mounts\":[",
+                 (unsigned long long)bfpilot_ntfs_device_hint()) != 0) {
+#else
   if(json_append(&b, "],\"mounts\":[") != 0) {
+#endif
     free(b.data);
     return -1;
   }
 
-  int mount_first = 1;
-  for(int i = 0; i < 8; i++) {
-    char path[24];
-    snprintf(path, sizeof(path), "/mnt/usb%d", i);
-    if(append_mount_candidate(&b, &mount_first, path, "usb", mnt_dev) != 0) {
-      free(b.data);
-      return -1;
-    }
-  }
-  for(int i = 0; i < 8; i++) {
-    char path[24];
-    snprintf(path, sizeof(path), "/mnt/ext%d", i);
-    if(append_mount_candidate(&b, &mount_first, path, "ext", mnt_dev) != 0) {
-      free(b.data);
-      return -1;
-    }
-  }
+  if(json_grow(&b, mounts_len)) { free(b.data); return -1; }
+  memcpy(b.data + b.len, b.data + mounts_start, mounts_len);
+  b.len += mounts_len;
+  b.data[b.len] = 0;
 
   if(json_append(&b, "]}") != 0) {
     free(b.data);

@@ -106,7 +106,10 @@ try:
             break
         except OSError:
             time.sleep(0.2)
+    s, places = call("/api/fs/places")
+    check(s == 200 and places.get("usbDevices", "0") != "0", "USB change hint for Files")
     s, j = call("/api/fs/ntfs/drives")
+    check(not call("/api/fs/ntfs/volume")[1]["selected"], "discovery leaves selection untouched")
     got = {(d["path"], d["partition"]) for d in j.get("drives", [])}
     check(s == 200 and {(late, 10), (four, 1), (bare, 0)} <= got and not any(p == other for p, _ in got),
           f"NTFS partitions are found, other drives are not listed {j}")
@@ -138,7 +141,7 @@ try:
     check(s == 200 and not j["writable"], "a drive never becomes writable")
     s, j = call("/api/fs/ntfs/volume", b"", path=late, writable=1)
     check(s == 400, f"asking for writes is refused {s} {j.get('error')}")
-    for bad in ("/dev/sda", "/dev/loop0p1", "/dev/zero", "/dev/loop", "/dev/../dev/loop0"):
+    for bad in ("/dev/sda", "/dev/loop0p0", "/dev/loop0p1x", "/dev/loop0p-1", "/dev/zero", "/dev/loop", "/dev/../dev/loop0"):
         s, j = call("/api/fs/ntfs/volume", b"", path=bad, partition=0)
         check(s in (400, 404), f"{bad} is refused {s} {j.get('error')}")
     s, j = call("/api/fs/ntfs/volume", b"", path=other, partition=1)

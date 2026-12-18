@@ -22,7 +22,8 @@ static char test_root[256], status_path[300], status_tmp[300], log_path[300];
 #endif
 static atomic_int calls;
 static atomic_int release_submission;
-static int reject, wrong_order;
+static int reject, wrong_order, pause_only;
+static atomic_int finish_during_validation;
 static bfpilot_pkg_outcome_t reject_outcome;
 static char api_status[4096];
 static int http_error;
@@ -50,6 +51,11 @@ void bfpilot_log(const char *fmt, ...) { (void)fmt; }
 void bfpilot_notify(const char *title, const char *message) { (void)title; (void)message; }
 int bfpilot_pkg_file_validate(const char *path, bfpilot_pkg_file_info_t *info, char *error, size_t cap) {
   (void)error; (void)cap; memset(info, 0, sizeof(*info)); info->size = 4096;
+  if(atomic_exchange(&finish_during_validation, 0)) {
+    /* An overlapping selection finishes validation just after item 5. */
+    atomic_store(&release_submission, 1);
+    for(int wait = 0; wait < 5000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
+  }
   snprintf(info->content_id, sizeof(info->content_id), "TEST-%s", base_name(path));
   return 0;
 }
@@ -63,6 +69,7 @@ int bfpilot_appinst_install_pkg(const char *path, const char *name, bfpilot_appi
   result->used_embedded_worker = 1;
   if(index == reject) {
     while(!atomic_load(&release_submission)) usleep(1000);
+    if(pause_only) return 0;
     result->pkg_outcome = reject_outcome;
     return reject_outcome == BFPILOT_PKG_OUTCOME_KNOWN ? -EIO : -ETIMEDOUT;
   }
@@ -139,6 +146,61 @@ int main(void) {
           pages_ok ? "PASS" : "FAIL");
   failures += !pages_ok;
 
+  /* Issue #20: item two is still waiting on the worker. A status file
+   * failure must never show the result of an earlier queue as today's. */
+  reject = 1;
+  pause_only = 1;
+  wrong_order = 0;
+  atomic_store(&calls, 0);
+  atomic_store(&release_submission, 0);
+  int blocked_status = !mkdir(status_tmp, 0700);
+  int start5 = bfpilot_pkg_install_start(paths, 5, NULL, &admission, error, sizeof(error));
+  snprintf(ack, sizeof(ack), "%s", admission.id);
+  for(int wait = 0; wait < 5000 && atomic_load(&calls) < 2; wait++) usleep(1000);
+  int waiting = blocked_status && !start5 && atomic_load(&calls) == 2 && bfpilot_pkg_is_busy();
+  for(int poll = 0; poll < 3 && waiting; poll++) {
+    waiting = !bfpilot_pkg_status_request(&request) && strstr(api_status, ack) &&
+        strstr(api_status, "\"busy\":true") && strstr(api_status, "\"currentIndex\":2") &&
+        strstr(api_status, "\"packageCount\":5") && strstr(api_status, "\"submitted\":1") &&
+        strstr(api_status, "part-1.pkg") && atomic_load(&calls) == 2;
+  }
+  atomic_store(&finish_during_validation, 1);
+  int duplicate = bfpilot_pkg_install_start(paths, 5, NULL, &admission, error, sizeof(error));
+  atomic_store(&release_submission, 1);
+  for(int wait = 0; wait < 5000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
+  int ended = !bfpilot_pkg_is_busy() && !bfpilot_pkg_status_request(&request) &&
+      strstr(api_status, ack) && strstr(api_status, "\"busy\":false") &&
+      strstr(api_status, "\"state\":\"accepted\"") && strstr(api_status, "\"submitted\":5");
+  int once = duplicate == -ESTALE && atomic_load(&calls) == 5 && !wrong_order;
+  fprintf(out, "%s five-item queue shows item 2 then all five accepted despite blocked status writes\n",
+          waiting && ended ? "PASS" : "FAIL");
+  fprintf(out, "%s slow overlapping selection cannot replay the completed queue\n", once ? "PASS" : "FAIL");
+  failures += !(waiting && ended);
+  failures += !once;
+  if(blocked_status && rmdir(status_tmp)) failures++;
+
+  /* A separate batch may still start. It must clear the unsaved snapshot. */
+  wrong_order = 0;
+  atomic_store(&calls, 0);
+  atomic_store(&release_submission, 0);
+  int first = bfpilot_pkg_install_start(paths, 2, NULL, &admission, error, sizeof(error));
+  for(int wait = 0; wait < 5000 && atomic_load(&calls) < 2; wait++) usleep(1000);
+  atomic_store(&finish_during_validation, 1);
+  int distinct = bfpilot_pkg_install_start(paths + 2, 3, NULL, &admission, error, sizeof(error));
+  atomic_store(&release_submission, 1);
+  for(int wait = 0; wait < 5000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
+  char saved_status[4096];
+  read_status(saved_status, sizeof(saved_status));
+  int separate = !first && !distinct && admission.added == 3 && !bfpilot_pkg_is_busy() &&
+      atomic_load(&calls) == 5 && !wrong_order &&
+      !bfpilot_pkg_status_request(&request) && !strcmp(api_status, saved_status) &&
+      strstr(api_status, admission.id) && strstr(api_status, "\"submitted\":3");
+  fprintf(out, "%s distinct delayed batch starts normally and status file recovers\n",
+          separate ? "PASS" : "FAIL");
+  failures += !separate;
+  pause_only = 0;
+  ack[0] = 0;
+
   reject = 1;
   wrong_order = 0;
   atomic_store(&calls, 0);
@@ -161,39 +223,40 @@ int main(void) {
   failures += !append_ok;
   ack[0] = 0;
 
-  for(int run = 0; run < 2; run++) {
-    reject = 2;
-    reject_outcome = run == 0 ? BFPILOT_PKG_OUTCOME_UNCONFIRMED
+  for(int run = -1; run < 2; run++) {
+    reject = run < 0 ? 1 : 2;
+    reject_outcome = run <= 0 ? BFPILOT_PKG_OUTCOME_UNCONFIRMED
                               : BFPILOT_PKG_OUTCOME_WORKER_TIMEOUT;
     wrong_order = 0;
     atomic_store(&calls, 0);
     atomic_store(&release_submission, 0);
     int rc = bfpilot_pkg_install_start(paths, 5, ack, &admission, error, sizeof(error));
-    for(int wait = 0; wait < 1000 && atomic_load(&calls) < 3; wait++) usleep(1000);
+    for(int wait = 0; wait < 5000 && atomic_load(&calls) < reject + 1; wait++) usleep(1000);
     char status[4096];
-    int active = rc == 0 && atomic_load(&calls) == 3 && bfpilot_pkg_is_busy() &&
+    const char *accepted = run < 0 ? "\"submitted\":1" : "\"submitted\":2";
+    int active = rc == 0 && atomic_load(&calls) == reject + 1 && bfpilot_pkg_is_busy() &&
         bfpilot_pkg_status_request(&request) == 0 &&
         strstr(api_status, "\"state\":\"submitting\"") &&
         strstr(api_status, admission.id) &&
         strstr(api_status, "\"busy\":true") &&
-        strstr(api_status, "\"submitted\":2") &&
-        strstr(api_status, "\"currentIndex\":3") &&
-        strstr(api_status, "part-2.pkg");
+        strstr(api_status, accepted) &&
+        strstr(api_status, run < 0 ? "\"currentIndex\":2" : "\"currentIndex\":3") &&
+        strstr(api_status, run < 0 ? "part-1.pkg" : "part-2.pkg");
     atomic_store(&release_submission, 1);
     for(int wait = 0; wait < 1000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
     read_status(status, sizeof(status));
-    const char *unconfirmed = run == 0 ? "\"unconfirmed\":1" : "\"unconfirmed\":0";
+    const char *unconfirmed = run <= 0 ? "\"unconfirmed\":1" : "\"unconfirmed\":0";
     const char *not_attempted = run == 0 ? "\"notAttempted\":2" : "\"notAttempted\":3";
-    int stopped = !bfpilot_pkg_is_busy() && atomic_load(&calls) == 3 &&
+    int stopped = !bfpilot_pkg_is_busy() && atomic_load(&calls) == reject + 1 &&
         !wrong_order && strstr(status, "\"state\":\"stopped\"") &&
-        strstr(status, "\"busy\":false") && strstr(status, "\"submitted\":2") &&
+        strstr(status, "\"busy\":false") && strstr(status, accepted) &&
         strstr(status, admission.id) &&
         strstr(status, "\"failed\":0") && strstr(status, unconfirmed) &&
         strstr(status, not_attempted) &&
         bfpilot_pkg_status_request(&request) == 0 && !strcmp(api_status, status);
-    fprintf(out, "%s five-item queue identifies the active third package and stops after %s\n",
-            active && stopped ? "PASS" : "FAIL",
-            run == 0 ? "unconfirmed submission" : "worker readiness timeout");
+    fprintf(out, "%s five-item queue identifies active package %d and stops after %s\n",
+            active && stopped ? "PASS" : "FAIL", reject + 1,
+            run <= 0 ? "unconfirmed submission" : "worker readiness timeout");
     if(!active || !stopped) {
       failures++;
       fprintf(out, "DETAIL rc=%d active=%d stopped=%d calls=%d status=%s\n",
@@ -204,9 +267,10 @@ int main(void) {
     int validated = 0, submitted = 0, item_result = 0, terminal = 0;
     while(log && fgets(line, sizeof(line), log)) {
       if(!strstr(line, admission.id)) continue;
-      validated |= strstr(line, "item=3 phase=validate bytes=") != NULL;
-      submitted |= validated && strstr(line, "item=3 phase=appinst-submit validationMs=");
-      item_result |= submitted && strstr(line, "item=3 phase=item-result") &&
+      int current = strstr(line, run < 0 ? "item=2 " : "item=3 ") != NULL;
+      validated |= current && strstr(line, "phase=validate bytes=");
+      submitted |= current && validated && strstr(line, "phase=appinst-submit validationMs=");
+      item_result |= current && submitted && strstr(line, "phase=item-result") &&
           strstr(line, "appInstMs=") && strstr(line, "journal=0");
       terminal |= item_result && strstr(line, "phase=terminal state=stopped") &&
           strstr(line, "unconfirmed=") && strstr(line, "elapsedMs=");
@@ -215,13 +279,13 @@ int main(void) {
     fprintf(out, "%s package log ties validation, submission, and terminal state to one queue\n",
             terminal ? "PASS" : "FAIL");
     failures += !terminal;
-    if(run == 0) {
+    if(run <= 0) {
       snprintf(ack, sizeof(ack), "%s", admission.id);
       reopen_queue();
       int stale = bfpilot_pkg_install_start(paths, 5, "stale", &admission, error, sizeof(error));
       int blocked = bfpilot_pkg_install_start(paths, 5, NULL, &admission, error, sizeof(error));
       int retained = stale == -ESTALE && blocked == -EALREADY && !strcmp(ack, admission.id) &&
-          atomic_load(&calls) == 3 && bfpilot_pkg_results_request(&request) == 0 &&
+          atomic_load(&calls) == reject + 1 && bfpilot_pkg_results_request(&request) == 0 &&
           strstr(api_status, ack) && strstr(api_status, "\"state\":\"unconfirmed\"") &&
           strstr(api_status, "\"state\":\"unattempted\"") &&
           strstr(api_status, "\"state\":\"accepted\"");

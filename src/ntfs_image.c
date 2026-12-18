@@ -603,7 +603,13 @@ int bfpilot_ntfs_drive_path(const char *path) {
         return 0;
     const char *number = path + sizeof(prefix) - 1;
     size_t digits = strspn(number, "0123456789");
-    return digits >= 1 && digits <= 2 && !number[digits];
+    if (!digits || digits > 2) return 0;
+    if (!number[digits]) return 1;
+    /* A kernel partition node already starts at the partition boundary. */
+    const char *part = number + digits;
+    if (*part != 'p' || part[1] < '1' || part[1] > '9') return 0;
+    size_t n = strspn(part + 1, "0123456789");
+    return n <= 2 && !part[n+1];
 }
 
 static int drive_size(int fd, uint64_t *size, unsigned *sector) {
@@ -625,7 +631,7 @@ static int drive_size(int fd, uint64_t *size, unsigned *sector) {
     return 0;
 }
 
-int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,
+static int open_source(const char *path, unsigned *logical_sector,
                            struct bfpilot_ntfs_image **out) {
     if (!out)
         return -EINVAL;
@@ -663,25 +669,55 @@ int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partitio
     if (!image->path || !image->scratch || (drive && !image->drive))
         rc = -ENOMEM;
     if (!rc && drive)
-        rc = drive_size(fd, &image->size, &sector);
+        rc = drive_size(fd, &image->size, logical_sector);
     if (!rc)
         rc = bfpilot_ntfs_image_check(image);
-    if (!rc)
-        rc = bfpilot_ntfs_partition(image_read, image, image->size,
-                                    sector, partition, &image->extent);
-    if (!rc) {
-        struct bfntfs_info info;
-        image->source = (struct bfntfs_source){image, volume_read, image->extent.length};
-        rc = bfpilot_ntfs_image_info(image, 0, &info);
-        if (!rc)
-            image->serial = info.serial;
-    }
     if (rc) {
         bfpilot_ntfs_image_close(image);
         return rc;
     }
     *out = image;
     return 0;
+}
+
+int bfpilot_ntfs_drive_open(const char *path, unsigned *sector, struct bfpilot_ntfs_image **out) {
+    if (!path || !sector || !out || !bfpilot_ntfs_drive_path(path)) return -EINVAL;
+    int rc = open_source(path, sector, out);
+    if (!rc && !(*out)->drive) {
+        bfpilot_ntfs_image_close(*out);
+        *out = NULL;
+        return -ENOTSUP;
+    }
+    return rc;
+}
+
+/* Reuse the same read-only descriptor and sector cache across candidate slots.
+ * A failed device read is terminal even if it returned a format-like errno. */
+int bfpilot_ntfs_probe_slot(struct bfpilot_ntfs_image *image, unsigned sector, unsigned partition,
+                            struct bfntfs_info *info) {
+    if (!image || !info || image->fd < 0 || image->io_error) return -EIO;
+    int rc = bfpilot_ntfs_partition(image_read, image, image->size,
+                                    sector, partition, &image->extent);
+    if (image->io_error) return -EIO;
+    if (rc) return rc;
+    image->source = (struct bfntfs_source){image, volume_read, image->extent.length};
+    rc = bfpilot_ntfs_image_info(image, 0, info);
+    if (image->io_error) return -EIO;
+    if (!rc) image->serial = info->serial;
+    return rc;
+}
+
+int bfpilot_ntfs_image_open(const char *path, unsigned sector, unsigned partition,
+                           struct bfpilot_ntfs_image **out) {
+    int rc = open_source(path, &sector, out);
+    if (rc) return rc;
+    struct bfntfs_info info;
+    rc = bfpilot_ntfs_probe_slot(*out, sector, partition, &info);
+    if (rc) {
+        bfpilot_ntfs_image_close(*out);
+        *out = NULL;
+    }
+    return rc;
 }
 
 void bfpilot_ntfs_image_close(struct bfpilot_ntfs_image *image) {

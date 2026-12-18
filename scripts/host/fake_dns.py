@@ -3,7 +3,7 @@
 
 Usage: fake_dns.py PORT LOGFILE. Logs every queried name. Answers:
   api.github.com        a reply with a wrong id first (must be ignored),
-                        then CNAME + A 127.0.0.1
+                        wrong question, unrelated A, then CNAME + A 127.0.0.1
   codeload.github.com   NXDOMAIN
   raw.githubusercontent.com  A 0.0.0.0 (a blocked-style answer)
   anything else         A 127.0.0.1
@@ -45,10 +45,14 @@ while True:
         f.write(name + "\n")
     if name == "api.github.com":
         s.sendto(reply(qid ^ 0x5555, question, answers=a_record("6.6.6.6"), count=1), peer)
+        # Matching ID alone must not turn a wrong question into a DNS failure.
+        s.sendto(reply(qid, question[:1] + b"x" + question[2:], rcode=3), peer)
         target = b"\x03lb1\x06github\x03com\x00"
         cname = b"\xc0\x0c" + struct.pack(">HHIH", 5, 1, 60, len(target)) + target
         a = target + struct.pack(">HHIH", 1, 1, 60, 4) + socket.inet_aton("127.0.0.1")
-        s.sendto(reply(qid, question, answers=cname + a, count=2), peer)
+        # github.com (suffix at offset 16) is not the requested api.github.com.
+        other = b"\xc0\x10" + a_record("6.6.6.6")[2:]
+        s.sendto(reply(qid, question, answers=other + cname + a, count=3), peer)
     elif name == "codeload.github.com":
         s.sendto(reply(qid, question, rcode=3), peer)
     elif name == "raw.githubusercontent.com":

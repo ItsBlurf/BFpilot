@@ -70,7 +70,7 @@ s, j = call("/api/payloads/github/releases", repo="fixture/payloads", refresh=1)
 check(s == 200 and j.get("releases"), "on: release list loads")
 check("api.github.com" in asked(), "on: api.github.com looked up")
 last = call("/api/settings/system")[1]["github_dns"]["last"]
-check("127.0.0.1" in last and "6.6.6.6" not in last, "spoofed-id reply ignored, CNAME chain followed")
+check(last.startswith("api.github.com: 127.0.0.1 ("), "ignored wrong ID, question and unrelated address, followed CNAME")
 
 # The built-in catalog's GitHub Pages host is allowed; other catalog hosts are never looked up.
 reset()

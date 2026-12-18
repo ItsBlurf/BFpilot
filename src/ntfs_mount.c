@@ -1,4 +1,5 @@
 #include "ntfs_mount.h"
+#include "diag.h"
 #include "path_ops.h"
 #include "paths.h"
 #include "pkg_source_journal.h"
@@ -363,40 +364,97 @@ static int no_volume_here(int rc) {
     return rc == -EINVAL || rc == -ENOTSUP || rc == -ENOENT || rc == -EBADMSG;
 }
 
-int bfpilot_ntfs_find_drives(int (*found)(const struct bfpilot_ntfs_drive *, void *), void *context) {
-    int failed = 0;
-    for (unsigned number = 0; number < 16; number++) {
-        struct bfpilot_ntfs_drive drive = {0};
 #ifdef __linux__
-        snprintf(drive.path, sizeof(drive.path), "/dev/loop%u", number);
+#define DISK_PREFIX "/dev/loop"
 #else
-        snprintf(drive.path, sizeof(drive.path), "/dev/da%u", number);
+#define DISK_PREFIX "/dev/da"
 #endif
+
+/* Inexpensive change hint for the open Files page. Do not open disks or read
+ * partitions on the periodic places request. A click always validates again. */
+uint64_t bfpilot_ntfs_device_hint(void) {
+    uint64_t hint = 0;
+    for (unsigned n = 0; n < 16; ++n) {
+        char name[32];
         struct stat st;
-        if (lstat(drive.path, &st))
-            continue;
-        for (unsigned slot = 0; slot <= PARTITIONS_TRIED; slot++) {
-            struct bfpilot_ntfs_image *probe = NULL;
-            struct bfntfs_info info;
-            int rc = bfpilot_ntfs_image_open(drive.path, 512, slot, &probe);
-            if (!rc)
-                rc = bfpilot_ntfs_image_info(probe, 0, &info);
-            bfpilot_ntfs_image_close(probe);
-            if (!rc) {
-                drive.partition = slot;
-                drive.bytes = info.volume_bytes;
-                rc = found(&drive, context);
-                if (rc)
-                    return rc;
-                if (!slot)
-                    break; /* the whole drive is one volume */
-            } else if (!no_volume_here(rc)) {
-                failed += rc != -ENXIO; /* an empty card reader slot */
-                break;
-            }
+        snprintf(name, sizeof(name), DISK_PREFIX "%u", n);
+        if (!lstat(name, &st) && (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode))) {
+            hint = hint * 16777619u + n + 1;
+            hint = hint * 16777619u + st.st_ino;
+            hint = hint * 16777619u + st.st_ctime;
         }
     }
-    return failed;
+    return hint;
+}
+
+static int scan_node(struct bfpilot_ntfs_drive *drive, unsigned last,
+                     int (*found)(const struct bfpilot_ntfs_drive *, void *), void *context,
+                     unsigned *count, int *failed) {
+    struct bfpilot_ntfs_image *probe = NULL;
+    unsigned sector = 0;
+    int rc = bfpilot_ntfs_drive_open(drive->path, &sector, &probe);
+    if (rc) {
+        if (rc != -ENXIO && rc != -ENOENT) {
+            bfpilot_log("ntfs: %s open/geometry rc=%d", drive->path, rc);
+            *failed = 1;
+        }
+        return 0;
+    }
+    int result = 0, first = 0, second = 0;
+    for (unsigned slot = 0; slot <= last; slot++) {
+        struct bfntfs_info info;
+        rc = bfpilot_ntfs_probe_slot(probe, sector, slot, &info);
+        if (!slot) first = rc;
+        if (slot == 1) second = rc;
+        if (!rc) {
+            drive->partition = slot;
+            drive->bytes = info.volume_bytes;
+            result = found(drive, context);
+            ++*count;
+            if (result || !slot) break;
+        } else if (!no_volume_here(rc)) {
+            *failed = 1;
+            break;
+        }
+    }
+    bfpilot_log("ntfs: %s sector=%u bare=%d first=%d last=%d volumes=%u",
+                drive->path, sector, first, second, rc, *count);
+    bfpilot_ntfs_image_close(probe);
+    return result;
+}
+
+int bfpilot_ntfs_find_drives(int (*found)(const struct bfpilot_ntfs_drive *, void *), void *context) {
+    int failures = 0;
+    for (unsigned number = 0; number < 16; ++number) {
+        struct bfpilot_ntfs_drive drive = {0};
+        snprintf(drive.path, sizeof(drive.path), DISK_PREFIX "%u", number);
+        struct stat st;
+        if (lstat(drive.path, &st)) {
+            if (errno != ENOENT) ++failures;
+            continue;
+        }
+        unsigned count = 0;
+        int failed = 0;
+        int rc = scan_node(&drive, PARTITIONS_TRIED, found, context, &count, &failed);
+        if (rc) return rc;
+        /* Some enclosures expose an OS partition whose enclosing disk
+         * geometry differs from the original GPT. Only probe an actual
+         * device node, and never fall back after an I/O error. */
+        if (!failed && !count) {
+            for (unsigned part = 1; part <= PARTITIONS_TRIED && !failed; ++part) {
+                snprintf(drive.path, sizeof(drive.path), DISK_PREFIX "%up%u", number, part);
+                if (lstat(drive.path, &st)) {
+                    if (errno != ENOENT) failed = 1;
+                    continue;
+                }
+                if (!S_ISCHR(st.st_mode) && !S_ISBLK(st.st_mode)) continue;
+                rc = scan_node(&drive, 0, found, context, &count, &failed);
+                if (rc) return rc;
+            }
+        }
+        failures += failed;
+    }
+    return failures;
 }
 
 static int select_volume(const char *path, int writable, int wanted, unsigned *partition_out);
@@ -426,6 +484,8 @@ static int select_volume(const char *path, int writable, int wanted, unsigned *p
         struct stat kind;
         if (!rc && lstat(path, &kind))
             rc = -errno;
+        else if (!rc && bfpilot_ntfs_drive_path(path) && !S_ISBLK(kind.st_mode) && !S_ISCHR(kind.st_mode))
+            rc = -ENOTSUP;
         else if (!rc && !S_ISREG(kind.st_mode) && !bfpilot_ntfs_drive_path(path))
             rc = -ENOTSUP;
         else if (!rc && !S_ISREG(kind.st_mode) && writable)
@@ -446,7 +506,7 @@ static int select_volume(const char *path, int writable, int wanted, unsigned *p
                 break;
             if (!no_volume_here(opened))
                 rc = opened;
-            else if (sector == 4096)
+            else if (sector == 4096 || bfpilot_ntfs_drive_path(path))
                 rc = -EINVAL; /* no NTFS volume found */
         }
     }

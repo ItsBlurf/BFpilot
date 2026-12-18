@@ -34,6 +34,8 @@ their own licenses and notices.
 - **Mbed TLS contributors:** HTTPS in the main payload uses
   [Mbed TLS 3.6.8](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8),
   used under Apache-2.0 (its dual license); see `third_party/mbedtls/LICENSE`.
+- **owendswang / [PS5 Web File Manager](https://github.com/owendswang/ps5-web-file-manager/tree/v1.17)** inspired automatic USB detection in Files and Storage.
+  BFpilot implements discovery independently and uses Slate for NTFS access.
 - **NMagic / Slate NTFS:** `third_party/slate-ntfs` contains the core of
   [Slate NTFS 0.7.7](https://github.com/NullMagic2/slate-ntfs) (MIT), which
   reads and writes NTFS volumes; see its `SOURCE.md` and `LICENSE`.

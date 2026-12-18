@@ -31,6 +31,11 @@
 
 static pthread_mutex_t g_pkg_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int g_pkg_busy;
+static atomic_uint g_pkg_finished;
+/* If the status file cannot be replaced, never serve an earlier item's
+ * progress in place of this one. Only a failed save needs a memory copy. */
+static char *g_pkg_unsaved_status;
+static atomic_int g_pkg_status_failed;
 static int g_pkg_directory = -1;
 static int g_pkg_owner = -1;
 static int g_pkg_store_error;
@@ -121,6 +126,11 @@ json_string(FILE *file, const char *value) {
 }
 
 static int
+status_busy(const char *state) {
+  return !strcmp(state, "queued") || !strcmp(state, "starting") || !strcmp(state, "submitting");
+}
+
+static int
 write_status(const char *state, const char *path, const char *message,
              const char *content_id, const char *title_id, size_t package_count,
              size_t submitted, size_t failed, uint64_t total_bytes,
@@ -128,8 +138,17 @@ write_status(const char *state, const char *path, const char *message,
              unsigned int percent,
              const bfpilot_appinst_result_t *submit, int result) {
   (void)mkdir(BFPILOT_DATA_DIR, 0755);
-  FILE *file = fopen(BFPILOT_PKG_STATUS_TMP, "wb");
-  if(!file) return -1;
+  /* Only the queue owner writes here. Discard a stale temporary regular
+   * file by name, without truncating its target or opening a FIFO. */
+  struct stat tmp;
+  if(!lstat(BFPILOT_PKG_STATUS_TMP, &tmp)) {
+    if(!S_ISREG(tmp.st_mode) || tmp.st_nlink != 1) { errno = EINVAL; return -1; }
+    if(unlink(BFPILOT_PKG_STATUS_TMP)) return -1;
+  } else if(errno != ENOENT) return -1;
+  int fd = open(BFPILOT_PKG_STATUS_TMP, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if(fd < 0) return -1;
+  FILE *file = fdopen(fd, "wb");
+  if(!file) { int saved = errno; close(fd); unlink(BFPILOT_PKG_STATUS_TMP); errno = saved; return -1; }
   fputs("{\"ok\":true,\"state\":", file);
   json_string(file, state);
   fputs(",\"queueId\":", file);
@@ -155,8 +174,7 @@ write_status(const char *state, const char *path, const char *message,
           "\"primaryResult\":%d,\"fallbackResult\":%d,"
           "\"embeddedWorker\":%s,"
           "\"restoreAuthIdResult\":%d,\"updatedAt\":%ld,\"pid\":%ld}\n",
-          (!strcmp(state, "queued") || !strcmp(state, "starting") ||
-           !strcmp(state, "submitting")) ? "true" : "false",
+          status_busy(state) ? "true" : "false",
           (unsigned long)package_count, (unsigned long)submitted,
           (unsigned long)failed, percent,
           (unsigned long)current_index,
@@ -171,7 +189,8 @@ write_status(const char *state, const char *path, const char *message,
           submit ? submit->restore_authid_result : 0,
           (long)time(NULL), (long)getpid());
   int saved_errno = 0;
-  if(fflush(file) != 0 || fsync(fileno(file)) != 0) saved_errno = errno;
+  if(ferror(file)) saved_errno = EIO;
+  else if(fflush(file) != 0 || fsync(fileno(file)) != 0) saved_errno = errno;
   if(fclose(file) != 0 && !saved_errno) saved_errno = errno;
   if(saved_errno) {
     (void)unlink(BFPILOT_PKG_STATUS_TMP);
@@ -261,15 +280,41 @@ publish_progress(const char *state, const char *message, size_t progress,
   snprintf(title_id, sizeof(title_id), "%s", item->info.title_id);
   if(!title_id[0]) title_id_from_content_id(content_id, title_id, sizeof(title_id));
   int terminal = !strcmp(state, "stopped") || !strcmp(state, "error");
-  if(write_status(state, item->path, message, content_id, title_id,
-                  g_pkg_queue.count, totals.accepted, totals.rejected,
-                  totals.bytes, g_pkg_current + 1,
-                  totals.unconfirmed + (terminal ? totals.submitting : 0),
-                  totals.unattempted + (terminal ? totals.pending : 0),
-                  (unsigned int)(progress * 100U / g_pkg_queue.count),
-                  submit, result) != 0)
-    pkg_log("queue=%s item=%lu phase=status-write state=%s errno=%d",
-            g_pkg_queue.id, (unsigned long)(g_pkg_current + 1), state, errno);
+  size_t unconfirmed = totals.unconfirmed + (terminal ? totals.submitting : 0);
+  size_t not_attempted = totals.unattempted + (terminal ? totals.pending : 0);
+  unsigned int percent = (unsigned int)(progress * 100U / g_pkg_queue.count);
+  g_pkg_status_failed = write_status(state, item->path, message, content_id, title_id,
+      g_pkg_queue.count, totals.accepted, totals.rejected, totals.bytes,
+      g_pkg_current + 1, unconfirmed, not_attempted, percent, submit, result) != 0;
+  free(g_pkg_unsaved_status);
+  g_pkg_unsaved_status = NULL;
+  if(!g_pkg_status_failed) return;
+  pkg_log("queue=%s item=%lu phase=status-write state=%s errno=%d",
+          g_pkg_queue.id, (unsigned long)(g_pkg_current + 1), state, errno);
+  /* The queue journal remains authoritative. Keep the live progress fields
+   * available even on a full disk, without another write attempt. */
+  char *body = malloc(BFPILOT_PKG_STATUS_MAX);
+  if(!body) return;
+  int n = snprintf(body, BFPILOT_PKG_STATUS_MAX,
+      "{\"ok\":true,\"state\":\"%s\",\"queueId\":\"%s\",\"busy\":%s,"
+      "\"packageCount\":%lu,\"submitted\":%lu,\"completed\":0,\"failed\":%lu,"
+      "\"currentIndex\":%lu,\"unconfirmed\":%lu,\"notAttempted\":%lu,"
+      "\"percent\":%u,\"totalBytes\":%llu,\"message\":",
+      state, g_pkg_queue.id, status_busy(state) ? "true" : "false",
+      (unsigned long)g_pkg_queue.count, (unsigned long)totals.accepted,
+      (unsigned long)totals.rejected, (unsigned long)g_pkg_current + 1,
+      (unsigned long)unconfirmed, (unsigned long)not_attempted,
+      percent, (unsigned long long)totals.bytes);
+  if(n < 0 || (size_t)n + 12U * (strlen(message) + strlen(item->path)) + 16U > BFPILOT_PKG_STATUS_MAX) {
+    free(body);
+    return;
+  }
+  char *p = body + n;
+  p += encode_json_string(p, message);
+  p += sprintf(p, ",\"path\":");
+  p += encode_json_string(p, item->path);
+  strcpy(p, "}\n");
+  g_pkg_unsaved_status = body;
 }
 
 static void *
@@ -374,6 +419,7 @@ pkg_worker(void *argument) {
           (unsigned long)(totals.unattempted + (stopped ? totals.pending : 0)),
           (unsigned long)(g_pkg_current + 1), pkg_elapsed_ms(worker_start),
           (unsigned int)result, g_pkg_store_error);
+  atomic_fetch_add(&g_pkg_finished, 1);
   atomic_store(&g_pkg_busy, 0);
   pthread_mutex_unlock(&g_pkg_lock);
   bfpilot_notify("BFpilot PKG installer", message);
@@ -498,13 +544,25 @@ bfpilot_pkg_install_start(const char *const *paths, size_t path_count,
     snprintf(error, error_size, "select between 1 and %u PKG files", BFPILOT_PKG_MAX_PATHS);
     return -EINVAL;
   }
+  unsigned int finished = atomic_load(&g_pkg_finished);
   memset(admission, 0, sizeof(*admission));
   bfpilot_pkg_item_t *items = calloc(path_count, sizeof(*items));
   if(!items) return -ENOMEM;
   int rc = prepare_pkg_items(paths, path_count, items, error, error_size);
   if(!rc) {
     pthread_mutex_lock(&g_pkg_lock);
-    rc = admit_pkg_items(items, path_count, retry_ack, admission);
+    /* A second request can arrive while AppInst is busy and finish checking
+     * remote files after the first queue ends. Never replay its selections.
+     * A distinct batch may still start when the previous queue has finished. */
+    unsigned int ended = atomic_load(&g_pkg_finished) - finished;
+    if(ended) {
+      if(ended > 1 || bfpilot_pkg_is_busy()) rc = -ESTALE;
+      for(size_t i = 0; !rc && i < path_count; i++)
+        for(size_t j = 0; j < g_pkg_queue.count; j++)
+          if(!strcmp(items[i].path, g_pkg_queue.items[j].path)) { rc = -ESTALE; break; }
+      if(rc) snprintf(error, error_size, "The package queue changed. Check Results before retrying.");
+    }
+    if(!rc) rc = admit_pkg_items(items, path_count, retry_ack, admission);
     pthread_mutex_unlock(&g_pkg_lock);
   }
   free(items);
@@ -518,6 +576,19 @@ bfpilot_pkg_status_request(const http_request_t *req) {
       "{\"ok\":true,\"state\":\"interrupted\",\"busy\":false,"
       "\"message\":\"BFpilot could not confirm the final queue result. "
       "Check PS5 notifications and Logs before retrying.\",\"lastKnown\":";
+  /* Normal polling never waits on journal writes or queue admission. */
+  if(atomic_load(&g_pkg_status_failed)) {
+    pthread_mutex_lock(&g_pkg_lock);
+    int failed = atomic_load(&g_pkg_status_failed);
+    char *status = failed && g_pkg_unsaved_status ? strdup(g_pkg_unsaved_status) : NULL;
+    pthread_mutex_unlock(&g_pkg_lock);
+    if(failed) {
+      if(!status) return websrv_send_error_json(req->fd, 500, "out of memory");
+      int rc = websrv_send_text(req->fd, 200, "application/json", status);
+      free(status);
+      return rc;
+    }
+  }
   int busy_on_open = bfpilot_pkg_is_busy();
   struct stat st;
   int flags = O_RDONLY;

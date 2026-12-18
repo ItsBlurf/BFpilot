@@ -460,7 +460,7 @@ static int add_drive(const struct bfpilot_ntfs_drive *drive, void *context) {
     return reply->error ? -ENOMEM : 0;
 }
 
-/* Reads the connected USB drives, only when the user asks for it. */
+/* Discovery reads metadata only. Never select a volume as a side effect. */
 static int drives_request(const http_request_t *req) {
     if (strcmp(req->method, "GET"))
         return route_error(req, 405, "Use GET");

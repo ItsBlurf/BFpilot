@@ -22,6 +22,7 @@ int bfpilot_ntfs_selected_volume(char path[1024], int *writable);
 int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partition);
 /* Save one partition of a USB drive as the volume, read-only. */
 int bfpilot_ntfs_select_drive(const char *path, unsigned partition);
+uint64_t bfpilot_ntfs_device_hint(void);
 /* Looks at each connected USB drive once and reports its NTFS partitions.
  * Returns the number of drives that could not be read, or -errno. */
 struct bfpilot_ntfs_drive {

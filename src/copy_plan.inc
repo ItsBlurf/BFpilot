@@ -84,8 +84,11 @@ static void copy_plan_start(struct copy_plan *plan, const char *source,
     copy_plan_ready(1, (long)st->st_size);
     return;
   }
-  /* Counting over FTP or WebDAV would double the folder requests. */
-  if(!S_ISDIR(st->st_mode) ||
+  /* Do not run a second directory reader on a USB drive. Report bytes,
+   * speed and completed files from the actual copy. A single file still
+   * has its size immediately. FTP and WebDAV also avoid duplicate walks. */
+  if(!S_ISDIR(st->st_mode) || !strncmp(source, "/mnt/usb", 8) ||
+     path_starts_with_root(source, "/mnt/ext0") ||
      (bfpilot_io_virtual_path(source) && !bfpilot_smb_path(source))) return;
   snprintf(plan->source, sizeof(plan->source), "%s", source);
   if(!bfpilot_io_virtual_path(room)) snprintf(plan->room, sizeof(plan->room), "%s", room);

@@ -2364,6 +2364,7 @@
     }
 
     function placeLabel(place) {
+      if (place.kind === 'ntfs') return formatText('NTFS volume');
       if (place.kind === 'usb' && /usb\d+$/.test(place.path))
         return formatText('USB Drive ') + place.path.match(/usb(\d+)$/)[1];
       const label = place.label || cleanPath(place.path);
@@ -2405,7 +2406,7 @@
       const share = currentCapacityRoot();
       if (share && state.networkSpace && state.networkSpace.path === share) {
         const place = state.places.find(item => item.path === share);
-        const label = state.networkProtocol === 'ntfs' ? formatText('NTFS image') : place && place.label;
+        const label = state.networkProtocol === 'ntfs' ? formatText('NTFS volume') : place && place.label;
         items.push({ ...state.networkSpace, label, kind: 'connection' });
       }
       if (!items.length) {
@@ -2521,6 +2522,25 @@
       }
     }
 
+    // Detect changes through the ordinary places check. The first file list
+    // never waits for USB I/O and detecting a disk never selects it.
+    let usbHint = '', ntfsList = [], ntfsPending = null;
+    function discoverNtfs() {
+      if (ntfsPending) return ntfsPending;
+      const hint = usbHint;
+      ntfsPending = api('/api/fs/ntfs/drives').then(data => {
+        if (hint === usbHint) {
+          ntfsList = data.drives || [];
+          renderPlaces();
+        }
+        return data;
+      }).finally(() => {
+        ntfsPending = null;
+        if (hint !== usbHint && usbHint && usbHint !== '0') discoverNtfs().catch(() => {});
+      });
+      return ntfsPending;
+    }
+
     function renderPlaces() {
       const root = el('places');
       root.textContent = '';
@@ -2539,14 +2559,33 @@
           updatePlaces();
         }));
       }
+      ntfsList.forEach((drive, i) => {
+        const label = formatText('NTFS drive {n}', {n:i+1});
+        const button = placeButton({label, path:drive.path}, async () => {
+          try { await window.BF.openNtfs(drive.path, drive.partition); }
+          catch (err) { toast(translateMessage(err.message), 'err'); }
+        });
+        button.querySelector('.place-meta').textContent = shortSize(drive.size) + ' · ' + formatText('Read only');
+        button.title = label + ' · ' + drive.path + (drive.partition ? ' / ' + drive.partition : '');
+        button.removeAttribute('data-path');
+        button.dataset.ntfs = drive.path;
+        root.appendChild(button);
+      });
       renderTargetButtons();
       renderStorageSummary();
       updatePlaces();
     }
 
-    async function refreshPlaces(quiet) {
+    async function refreshPlaces(quiet, forceUsb = false) {
       try {
         const data = await api('/api/fs/places');
+        if (data.usbDevices !== undefined && (forceUsb || usbHint !== data.usbDevices)) {
+          if (usbHint !== data.usbDevices) ntfsList = [];
+          usbHint = data.usbDevices;
+          if (usbHint !== '0') discoverNtfs().catch(err => {
+            if (forceUsb) toast(translateMessage(err.message), 'err');
+          });
+        }
         state.networkProtocols = ['smb', 'ftp', 'webdav'].filter(
           protocol => (data.networkProtocols || ['smb']).includes(protocol));
         const title = formatText(state.networkProtocols.length > 1 ? 'Network Connections' : 'SMB Connections');
@@ -3162,7 +3201,7 @@
 
     function updatePlaces() {
       document.querySelectorAll('#places button').forEach((button) => {
-        button.classList.toggle('active', cleanPath(button.dataset.path) === state.path);
+        button.classList.toggle('active', !!button.dataset.path && cleanPath(button.dataset.path) === state.path);
       });
       const shortcut = activeShortcut();
       const name = shortcut ? shortcut.label || displayFsText(shortcut.path) : '';
@@ -5424,7 +5463,7 @@
 
     async function ntfsVolume(query) {
       const response = await fetch('/api/fs/ntfs/volume?' + new URLSearchParams(query),
-        { method: 'POST', cache: 'no-store' });
+        { method: 'POST', cache: 'no-store', headers: PAGE.headers });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || body.ok === false) throw new Error(body.error || ('HTTP ' + response.status));
       return body;
@@ -6054,6 +6093,7 @@
 
     /* Helpers the sections script uses. */
     window.BF = {
+      discoverNtfs,
       api, toast, formatText, shortSize, languages, setLanguage, getLanguage: () => language, dateLocale, placeLabel, translateMessage,
       showSection, setFeature, setCopyMode, featureOffReply,
       installPaths(paths) {
@@ -6065,6 +6105,7 @@
         await openPath(slash > 0 ? path.slice(0, slash) : '/', { historyMode: 'push' });
       },
       async openNtfs(path, partition) {
+        if (pathNavigationBlocked()) throw new Error('Finish or cancel the active task first');
         await showSection('files');
         await showNtfsVolume({ path, partition, writable: '0' });
       },
@@ -6336,7 +6377,7 @@
 
       el('up').addEventListener('click', navigateParent);
       el('go').addEventListener('click', refresh);
-      el('refresh').addEventListener('click', refresh);
+      el('refresh').addEventListener('click', () => { refreshPlaces(true, true); refresh(); });
       el('add-shortcut').addEventListener('click', () => addShortcut());
       el('save-folder-shortcut').addEventListener('click', () => {
         const folder = selectedEntries()[0];

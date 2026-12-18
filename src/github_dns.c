@@ -16,6 +16,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,11 +48,16 @@ int bfpilot_github_dns_host(const char *host) {
 
 int bfpilot_github_dns_enabled(void) {
   char text[256];
-  int fd = open(GHDNS_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  /* Do not accept a valid-looking prefix of a broken opt-in file. */
+  int fd = open(GHDNS_PATH, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   if(fd < 0) return 0;
-  ssize_t n = read(fd, text, sizeof(text) - 1);
-  close(fd);
-  if(n <= 0) return 0;
+  struct stat st;
+  if(fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size >= sizeof(text)) {
+    close(fd);
+    return 0;
+  }
+  ssize_t n = read(fd, text, sizeof(text));
+  if(close(fd) || n != st.st_size) return 0;
   int on = 0;
   jl_doc d;
   if(!jl_parse(&d, text, (size_t)n, 8)) on = jl_get_bool(&d, jl_root(&d), "enabled", 0);
@@ -62,12 +68,13 @@ int bfpilot_github_dns_enabled(void) {
 int bfpilot_github_dns_set(int enabled) {
   char text[32];
   int len = snprintf(text, sizeof(text), "{\"enabled\":%s}\n", enabled ? "true" : "false");
-  int fd = open(GHDNS_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+  char tmp[] = GHDNS_PATH ".tmp-XXXXXX";
+  int fd = mkstemp(tmp);
   if(fd < 0) return -errno;
   int rc = write(fd, text, (size_t)len) == len && !fsync(fd) ? 0 : -EIO;
   if(close(fd) && !rc) rc = -EIO;
-  if(!rc && rename(GHDNS_PATH ".tmp", GHDNS_PATH)) rc = -errno;
-  if(rc) unlink(GHDNS_PATH ".tmp");
+  if(!rc && rename(tmp, GHDNS_PATH)) rc = -errno;
+  if(rc) unlink(tmp);
   return rc;
 }
 
@@ -101,14 +108,31 @@ static size_t encode_name(const char *host, unsigned char *out, size_t cap) {
   return n;
 }
 
-/* Step over a possibly compressed name. Returns the offset after it or 0. */
-static size_t skip_name(const unsigned char *m, size_t len, size_t at) {
-  for(int guard = 0; at < len && guard < 128; guard++) {
-    unsigned char c = m[at];
-    if(c == 0) return at + 1;
-    if((c & 0xC0) == 0xC0) return at + 2 <= len ? at + 2 : 0;
-    if(c & 0xC0) return 0;
-    at += 1 + (size_t)c;
+/* Expand one wire name, preserving label boundaries and folding ASCII case.
+ * Compression points back to a previous suffix, never into this name. */
+static size_t read_name(const unsigned char *m, size_t len, size_t *at, unsigned char out[255]) {
+  size_t p = *at, end = 0, limit = p, used = 0;
+  unsigned jumps = 0;
+  while(p < len) {
+    unsigned n = m[p++];
+    if((n & 0xc0) == 0xc0) {
+      if(p >= len || ++jumps > 16) return 0;
+      size_t target = ((n & 63) << 8) | m[p++];
+      if(target < 12 || target >= limit) return 0;
+      if(!end) end = p;
+      p = limit = target;
+      continue;
+    }
+    if(n > 63 || p + n > len || used + 1 + n > 255) return 0;
+    out[used++] = (unsigned char)n;
+    if(!n) {
+      *at = end ? end : p;
+      return used;
+    }
+    while(n--) {
+      unsigned char c = m[p++];
+      out[used++] = c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+    }
   }
   return 0;
 }
@@ -130,42 +154,54 @@ static int usable_address(uint32_t a) {
 /* Parse a reply to our query. Returns 0 with the address (host order). */
 static int parse_reply(const unsigned char *m, size_t len, const unsigned char *query, size_t qlen,
                        uint32_t *addr) {
-  if(len < 12 || qlen < 12 || memcmp(m, query, 2)) return -EPROTO; /* id */
-  if(!(m[2] & 0x80) || (m[2] & 0x78)) return -EPROTO;              /* reply to a standard query */
-  if(m[2] & 0x02) return -EPROTO;                                   /* truncated */
+  if(len < qlen || qlen < 17 || memcmp(m, query, 2)) return -EPROTO;
+  if(!(m[2] & 0x80) || (m[2] & 0x7a) || m[4] || m[5] != 1) return -EPROTO;
+
+  /* Check the question even for negative replies. The query is lowercase. */
+  size_t at = 12;
+  unsigned char wanted[255], owner[255];
+  size_t size = read_name(m, len, &at, wanted);
+  if(size != qlen - 16 || at + 4 > len || memcmp(wanted, query + 12, size) ||
+     memcmp(m + at, query + qlen - 4, 4)) return -EPROTO;
   int rcode = m[3] & 0x0F;
   if(rcode == 3) return -ENOENT;
   if(rcode) return -EIO;
-  unsigned qd = ((unsigned)m[4] << 8) | m[5], an = ((unsigned)m[6] << 8) | m[7];
-  if(qd != 1) return -EPROTO;
-  /* The question must be ours (names compared without case). */
-  size_t qsize = qlen - 12;
-  if(len < 12 + qsize || memcmp(m + 12 + qsize - 4, query + 12 + qsize - 4, 4)) return -EPROTO;
-  for(size_t i = 0; i + 4 < qsize; i++) {
-    unsigned char x = m[12 + i], y = query[12 + i];
-    if(x != y && !(x >= 'A' && x <= 'Z' && x + 32 == y) && !(y >= 'A' && y <= 'Z' && y + 32 == x))
-      return -EPROTO;
-  }
-  size_t at = 12 + qsize;
-  for(unsigned i = 0; i < an && i < 32; i++) {
-    at = skip_name(m, len, at);
-    if(!at || at + 10 > len) return -EPROTO;
-    unsigned type = ((unsigned)m[at] << 8) | m[at + 1];
-    unsigned klass = ((unsigned)m[at + 2] << 8) | m[at + 3];
-    unsigned rdlen = ((unsigned)m[at + 8] << 8) | m[at + 9];
-    at += 10;
-    if(at + rdlen > len) return -EPROTO;
-    if(type == 1 && klass == 1 && rdlen == 4) {
-      uint32_t a = ((uint32_t)m[at] << 24) | ((uint32_t)m[at + 1] << 16) | ((uint32_t)m[at + 2] << 8) | m[at + 3];
-      if(usable_address(a)) {
-        *addr = a;
-        return 0;
+
+  /* Never pin an unrelated address. A CNAME may refer to an earlier record,
+   * so scan the bounded answer section again only when following an alias. */
+  size_t first = at + 4;
+  unsigned an = ((unsigned)m[6] << 8) | m[7];
+  for(unsigned hop = 0; hop <= 8; hop++) {
+    at = first;
+    unsigned i;
+    for(i = 0; i < an && i < 32; i++) {
+      size_t n = read_name(m, len, &at, owner);
+      if(!n || at + 10 > len) return -EPROTO;
+      unsigned type = ((unsigned)m[at] << 8) | m[at + 1];
+      unsigned klass = ((unsigned)m[at + 2] << 8) | m[at + 3];
+      unsigned rdlen = ((unsigned)m[at + 8] << 8) | m[at + 9];
+      at += 10;
+      if(at + rdlen > len) return -EPROTO;
+      if(klass == 1 && n == size && !memcmp(owner, wanted, n)) {
+        if(type == 5) {
+          size_t next = at + rdlen;
+          size = read_name(m, len, &at, wanted);
+          if(!size || at != next) return -EPROTO;
+          break;
+        }
+        if(type == 1 && rdlen == 4) {
+          uint32_t a;
+          memcpy(&a, m + at, sizeof(a));
+          if(!usable_address(ntohl(a))) return -EADDRNOTAVAIL;
+          *addr = ntohl(a);
+          return 0;
+        }
       }
-      return -EADDRNOTAVAIL;
+      at += rdlen;
     }
-    at += rdlen; /* CNAME and others: the A record follows */
+    if(i == an || i == 32) return -ENOENT;
   }
-  return -ENOENT;
+  return -EPROTO;
 }
 
 static int ask(const char *server, int port, const char *host, uint32_t *addr) {
