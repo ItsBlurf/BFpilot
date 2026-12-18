@@ -155,15 +155,33 @@ page()
 check(post("/api/settings/fullscreen", on=1)[0] == 200 and values(a=2, b=5) == AFTER, "moved scripts are found again")
 
 
-def refused(label, bundles, code=501):
-    menu(bundles)
+# A cold boot can leave more than 32 empty steps before either bundle.
+menu({85: link, 126: browser}, steps=128)
+page()
+check(post("/api/settings/fullscreen", on=1)[0] == 200 and values(a=85, b=126) == AFTER,
+      "long empty gaps before and between scripts do not hide a valid menu")
+
+
+def refused(label, bundles, code=501, steps=40):
+    menu(bundles, steps)
     before, n, w = open(MENU, "rb").read(), len(lines("uri.log")), len(lines("menu_pauses.log"))
     s, j = post("/api/settings/fullscreen", on=1)
+    if code == 501:
+        check("Keep using this window" in j.get("error", ""), "no unsupported firmware claim")
     check(s == code and open(MENU, "rb").read() == before and len(lines("uri.log")) == n
           and len(lines("menu_pauses.log")) == w, f"{label} {s} {j.get('error')}")
 
 
-refused("another firmware: nothing is touched", {3: other, 9: browser})
+refused("empty menu: nothing is touched", {})
+refused("unrecognized menu: nothing is touched", {3: other, 9: browser})
+menu({0: link, 1: browser, 39: other})
+with open(MENU, "r+b") as f:
+    f.seek(39 * MB + 0x4000 + 9 * 4)
+    f.write(struct.pack("<I", MB))
+check(post("/api/settings/fullscreen", on=1)[0] == 501 and values(a=0, b=1) == NORMAL,
+      "a truncated bundle cannot cause an out-of-range read or a partial change")
+refused("duplicate beyond a blank gap: nothing is touched", {1: link, 3: browser, 38: link})
+refused("too many bundles: never use a partial result", {0: link, 1: browser, **dict.fromkeys(range(2, 65), b"x")}, steps=65)
 refused("one missing number: nothing is touched", {3: bundle(400000, (10, LINK), (200, MAX_W), (300, MAX_H)), 9: browser})
 refused("a doubled number: nothing is touched", {3: bundle(400000, (10, LINK), (200, MAX_W), (300, MAX_H), (400, HEIGHT), (500, HEIGHT)), 9: browser})
 refused("the same script twice: nothing is touched", {3: link, 9: browser, 12: link})

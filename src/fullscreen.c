@@ -24,8 +24,11 @@
 /* The menu loads each script bundle 16 KB into a 1 MB step of its heap. */
 #define BUNDLE_STEP 0x100000u
 #define BUNDLE_OFFSET 0x4000u
-#define EMPTY_LIMIT 32 /* steps in a row without data: the rest was never used */
+/* A cold boot can leave long gaps before and between the menu scripts.
+ * Bound the work by the mapped range and a fixed budget, never by blanks. */
+#define HEADER_LIMIT 1024u
 #define BUNDLES_MAX 64
+#define TOTAL_MAX_BYTES (128u << 20)
 #define BUNDLE_MAX_BYTES (32u << 20)
 #define READ_BYTES (256u * 1024u)
 #define OPEN_WAIT_MS 8000
@@ -125,17 +128,22 @@ static int find_spots(int pid) {
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   uint64_t at[SPOTS] = {0};
-  int homes[HOMES] = {0}, bundles = 0, empty = 0;
+  int homes[HOMES] = {0}, bundles = 0;
+  unsigned headers = 0;
   uint64_t bytes = 0;
-  start = (start + BUNDLE_STEP - 1) / BUNDLE_STEP * BUNDLE_STEP;
-  for(uint64_t step = start; step + BUNDLE_STEP <= end && empty < EMPTY_LIMIT && bundles < BUNDLES_MAX; step += BUNDLE_STEP) {
+  uint64_t skip = (BUNDLE_STEP - start % BUNDLE_STEP) % BUNDLE_STEP;
+  if(start >= end || skip >= end - start) rc = -ENOTSUP;
+  for(uint64_t step = start + skip; !rc && end - step >= BUNDLE_STEP && headers < HEADER_LIMIT; step += BUNDLE_STEP) {
     uint32_t head[16];
+    headers++;
     if((rc = bfpilot_platform_menu_read(pid, step + BUNDLE_OFFSET, head, sizeof(head)))) break;
-    int blank = 1;
-    for(int i = 0; i < 16; i++) blank &= !head[i];
-    empty = blank ? empty + 1 : 0;
     /* "RNPSHEDR", then at word 7 the offset and at word 9 the size of the script. */
     if(memcmp(head, "RNPSHEDR", 8) || head[7] < 64 || head[7] > 0x10000 || !head[9] || head[9] > BUNDLE_MAX_BYTES) continue;
+    if(head[9] > end - step - BUNDLE_OFFSET - head[7] ||
+       bundles >= BUNDLES_MAX || bytes + head[9] > TOTAL_MAX_BYTES) {
+      rc = -ENOTSUP;
+      break;
+    }
     bundles++;
     bytes += head[9];
     hits_t hits;
@@ -151,10 +159,10 @@ static int find_spots(int pid) {
   free(buffer);
   for(int s = 0; !rc && s < SPOTS; s++) if(!at[s] || homes[spots[s].home] != 1) rc = -ENOTSUP;
   clock_gettime(CLOCK_MONOTONIC, &t1);
-  bfpilot_log("fullscreen: searched %d bundles, %llu KB, %lld ms, link=%d browser=%d rc=%d", bundles,
+  bfpilot_log("fullscreen: searched %d bundles, %llu KB, %lld ms, headers=%u link=%d browser=%d rc=%d", bundles,
               (unsigned long long)(bytes >> 10),
               (long long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000),
-              homes[HOME_LINK], homes[HOME_BROWSER], rc);
+              headers, homes[HOME_LINK], homes[HOME_BROWSER], rc);
   if(rc) return rc;
   g_found.pid = pid;
   memcpy(g_found.at, at, sizeof(at));
@@ -283,7 +291,7 @@ static int open_request(const http_request_t *req) {
   return ex_send_error(req, rc == -EBUSY ? 409 : rc == -ENOTSUP ? 501 : 500,
                        rc == -EINPROGRESS ? "Could not restore the PS5 menu. Close the browser and check the menu." :
                             rc == -EBUSY ? "Fullscreen is already opening" :
-                       rc == -ENOTSUP ? "Fullscreen does not support this firmware yet" :
+                       rc == -ENOTSUP ? "Fullscreen unavailable. Keep using this window or try again later." :
                        rc == -ETIMEDOUT ? "The PS5 did not open the page" : "Could not open fullscreen");
 }
 

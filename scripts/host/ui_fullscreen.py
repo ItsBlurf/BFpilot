@@ -100,10 +100,10 @@ t.page.click("#fullscreen")
 t.page.wait_for_timeout(300)
 check(t.asked[-1]["view"] == "storage", "it asks for this section", t.asked)
 fills(t, "window")
-t.answer = (501, {"ok": False, "error": "Fullscreen does not support this firmware yet"})
+t.answer = (501, {"ok": False, "error": "Fullscreen unavailable. Keep using this window or try again later."})
 t.page.click("#fullscreen")
 t.page.wait_for_timeout(300)
-check("does not support this firmware" in t.page.inner_text("body") and t.page.is_enabled("#fullscreen"), "a refusal is shown and the page goes on")
+check("Keep using this window" in t.page.inner_text("body") and t.page.is_enabled("#fullscreen"), "a refusal is shown and the page goes on")
 t.close()
 
 # The page the PS5 opened over the whole screen.

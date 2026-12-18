@@ -14,6 +14,13 @@ when the files match and an earlier registration succeeded. BFpilot uses the
 TitleDir function when available and falls back to `sceAppInstUtilAppInstallAll`
 when that function cannot be resolved.
 
+### Fullscreen on the TV
+
+BFpilot checks the loaded PS5 menu when opening fullscreen. The same firmware
+can load the menu differently after a restart. If BFpilot cannot identify the
+layout safely, keep using the normal window. Try the fullscreen button once
+the Home screen has finished loading. The saved preference stays unchanged.
+
 ## Package installation
 
 Packages are validated again before submission. Supported headers include
