@@ -1,5 +1,8 @@
 #include "ntfs_mount.h"
 #include "diag.h"
+#if defined(BFPILOT_WEB_PORT) && !defined(__linux__)
+#include "platform.h"
+#endif
 #include "path_ops.h"
 #include "paths.h"
 #include "pkg_source_journal.h"
@@ -281,6 +284,12 @@ int bfpilot_ntfs_mount_space(const char *path, struct bfntfs_info *out) {
     int rc = match_generation(path);
     if (!rc)
         rc = bfpilot_ntfs_image_check(image);
+    if (!rc && !space_cached && !space_scanning && bfpilot_ntfs_drive_writable(image)) {
+        /* The writer owns the disk exclusively. Never open a second reader
+         * against it during a transaction. */
+        rc = bfpilot_ntfs_image_info(image, 1, &cached_space);
+        if (!rc) space_cached = 1;
+    }
     if (rc || space_cached || space_scanning) {
         if (!rc && space_cached)
             *out = cached_space;
@@ -342,9 +351,18 @@ int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *entry) {
     return rc;
 }
 
+int bfpilot_ntfs_drive_editing(void) {
+    pthread_mutex_lock(&image_lock);
+    int enabled = bfpilot_ntfs_drive_writable(image);
+    pthread_mutex_unlock(&image_lock);
+    return enabled;
+}
+
 int bfpilot_ntfs_folder_creation_enabled(void) {
     struct volume_setting setting;
-    return !volume_setting(&setting) && setting.writable;
+    if (volume_setting(&setting)) return 0;
+    if (bfpilot_ntfs_drive_path(setting.path)) return bfpilot_ntfs_drive_editing();
+    return setting.writable;
 }
 
 int bfpilot_ntfs_selected_volume(char path[1024], int *writable) {
@@ -352,7 +370,7 @@ int bfpilot_ntfs_selected_volume(char path[1024], int *writable) {
     int rc = volume_setting(&setting);
     if (!rc) {
         memcpy(path, setting.path, sizeof(setting.path));
-        *writable = setting.writable;
+        *writable = bfpilot_ntfs_drive_path(setting.path) ? bfpilot_ntfs_drive_editing() : setting.writable;
     }
     return rc;
 }
@@ -407,6 +425,8 @@ static int scan_node(struct bfpilot_ntfs_drive *drive, unsigned last,
         if (!slot) first = rc;
         if (slot == 1) second = rc;
         if (!rc) {
+            result = bfpilot_ntfs_image_generation(probe, drive->generation);
+            if (result) { *failed = 1; result = 0; break; }
             drive->partition = slot;
             drive->bytes = info.volume_bytes;
             result = found(drive, context);
@@ -548,9 +568,53 @@ static int select_volume(const char *path, int writable, int wanted, unsigned *p
     return rc;
 }
 
+/* Do not share a raw writer with another known NTFS implementation. */
+static int drive_in_use(void) {
+    if (leases || space_scanning) return 1;
+#if defined(BFPILOT_WEB_PORT) && !defined(__linux__)
+    bfpilot_proc_t *list = calloc(1024, sizeof(*list));
+    if (!list) return 1;
+    int count = bfpilot_platform_processes(list, 1024);
+    int busy = count <= 0 || count >= 1024;
+    for (int i = 0; i < count && !busy; ++i)
+        busy = !strncmp(list[i].name, "web-file-mgr", 12);
+    free(list);
+    return busy;
+#else
+    return 0;
+#endif
+}
+
 static int check_package_sources(const void *root) {
+    if (bfpilot_ntfs_drive_writable(image) && (drive_in_use() || !same_selection()))
+        return -EBUSY;
     return bfps_journal_check_image(BFPILOT_PKG_SOURCE_DIRECTORY, root,
                                     sizeof(BFPILOT_NTFS_IMAGE_ROOT) + GENERATION_BYTES);
+}
+
+/* Only the exact root the owner just opened can be upgraded. The selection
+ * on disk remains read-only across restarts and device replacement. */
+int bfpilot_ntfs_enable_writes(const char *root) {
+    if (!root || !*root || bfpilot_ntfs_root_length(root, 0) != strlen(root)) return -EINVAL;
+    pthread_mutex_lock(&image_lock);
+    int rc = match_generation(root);
+    if (!rc && (!same_selection() || !bfpilot_ntfs_drive_path(opened_path))) rc = -ESTALE;
+    if (!rc && drive_in_use()) rc = -EBUSY;
+    if (!rc) rc = check_package_sources(root);
+    if (!rc) rc = bfpilot_ntfs_drive_enable(image, opened_partition);
+    if (!rc) {
+        space_cached = 0;
+        rc = bfpilot_ntfs_image_generation(image, generation);
+    }
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+static void publish_drive_change(const char *next) {
+    if (next[0] && bfpilot_ntfs_drive_writable(image)) {
+        memcpy(generation, next, sizeof(generation));
+        space_cached = 0;
+    }
 }
 
 static void describe_mkdir(struct bfpilot_ntfs_mkdir_detail *detail) {
@@ -630,6 +694,7 @@ int bfpilot_ntfs_mkdir(const char *path, char next_generation[GENERATION_BYTES +
     if (!rc) {
         rc = bfpilot_ntfs_image_mkdir(image, entry.id, slash + 1, strlen(slash + 1), timestamp,
                                      check_package_sources, parent, next_generation);
+        publish_drive_change(next_generation);
         detail->stage = bfpilot_ntfs_image_mkdir_stage();
     }
     describe_mkdir(detail);
@@ -687,6 +752,7 @@ int bfpilot_ntfs_upload(const char *path, const struct bfpilot_ntfs_file_source 
         rc = bfpilot_ntfs_image_create_file(image, dir.id, staged, strlen(staged), name, strlen(name),
                                            timestamp, source, victim, check_package_sources, parent,
                                            &created, next_generation);
+        publish_drive_change(next_generation);
         *stage = bfpilot_ntfs_image_mkdir_stage();
     }
     pthread_mutex_unlock(&image_lock);
@@ -778,6 +844,7 @@ int bfpilot_ntfs_remove(const char *path, int recursive, char next_generation[GE
             memcpy(parent + sizeof(BFPILOT_NTFS_IMAGE_ROOT), generation, GENERATION_BYTES);
             rc = bfpilot_ntfs_image_remove(image, dir.id, slash + 1, strlen(slash + 1), entry.id,
                                           check_package_sources, parent, next_generation);
+            publish_drive_change(next_generation);
             *stage = bfpilot_ntfs_image_mkdir_stage();
         }
         if (next_generation[0])
@@ -827,6 +894,7 @@ int bfpilot_ntfs_rename(const char *path, const char *target, char next_generati
         rc = bfpilot_ntfs_image_rename(image, from.id, entry.id, name, strlen(name), to.id,
                                       target_name, strlen(target_name), check_package_sources,
                                       parent, next_generation);
+        publish_drive_change(next_generation);
         *stage = bfpilot_ntfs_image_mkdir_stage();
     }
     pthread_mutex_unlock(&image_lock);

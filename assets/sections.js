@@ -847,10 +847,22 @@
       put(list, empty(t('Looking…')));
       try {
         const d = await BF.discoverNtfs();
-        put(list, ...(d.drives.length ? d.drives.map((x, i) => row(t('NTFS drive {n}', { n: i + 1 }), [[size(x.size), x.path.split('/').pop() + (x.partition ? ' / ' + x.partition : '')].join(' · ')], [
-          button(t('Open'), async () => {
-            try { await BF.openNtfs(x.path, x.partition); } catch (e) { fail(e); }
-          }, 'primary')])) : [empty(d.failed ? t('A drive could not be read. Unplug it, plug it in again and retry.') : t('No NTFS drive found. Drives locked with BitLocker cannot be opened.'))]));
+        if (!d.drives.length) {
+          put(list, empty(d.failed ? t('A drive could not be read. Unplug it, plug it in again and retry.') : t('No NTFS drive found. Drives locked with BitLocker cannot be opened.')));
+          return;
+        }
+        put(list, ...d.drives.map((x, i) => {
+          const name = t('NTFS drive {n}', { n: i + 1 });
+          const detail = size(x.size) + ' · ' + x.path.split('/').pop() + (x.partition ? ' / ' + x.partition : '');
+          async function openDrive(write) {
+            if (write && !confirm(t('Enable writing on {drive} for this session only?\n\nBack up your files first. Close WFM and all other tools using this drive. Finish all transfers.\n\nBefore unplugging, use “Close NTFS volume” and safely eject the drive.', { drive: name + ' (' + detail + ')' }))) return;
+            try { await BF.openNtfs(x.path, x.partition, write, x.generation); } catch (e) { fail(e); }
+          }
+          return row(name, [detail], [
+            button(t('Open'), () => openDrive(false), 'primary'),
+            button(t('Enable writing'), () => openDrive(true), 'sx-ntfs-write')
+          ]);
+        }));
       } catch (e) { put(list, warn(msg(e.message))); }
     }
     function titleWarning() {
@@ -871,7 +883,7 @@
       const scroll = paneParts(f.pane, [h('h3', { text: t('Overview') })]);
       const ntfs = h('div', { class: 'sx-panel', style: 'margin-top:calc(12px * var(--ts))' }), found = h('div', { class: 'sx-rows' });
       put(ntfs, h('div', { class: 'sx-bar-top' }, h('h3', { text: t('Windows (NTFS) USB drives') }), button(t('Look for NTFS drives'), () => findNtfs(found))),
-        found, note(t('These drives can be read and copied from. BFpilot does not write to them.')));
+        found, note(t('Open is read-only. Writing is optional on supported drives.')));
       put(scroll, driveGrid, h('div', { class: 'sx-grid', style: 'margin-top:calc(12px * var(--ts))' }, summary, top), ntfs);
       findNtfs(found);
       placesReady.then(list => put(driveGrid, ...drives(list).map(driveCard))).catch(e => put(driveGrid, warn(msg(e.message))));

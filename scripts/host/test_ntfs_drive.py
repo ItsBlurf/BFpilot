@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host test for reading NTFS from a raw drive, with loop devices as drives.
+"""Host test for reading and explicitly enabling writes on disposable NTFS loop devices.
 
 Usage (root, needs ntfs-3g and sfdisk): test_ntfs_drive.py BIN REPO
 BIN must be built with BFPILOT_HOST_NTFS.
@@ -7,6 +7,8 @@ BIN must be built with BFPILOT_HOST_NTFS.
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -85,6 +87,110 @@ def files(where):
         open(f"{where}/many/file-{i:04}.txt", "w").write(str(i))
 
 
+VOLUME = "/api/fs/ntfs/volume"
+
+
+def require(ok, detail):
+    if not ok:
+        raise RuntimeError(detail)
+
+
+def top_now():
+    status, j = call("/api/fs/list", path="/@ntfs-image")
+    require(status == 200 and len(j["entries"]) == 1, f"generation listing {status} {j}")
+    top = j["path"].rstrip("/") + "/" + j["entries"][0]["name"]
+    require(re.fullmatch(r"/@ntfs-image/[0-9a-fA-F]{32}", top), f"bad generation {top}")
+    return top
+
+
+def confirm_device(dev, image):
+    # Never enable writes based only on a drive returned by discovery.
+    require(dev in loops and re.fullmatch(r"/dev/loop[0-9]+", dev), "not our loop device")
+    attached = run("losetup", "-n", "-O", "BACK-FILE", dev)
+    require(os.path.dirname(image) == root and os.path.samefile(attached, image),
+            f"unexpected backing file for {dev}")
+    require(server.poll() is None and call("/api/status")[1]["pid"] == server.pid,
+            "wrong host server")
+
+
+def verify_partition(image, sector, start, size, payload):
+    # Read the on-disk partition with an independent, read-only NTFS driver.
+    part = run("losetup", "-r", "-f", "--show", "-b", str(sector), "-o", str(start),
+               "--sizelimit", str(size), image)
+    where = Path(root, "mnt")
+    try:
+        run("ntfs-3g", "-o", "ro,norecover", part, where)
+        try:
+            folder = where / "Write-check"
+            check(sorted(p.name for p in folder.iterdir()) == ["saved.bin"] and
+                  (folder / "saved.bin").read_bytes() == payload and
+                  (where / "note.txt").read_bytes() == b"hello" and
+                  (where / "Games/Ünïcode/big.bin").read_bytes() == blob,
+                  f"{sector}: ntfs-3g verifies rename, deletion, bytes and original files")
+        finally:
+            run("umount", where)
+            time.sleep(0.3)
+    finally:
+        run("losetup", "-d", part)
+
+
+def drive_writes(dev, image, slot, sector, start, size, previous):
+    confirm_device(dev, image)
+    status, j = call("/api/fs/ntfs/drives")
+    require(status == 200 and any((d["path"], d["partition"]) == (dev, slot)
+                                  for d in j["drives"]), f"{dev} partition {slot} not found")
+
+    def select_read_only():
+        status, j = call(VOLUME, b"", path=dev, partition=slot)
+        require(status == 200 and j["selected"] and j["path"] == dev and not j["writable"],
+                f"{sector}: drive must open read-only {status} {j}")
+        return top_now()
+
+    old = select_read_only()
+    wrong = old[:-1] + ("1" if old[-1] == "0" else "0")
+    for invalid in (wrong, previous):
+        require(invalid != old, "unexpected duplicate drive generation")
+        status, j = call(VOLUME, b"", enableWrites=invalid)
+        require(status in (400, 403, 409) and not call(VOLUME)[1]["writable"] and top_now() == old,
+                f"{sector}: wrong or stale drive confirmation {status} {j}")
+    check(True, f"{sector}: wrong and stale write confirmations refused")
+    confirm_device(dev, image)
+    status, j = call(VOLUME, b"", enableWrites=old)
+    require(status == 200 and j["selected"] and j["path"] == dev and j["writable"],
+            f"{sector}: explicit write opt-in {status} {j}")
+    top = top_now()
+    require(top != old, f"{sector}: old read-only generation reused")
+    status, j = call("/api/fs/mkdir", b"", path=old + "/stale")
+    require(status in (400, 403, 409), f"{sector}: old generation allowed a write {status} {j}")
+    status, j = call("/api/fs/mkdir", b"", path=top_now() + "/Write-check")
+    require(status == 200, f"{sector}: create folder {status} {j}")
+    payload = blob[:(1 << 20) + 17]
+    for name, body in (("original.bin", payload), ("delete.bin", b"discard")):
+        status, j = call("/api/fs/upload", body, path=top_now() + "/Write-check", filename=name)
+        require(status == 200, f"{sector}: upload {name} {status} {j}")
+        status, raw = call("/fs" + urllib.parse.quote(top_now() + "/Write-check/" + name))
+        check(status == 200 and raw == body, f"{sector}: exact readback of {name}")
+    folder = top_now() + "/Write-check/"
+    status, j = call("/api/fs/rename", src=folder + "original.bin", dst=folder + "saved.bin")
+    require(status == 200, f"{sector}: rename {status} {j}")
+    status, j = call("/api/fs/delete", {"path": top_now() + "/Write-check/delete.bin", "recursive": "0"})
+    require(status == 200, f"{sector}: delete {status} {j}")
+    reopened = select_read_only()
+    status, j = call("/api/fs/list", path=reopened + "/Write-check")
+    check(status == 200 and [e["name"] for e in j["entries"]] == ["saved.bin"],
+          f"{sector}: renamed file remains after reopening read-only")
+    status, raw = call("/fs" + urllib.parse.quote(reopened + "/Write-check/saved.bin"))
+    check(status == 200 and raw == payload, f"{sector}: reopened bytes match")
+    status, j = call("/api/fs/mkdir", b"", path=reopened + "/forbidden")
+    check(status >= 400, f"{sector}: reopened drive rejects writes")
+    status, j = call(VOLUME, b"", clear=1)
+    require(status == 200 and not j["selected"], "could not release the test volume")
+    confirm_device(dev, image)
+    run("blockdev", "--flushbufs", dev)
+    verify_partition(image, sector, start, size, payload)
+    return reopened
+
+
 M = 1 << 20
 server = None
 try:
@@ -92,7 +198,7 @@ try:
     gpt = "label: gpt\nfirst-lba: 2048\n" + "".join(f"start={2048 + i * 2048}, size=2048, type=L\n" for i in range(9)) + \
           f"start={2048 * 12}, size={2048 * 150}, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n"
     late, late_path = drive("gpt.img", 170, 512, gpt, {10: (12 * M, 150 * M)}, {10: files})
-    four, _ = drive("mbr4k.img", 120, 4096, f"label: dos\nstart=256, size={110 * 256}, type=7\n",
+    four, four_path = drive("mbr4k.img", 120, 4096, f"label: dos\nstart=256, size={110 * 256}, type=7\n",
                     {1: (M, 110 * M)}, {1: files})
     bare, _ = drive("bare.img", 64, 512, "", {0: (0, 64 * M)}, {0: lambda w: open(f"{w}/bare.txt", "w").write("bare")})
     other, _ = drive("other.img", 64, 512, "label: dos\nstart=2048, type=c\n", {}, {})
@@ -113,11 +219,13 @@ try:
     got = {(d["path"], d["partition"]) for d in j.get("drives", [])}
     check(s == 200 and {(late, 10), (four, 1), (bare, 0)} <= got and not any(p == other for p, _ in got),
           f"NTFS partitions are found, other drives are not listed {j}")
+    read_roots = {}
     for name, path, partition in (("GPT slot 10, 512-byte sectors", late, 10), ("MBR, 4096-byte sectors", four, 1)):
         s, j = call("/api/fs/ntfs/volume", b"", path=path, partition=partition, writable=0)
         check(s == 200 and j["selected"] and not j["writable"], f"{name}: opened {s} {j}")
         s, j = call("/api/fs/list", path=j["root"])
         top = j["path"].rstrip("/") + "/" + j["entries"][0]["name"]
+        read_roots[path] = top
         s, j = call("/api/fs/list", path=top)
         check({"Games", "many", "note.txt"} <= {e["name"] for e in j["entries"]}, f"{name}: folder listed")
         s, j = call("/api/fs/list", path=top + "/many")
@@ -138,7 +246,7 @@ try:
         s, j = call("/api/fs/delete", {"path": top + "/note.txt", "recursive": "1"})
         check(s >= 400, f"{name}: delete is refused {s} {j.get('error')}")
     s, j = call("/api/fs/ntfs/volume", b"", path=late, partition=10, writable=1)
-    check(s == 200 and not j["writable"], "a drive never becomes writable")
+    check(s == 200 and not j["writable"], "writable=1 alone cannot enable drive writes")
     s, j = call("/api/fs/ntfs/volume", b"", path=late, writable=1)
     check(s == 400, f"asking for writes is refused {s} {j.get('error')}")
     for bad in ("/dev/sda", "/dev/loop0p0", "/dev/loop0p1x", "/dev/loop0p-1", "/dev/zero", "/dev/loop", "/dev/../dev/loop0"):
@@ -151,10 +259,6 @@ try:
     shutil.copyfile(os.path.join(root, "bare.img"), image)
     s, j = call("/api/fs/ntfs/volume", b"", path="/data/test/image.ntfs", writable=1)
     check(s == 200 and j["writable"], f"image opened for writing {s} {j}")
-
-    def top_now():
-        j = call("/api/fs/list", path="/@ntfs-image")[1]
-        return j["path"].rstrip("/") + "/" + j["entries"][0]["name"]
 
     s, j = call("/api/fs/upload/check", {"path": top_now() + "/bare.txt"})
     check(s == 200 and j["existing"] == [{"index": 0, "file": True}], f"upload check sees the file in the image {j}")
@@ -172,6 +276,10 @@ try:
     s, j = call("/api/fs/upload", b"two", path=top_now(), filename="two.txt")
     check(s == 200, f"a new file uploads {s}")
     run("ntfsfix", "-n", image)
+    check(digest(Path(late_path).read_bytes()) == before, "read-only operations preserved the GPT image")
+    prior = drive_writes(late, late_path, 10, 512, 12 * M, 150 * M, read_roots[four])
+    drive_writes(four, four_path, 1, 4096, M, 110 * M, prior)
+
     # Pulling the drive while it is selected.
     s, j = call("/api/fs/ntfs/volume", b"", path=late, partition=10)
     s, j = call("/api/fs/list", path=j["root"])

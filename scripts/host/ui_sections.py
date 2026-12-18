@@ -168,7 +168,7 @@ for vp in VIEWPORTS:
                   page.evaluate("!!document.activeElement.closest('.sx-pane')"),
                   page.evaluate("document.activeElement.outerHTML.slice(0,80)"))
             page.screenshot(path=str(OUT / f"{vname}-storage-titles.png"))
-        # NTFS drives are only read when asked for.
+        # Storage discovers drives on entry. Selection still requires an explicit click.
         asked = []
         drives = {"ok": True, "failed": 0, "drives": [{"path": "/dev/da0", "partition": 2, "size": 1000204886016}]}
         page.route("**/api/fs/ntfs/**", lambda r: (asked.append(r.request.url), r.fulfill(
@@ -177,12 +177,15 @@ for vp in VIEWPORTS:
         page.click('#sections [data-section="storage"]')
         page.click('.sx-nav [data-view="overview"]')
         page.wait_for_selector("text=Look for NTFS drives")
-        check(f"{vname} no drive read before asking", not asked, asked)
-        page.click("text=Look for NTFS drives")
+        page.wait_for_selector("text=NTFS drive 1")
+        check(f"{vname} discovery does not select a volume",
+              asked and all(url.endswith("/ntfs/drives") for url in asked), asked)
+        with page.expect_response("**/api/fs/ntfs/drives"):
+            page.click("text=Look for NTFS drives")
         page.wait_for_selector("text=NTFS drive 1")
         page.locator("text=NTFS drive 1").scroll_into_view_if_needed()
         page.screenshot(path=str(OUT / f"{vname}-storage-ntfs.png"))
-        page.click('.sx-row:has-text("NTFS drive 1") button')
+        page.click('.sx-row:has-text("NTFS drive 1") button.primary')
         page.wait_for_function("() => /could not be read/.test(document.getElementById('toast').textContent)")
         check(f"{vname} opens the chosen partition", "partition=2" in asked[-1] and "writable=0" in asked[-1], asked)
         check(f"{vname} no page errors", not errors, errors)

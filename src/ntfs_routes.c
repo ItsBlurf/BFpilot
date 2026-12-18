@@ -144,7 +144,7 @@ static int listing_request(const http_request_t *req, const char *path, const ch
     struct listing list = {0};
     text(&list, "{\"ok\":true,\"readOnly\":true,\"protocol\":\"ntfs\",");
 #ifdef BFPILOT_ENABLE_REMOTE_PKG_INSTALL
-    text(&list, "\"canInstallPackage\":true,");
+    if (!bfpilot_ntfs_drive_editing()) text(&list, "\"canInstallPackage\":true,");
 #endif
     if (*suffix && strcmp(suffix, "/") && bfpilot_ntfs_folder_creation_enabled())
         text(&list, "\"canMkdir\":true,\"canUpload\":true,\"canRename\":true,"
@@ -390,8 +390,17 @@ int bfpilot_ntfs_write_status(const http_request_t *req, int rc, const char *mem
  * storage). Choosing opens it first and records the partition it found. */
 static int volume_request(const http_request_t *req) {
     char path[1024], flag[8];
-    int writable = 0;
-    if (!strcmp(req->method, "POST")) {
+    char root[128];
+    if (!strcmp(req->method, "POST") &&
+        bfpilot_form_arg_raw(req->query, "enableWrites", root, sizeof(root))) {
+        int rc = bfpilot_ntfs_enable_writes(root);
+        bfpilot_log("ntfs: enable writes rc=%d", rc);
+        if (rc == -EBUSY)
+            return route_error(req, 409, "Close WFM and finish any active transfers before enabling NTFS writes.");
+        if (rc == -ESTALE || rc == -EINVAL)
+            return route_error(req, 409, "Open this NTFS drive again before enabling writes.");
+        if (rc) return route_error(req, 409, "This drive cannot be safely opened for writing. Check it on a PC.");
+    } else if (!strcmp(req->method, "POST")) {
         unsigned partition = 0;
         int clear = bfpilot_form_arg_raw(req->query, "clear", flag, sizeof(flag)) && !strcmp(flag, "1");
         int chosen = bfpilot_form_arg_raw(req->query, "path", path, sizeof(path));
@@ -400,7 +409,7 @@ static int volume_request(const http_request_t *req) {
         if (chosen && (!bfpilot_path_is_safe(path) || bfpilot_ntfs_path(path) ||
                        !strncmp(path, "/smb", 4) || !strncmp(path, "/net", 4)))
             return route_error(req, 400, "Choose an image file or disk on console storage");
-        writable = bfpilot_form_arg_raw(req->query, "writable", flag, sizeof(flag)) && !strcmp(flag, "1");
+        int writable = bfpilot_form_arg_raw(req->query, "writable", flag, sizeof(flag)) && !strcmp(flag, "1");
         char slot[8];
         int rc;
         if (chosen && bfpilot_ntfs_drive_path(path) &&
@@ -430,6 +439,7 @@ static int volume_request(const http_request_t *req) {
         return route_error(req, 405, "Use GET or POST");
     }
     struct listing reply = {0};
+    int writable = 0;
     int rc = bfpilot_ntfs_selected_volume(path, &writable);
     text(&reply, "{\"ok\":true,\"root\":\"" BFPILOT_NTFS_IMAGE_ROOT "\",\"selected\":");
     if (rc) {
@@ -454,6 +464,8 @@ static int add_drive(const struct bfpilot_ntfs_drive *drive, void *context) {
     char numbers[96];
     text(reply, reply->data[reply->length - 1] == '[' ? "{\"path\":" : ",{\"path\":");
     quoted(reply, drive->path, strlen(drive->path));
+    text(reply, ",\"generation\":");
+    quoted(reply, drive->generation, strlen(drive->generation));
     snprintf(numbers, sizeof(numbers), ",\"partition\":%u,\"size\":%llu}", drive->partition,
              (unsigned long long)drive->bytes);
     text(reply, numbers);

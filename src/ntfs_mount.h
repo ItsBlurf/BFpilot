@@ -13,6 +13,8 @@ struct bfpilot_ntfs_lease;
 int bfpilot_ntfs_lease_acquire(const char *path, struct bfpilot_ntfs_lease **);
 void bfpilot_ntfs_lease_release(struct bfpilot_ntfs_lease *);
 int bfpilot_ntfs_folder_creation_enabled(void);
+int bfpilot_ntfs_enable_writes(const char *root);
+int bfpilot_ntfs_drive_editing(void);
 /* The configured volume: test environment first, then the saved selection.
  * Returns -ENODEV when none is configured. */
 int bfpilot_ntfs_selected_volume(char path[1024], int *writable);
@@ -27,6 +29,7 @@ uint64_t bfpilot_ntfs_device_hint(void);
  * Returns the number of drives that could not be read, or -errno. */
 struct bfpilot_ntfs_drive {
     char path[32];
+    char generation[BFPILOT_NTFS_GENERATION_LENGTH+1];
     unsigned partition;
     uint64_t bytes;
 };

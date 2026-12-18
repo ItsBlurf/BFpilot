@@ -5469,12 +5469,36 @@
       return body;
     }
 
-    async function showNtfsVolume(choice) {
-      const data = await ntfsVolume(choice);
-      await refreshPlaces(true);
-      const top = await api('/api/fs/list?path=' + encodeURIComponent(data.root));
-      const volume = (top.entries || [])[0];
-      await openPath(volume ? data.root + '/' + volume.name : data.root, { historyMode: 'push' });
+    let ntfsSelecting = false;
+    async function showNtfsVolume(choice, writeGeneration = null) {
+      if (ntfsSelecting) throw new Error('Finish or cancel the active task first');
+      ntfsSelecting = true;
+      try {
+        const data = await ntfsVolume(choice);
+        const listRoot = async () => {
+          const top = await api('/api/fs/list?path=' + encodeURIComponent(data.root));
+          return (top.entries || [])[0];
+        };
+        let volume = await listRoot();
+        if (writeGeneration !== null) {
+          // A hot swap or another browser may have changed the selected drive.
+          const stale = 'Open this NTFS drive again before enabling writes.';
+          const matches = (reply, writable) => reply.ok === true && reply.root === '/@ntfs-image' &&
+            reply.path === choice.path && reply.selected === true && reply.writable === writable;
+          const valid = entry => entry && entry.dir && /^[0-9a-f]{32}$/.test(entry.name);
+          if (!matches(data, false) || !valid(volume) || volume.name !== writeGeneration) throw new Error(stale);
+          if (pathNavigationBlocked()) throw new Error('Finish or cancel the active task first');
+          const enabled = await ntfsVolume({ enableWrites: data.root + '/' + volume.name });
+          if (!matches(enabled, true)) throw new Error(stale);
+          // Enabling writes invalidates the old path. Never browse the old generation.
+          volume = await listRoot();
+          if (!valid(volume) || volume.name === writeGeneration) throw new Error(stale);
+        }
+        await refreshPlaces(true);
+        const opened = await openPath(volume ? data.root + '/' + volume.name : data.root, { historyMode: 'push' });
+        if (opened && writeGeneration !== null && state.networkActions.mkdir)
+          toast(formatText('Writing enabled for this session. Close the NTFS volume before ejecting the drive.'));
+      } finally { ntfsSelecting = false; }
     }
 
     async function openNtfsSelected() {
@@ -5490,6 +5514,7 @@
     }
 
     async function closeNtfsVolume() {
+      if (ntfsSelecting || pathNavigationBlocked()) return toast(formatText('Finish or cancel the active task first'), 'err');
       try {
         await ntfsVolume({ clear: '1' });
         await refreshPlaces(true);
@@ -6104,10 +6129,11 @@
         await showSection('files');
         await openPath(slash > 0 ? path.slice(0, slash) : '/', { historyMode: 'push' });
       },
-      async openNtfs(path, partition) {
+      async openNtfs(path, partition, write = false, generation) {
         if (pathNavigationBlocked()) throw new Error('Finish or cancel the active task first');
         await showSection('files');
-        await showNtfsVolume({ path, partition, writable: '0' });
+        if (write && !generation) throw new Error('Open this NTFS drive again before enabling writes.');
+        await showNtfsVolume({ path, partition, writable: '0' }, write ? generation : null);
       },
       async refreshFiles() { if (state.path) await openPath(state.path, { historyMode: 'replace' }); }
     };

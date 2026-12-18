@@ -40,6 +40,8 @@ _Static_assert(sizeof(off_t) >= sizeof(int64_t), "NTFS images require 64-bit off
 #define DRIVE_LINES 8u
 #define DRIVE_READ_MAX (1024u * 1024u)
 struct drive_cache {
+    unsigned sector;
+    uint64_t revision; /* nonzero only for the live, explicitly enabled writer */
     uint64_t line[DRIVE_LINES], used[DRIVE_LINES], clock;
     unsigned char data[DRIVE_LINES][DRIVE_LINE];
 };
@@ -53,7 +55,7 @@ struct bfpilot_ntfs_image {
     int fd;
     int io_error;
     uint64_t size;
-    struct drive_cache *drive; /* only for a raw drive, which is never written */
+    struct drive_cache *drive; /* raw device only */
     uint64_t serial;
     bool busy;
     bool read_locked;
@@ -198,6 +200,7 @@ static int image_read(void *context, uint64_t at, void *out, size_t length) {
     struct bfpilot_ntfs_image *image = context;
     if (at > image->size || length > image->size - at)
         return -EINVAL;
+    if (image->io_error) return image->io_error;
     if (image->drive)
         return drive_read(image, at, out, length);
     size_t used = 0;
@@ -289,6 +292,40 @@ static int finish(struct bfpilot_ntfs_image *image, int status) {
     return slate_status(status);
 }
 
+/* The writer may change part of a sector. Keep both ends inside the
+ * validated extent and preserve every byte outside the requested range. */
+static int drive_store(struct bfpilot_ntfs_image *w, uint64_t at, const unsigned char *data, size_t left) {
+    const size_t sector = w->drive->sector;
+    if (!w->drive->revision || !sector) return -EROFS;
+    unsigned char block[4096];
+    while (left) {
+        size_t skip = at % sector;
+        uint64_t base = at - skip;
+        size_t n = left < DRIVE_READ_MAX ? left : DRIVE_READ_MAX;
+        const unsigned char *src = data;
+        size_t bytes = n - n % sector;
+        if (skip || !bytes) {
+            if (skip && n > sector - skip) n = sector - skip;
+            bytes = sector;
+            int rc = drive_fetch(w, base, block, sector);
+            if (rc) return rc;
+            memcpy(block + skip, data, n);
+            src = block;
+        } else n = bytes;
+        if (base < w->extent.start || bytes > w->extent.length ||
+            base - w->extent.start > w->extent.length - bytes) return -EINVAL;
+        ssize_t result;
+        do result = pwrite(w->fd, src, bytes, (off_t)base); while (result < 0 && errno == EINTR);
+        if (result != (ssize_t)bytes) return result < 0 ? -errno : -EIO;
+        w->wrote = true;
+        memset(w->drive->used, 0, sizeof(w->drive->used));
+        at += n;
+        data += n;
+        left -= n;
+    }
+    return 0;
+}
+
 static int volume_write(void *context, uint64_t at, const void *data, size_t length) {
     struct bfpilot_ntfs_image *writer = context;
     if (writer->io_error)
@@ -299,6 +336,10 @@ static int volume_write(void *context, uint64_t at, const void *data, size_t len
     if (at > writer->extent.length || length > writer->extent.length - at)
         return writer->io_error = -EINVAL;
     uint64_t offset = writer->extent.start + at;
+    if (writer->drive) {
+        if ((rc = drive_store(writer, offset, data, length))) writer->io_error = rc;
+        return rc;
+    }
     size_t used = 0;
     while (used < length) {
         ssize_t n = pwrite(writer->fd, (const char *)data + used, length - used,
@@ -397,6 +438,10 @@ static int volume_flush(void *context) {
     if (rc)
         return writer->io_error = rc;
     do {
+#ifndef __linux__
+        if (writer->drive) rc = ioctl(writer->fd, DIOCGFLUSH);
+        else
+#endif
         rc = fsync(writer->fd);
     } while (rc && errno == EINTR);
     return rc ? (writer->io_error = -errno) : 0;
@@ -433,8 +478,31 @@ static int guarded_write(struct bfpilot_ntfs_image *image, bfpilot_ntfs_write_ch
     if (rc)
         return rc;
     mkdir_stage = "drive-read-only";
-    if (image->drive)
-        return -EROFS;
+    if (image->drive) {
+        if (!image->drive->revision) return -EROFS;
+        if (check && (rc = check(check_context))) return rc;
+        void *scratch = malloc(BFNTFS_WRITE_WORKSPACE_BYTES);
+        if (!scratch) return -ENOMEM;
+        struct bfntfs_write_source backing = {
+            {image, volume_read, image->extent.length}, volume_write, volume_flush
+        };
+        mkdir_stage = "drive-write";
+        image->wrote = false;
+        rc = operation(&backing, scratch, context);
+        free(scratch);
+        if (!image->io_error && image->wrote) volume_flush(image);
+        if (image->io_error || rc == -EIO || rc == -EFAULT || rc == -EBADF || rc == -ESTALE) {
+            mkdir_stage = "drive-io";
+            image->drive->revision = 0;
+            close_descriptor(image);
+            return image->io_error ? image->io_error : rc;
+        }
+        if (image->wrote) {
+            ++image->drive->revision;
+            if (generation) format_generation(image, generation);
+        }
+        return rc;
+    }
     mkdir_stage = "image-open";
     int fd = open(image->path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
@@ -626,7 +694,8 @@ static int drive_size(int fd, uint64_t *size, unsigned *sector) {
     *size = media > 0 ? (uint64_t)media : 0;
     *sector = bytes;
 #endif
-    if ((*sector != 512 && *sector != 4096) || !*size || *size % *sector)
+    if (!*size) return -ENXIO;
+    if ((*sector != 512 && *sector != 4096) || *size % *sector)
         return -ENOTSUP;
     return 0;
 }
@@ -670,6 +739,7 @@ static int open_source(const char *path, unsigned *logical_sector,
         rc = -ENOMEM;
     if (!rc && drive)
         rc = drive_size(fd, &image->size, logical_sector);
+    if (!rc && drive) image->drive->sector = *logical_sector;
     if (!rc)
         rc = bfpilot_ntfs_image_check(image);
     if (rc) {
@@ -748,6 +818,8 @@ static void format_generation(const struct bfpilot_ntfs_image *image, char *out)
     Sha256_Update(&hash, (const uint8_t *)domain, sizeof(domain));
     Sha256_Update(&hash, (const uint8_t *)identity, sizeof(identity));
     Sha256_Update(&hash, (const uint8_t *)image->path, strlen(image->path));
+    if (image->drive && image->drive->revision)
+        Sha256_Update(&hash, (const unsigned char *)&image->drive->revision, sizeof(image->drive->revision));
     Sha256_Final(&hash, digest);
     static const char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < BFPILOT_NTFS_GENERATION_LENGTH / 2; i++) {
@@ -755,6 +827,48 @@ static void format_generation(const struct bfpilot_ntfs_image *image, char *out)
         out[2 * i + 1] = hex[digest[i] & 15];
     }
     out[BFPILOT_NTFS_GENERATION_LENGTH] = 0;
+}
+
+int bfpilot_ntfs_drive_writable(const struct bfpilot_ntfs_image *image) {
+    return image && image->fd >= 0 && image->drive && image->drive->revision;
+}
+
+/* No on-disk write permission. Revalidate the device, partition, volume
+ * serial and flush support through the new handle before any modification. */
+int bfpilot_ntfs_drive_enable(struct bfpilot_ntfs_image *image, unsigned partition) {
+    if (!image || !image->drive || image->drive->revision) return -EINVAL;
+    int rc = bfpilot_ntfs_image_check(image);
+    if (rc) return rc;
+    int fd = open(image->path, O_RDWR | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct bfpilot_ntfs_image check = *image;
+    check.fd = fd;
+    check.drive = calloc(1, sizeof(*check.drive));
+    if (!check.drive) { close(fd); return -ENOMEM; }
+    rc = bfpilot_ntfs_image_check(&check);
+    if (!rc) rc = drive_size(fd, &check.size, &check.drive->sector);
+    if (!rc && (check.size != image->size || check.drive->sector != image->drive->sector))
+        rc = -ESTALE;
+    struct bfntfs_info info;
+    if (!rc) rc = bfpilot_ntfs_probe_slot(&check, check.drive->sector, partition, &info);
+    if (!rc && (check.extent.start != image->extent.start || check.extent.length != image->extent.length ||
+                check.serial != image->serial)) rc = -ESTALE;
+    if (!rc && (info.dirty || info.sector_bytes != check.drive->sector ||
+                (info.record_bytes != 1024 && info.record_bytes != 4096))) rc = -EROFS;
+    if (!rc) rc = volume_flush(&check);
+    struct timespec now;
+    if (!rc && clock_gettime(CLOCK_MONOTONIC, &now)) rc = -errno;
+    if (rc) {
+        close_descriptor(&check);
+        free(check.drive);
+        return rc;
+    }
+    check.drive->revision = 1 + (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+    close_descriptor(image);
+    free(image->drive);
+    *image = check;
+    image->source.context = image;
+    return 0;
 }
 
 int bfpilot_ntfs_image_generation(struct bfpilot_ntfs_image *image,
