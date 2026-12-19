@@ -45,6 +45,11 @@ move files under **Settings → Copy and move**.
 | **Destination** | Pick a folder in the side panel, then choose **Copy There** or **Move There**. |
 | **Both** | Show both sets of controls. |
 
+### Transfer recovery
+
+Turn on **Settings → Resume transfers** to keep interrupted large file
+transfers for a later attempt. See [supported operations and limits](docs/TRANSFER_RECOVERY.md).
+
 ### More file tools
 
 - Copy, move or delete several items in one job. Check **Results** for recent jobs.
@@ -59,6 +64,13 @@ move files under **Settings → Copy and move**.
 
 Plug in a drive and wait a few seconds or choose **Refresh**. **Files** detects
 supported NTFS drives even with Storage off. For exFAT, the PS5 must mount the drive first.
+
+BFpilot keeps up to four physical NTFS volumes open for reading.
+Opening another lets you switch between their files. Closing NTFS closes
+all open volumes. Copy through console storage to transfer between them.
+
+At the root of a USB drive, **More** can hide Windows system folders.
+This only filters the list. Searching by name still finds them.
 
 **NTFS opens read-only.** To write to a supported drive for one session, back
 up important files and close WFM and any other tools using the drive. Turn on

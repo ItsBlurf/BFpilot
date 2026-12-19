@@ -65,18 +65,18 @@ for view in VIEWPORTS[:3]:
     page.evaluate("() => document.querySelector('.sx-set button').focus()")
     ident = "() => { const a = document.activeElement; return a.id || a.getAttribute('aria-label') || a.innerText; }"
     seen = {page.evaluate(ident)}
-    for key in ["ArrowDown"] * 6 + ["ArrowRight"] + ["ArrowUp"] * 5 + ["ArrowLeft"] * 3 + ["ArrowRight"] * 3 + ["ArrowDown"] * 3:
+    for key in ["ArrowDown"] * 7 + ["ArrowRight"] + ["ArrowUp"] * 5 + ["ArrowLeft"] * 3 + ["ArrowRight"] * 3 + ["ArrowDown"] * 3:
         page.keyboard.press(key)
         seen.add(page.evaluate(ident))
-    want = {"Normal", "Deutsch", "Clipboard", "sx-full", "sx-notify", "sx-gh-dns", "Clear saved download lists", "Lower", "sx-fan-target", "Higher", "Apply", "sx-fan-start", "Restore default"}
+    want = {"Normal", "Deutsch", "Clipboard", "sx-resume", "sx-full", "sx-notify", "sx-gh-dns", "Clear saved download lists", "Lower", "sx-fan-target", "Higher", "Apply", "sx-fan-start", "Restore default"}
     check(want <= seen | {"Large", "Extra large"}, name + " D-pad reaches everything", want - seen)
     # Down walks through one box option by option.
     page.evaluate("() => document.querySelector('.sx-set button').focus()")
     order = []
-    for _ in range(6):
+    for _ in range(7):
         page.keyboard.press("ArrowDown")
         order.append(page.evaluate(ident))
-    check(order == ["Deutsch", "Clipboard", "sx-full", "sx-notify", "sx-gh-dns", "sx-on-payloads"], name + " Down skips nothing", order)
+    check(order == ["Deutsch", "Clipboard", "sx-resume", "sx-full", "sx-notify", "sx-gh-dns", "sx-on-payloads"], name + " Down skips nothing", order)
     page.keyboard.press("ArrowRight")
     # Language choices must be reachable without changing the language.
     page.focus('#sx-language [data-key=en]')

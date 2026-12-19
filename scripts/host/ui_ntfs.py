@@ -80,6 +80,8 @@ for view in VIEWPORTS:
                 assert args == dict(clear=["1"])
                 current = None
             data.update(root=ROOT, path=disk["path"], selected=bool(current), writable=current == WRITE)
+            if args == OPEN:
+                data["openedGeneration"] = current
         return route.fulfill(json=data)
 
     def at(path):
@@ -96,6 +98,8 @@ for view in VIEWPORTS:
         page.on("dialog", answer)
         page.goto("http://bfpilot.test/")
         drive = page.locator("#places [data-ntfs]")
+        if page.get_attribute("#rail-toggle", "aria-expanded") == "false":
+            page.click("#rail-toggle")
         drive.wait_for()
         assert "Read only" in drive.inner_text()
         assert not selected and not overflow(page)

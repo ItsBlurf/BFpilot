@@ -689,7 +689,10 @@ free_aligned_io_buffer(void *ptr, size_t size, int aligned) {
 }
 
 
+#include "exfat_output.h"
+
 struct copy_pipeline {
+  struct exfat_output exfat;
   pthread_mutex_t lock;
   pthread_cond_t  ready;
   pthread_cond_t  empty;
@@ -751,6 +754,10 @@ copy_pipeline_writer(void *arg) {
         copy_pipeline_fail(pipe, slot, ENOSPC, "write");
         return NULL;
       }
+      if(exfat_output_advance(&pipe->exfat, &pipe->out, (size_t)n)) {
+        copy_pipeline_fail(pipe, slot, errno, "refresh exFAT output");
+        return NULL;
+      }
       written += (size_t)n;
       atomic_fetch_add(&g_job.copied_bytes, (long)n);
       atomic_fetch_add(&g_job.written_bytes, (long)n);
@@ -772,11 +779,12 @@ copy_pipeline_writer(void *arg) {
  * then use the serial path without losing the copy operation.
  */
 static int
-copy_file_pipelined(int in, int out, const char *src, const char *dst,
+copy_file_pipelined(int in, int *out, const char *src, const char *dst,
                     unsigned long long expected_size) {
   struct copy_pipeline pipe;
   memset(&pipe, 0, sizeof(pipe));
-  pipe.out = out;
+  pipe.out = *out;
+  exfat_output_init(&pipe.exfat, dst, expected_size);
   pipe.dst = dst;
 
   if(pthread_mutex_init(&pipe.lock, NULL) != 0) return 1;
@@ -898,6 +906,7 @@ copy_file_pipelined(int in, int out, const char *src, const char *dst,
     pthread_mutex_unlock(&pipe.lock);
   }
   pthread_join(writer, NULL);
+  *out = pipe.out;
   if(rc == 0 && pipe.writer_errno) {
     saved_errno = pipe.writer_errno;
     rc = -1;
@@ -914,8 +923,10 @@ copy_file_pipelined(int in, int out, const char *src, const char *dst,
 
 
 static int
-copy_file_serial(int in, int out, const char *src, const char *dst,
+copy_file_serial(int in, int *out, const char *src, const char *dst,
                  unsigned long long expected_size) {
+  struct exfat_output exfat;
+  exfat_output_init(&exfat, dst, expected_size);
   if(expected_size == 0) {
     atomic_fetch_add(&g_job.serial_files, 1);
     return 0;
@@ -960,7 +971,7 @@ copy_file_serial(int in, int out, const char *src, const char *dst,
     unsigned char *cursor = buffer;
     size_t left = (size_t)n;
     while(left > 0) {
-      ssize_t written = write(out, cursor, left);
+      ssize_t written = write(*out, cursor, left);
       if(written < 0) {
         if(errno == EINTR) continue;
         saved_errno = errno;
@@ -971,6 +982,12 @@ copy_file_serial(int in, int out, const char *src, const char *dst,
       if(written == 0) {
         saved_errno = ENOSPC;
         job_set_error("write(%s): no space or short write", dst);
+        rc = -1;
+        break;
+      }
+      if(exfat_output_advance(&exfat, out, (size_t)written)) {
+        saved_errno = errno;
+        job_set_error("refresh exFAT output(%s): %s", dst, strerror(saved_errno));
         rc = -1;
         break;
       }
@@ -1094,10 +1111,10 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
     }
   }
   if(rc == 1 && expected_size >= BFPILOT_COPY_PIPELINE_MIN_SIZE) {
-    rc = copy_file_pipelined(in, out, src, dst, expected_size);
+    rc = copy_file_pipelined(in, &out, src, dst, expected_size);
   }
   if(rc == 1) {
-    rc = copy_file_serial(in, out, src, dst, expected_size);
+    rc = copy_file_serial(in, &out, src, dst, expected_size);
   }
 
   /* A reserved file already has its final length; only the write offset shows
@@ -1461,6 +1478,7 @@ struct copy_arg {
   int  ftp_publish;
   int  is_move;
   int  overwrite;
+  int  resume; /* 0 normal, 1 verified resume, -1 explicit start over */
 };
 
 static int dav_revision_valid(const char *revision) {
@@ -1470,6 +1488,7 @@ static int dav_revision_valid(const char *revision) {
 #include "write_pipe.inc"
 #include "copy_plan.inc"
 #include "remote_jobs.inc"
+#include "copy_resume.inc"
 
 /* First check the whole source without deleting anything. Recheck each
  * entry at removal too, in case a writer raced the verification walk. */
@@ -1775,15 +1794,44 @@ copy_worker(void *arg) {
     job_set_error("private staging: %s", strerror(error));
     return finish_local_job(a, error, NULL);
   }
+  int resume = S_ISREG(src_st.st_mode) && src_st.st_size >= COPY_RESUME_MIN ? a->resume : 0;
+  if(resume) {
+    char partial[1024];
+    snprintf(partial, sizeof(partial), "%s", staging_dst);
+    int error = copy_partial_path(a->src, final_dst, partial, sizeof(partial));
+    if(error) return finish_local_job(a, error, "Invalid resume path");
+    if(resume < 0) {
+      struct stat st;
+      error = copy_partial_stat(partial, dst_st.st_dev, &st);
+      if(!error && !job_cancelled() && unlink(partial)) error = errno;
+      if(error && error != ENOENT)
+        return finish_local_job(a, error, "Could not discard the saved copy");
+      resume = 0;
+    } else snprintf(staging_dst, sizeof(staging_dst), "%s", partial);
+  }
   struct copy_plan plan;
   copy_plan_start(&plan, a->src, &src_st, a->dst);
   struct remote_manifest moved = {0};
-  int rc = copy_recursive(a->src, staging_dst, src_st.st_dev, a->is_move ? &moved : NULL);
-  int copy_errno = rc ? (errno ? errno : EIO) : 0;
+  struct stat verified;
+  int rc, copy_errno;
+  if(resume) {
+    rc = a->is_move ? remote_record_add(&moved, "", &src_st) : 0;
+    copy_errno = rc ? -rc : copy_partial_file(a, staging_dst, &src_st, dst_st.st_dev, &verified);
+    rc = copy_errno ? -1 : 0;
+  } else {
+    rc = copy_recursive(a->src, staging_dst, src_st.st_dev, a->is_move ? &moved : NULL);
+    copy_errno = rc ? (errno ? errno : EIO) : 0;
+  }
   copy_plan_finish(&plan);
   if(rc || job_cancelled()) {
     int error = copy_errno ? copy_errno : ECANCELED;
     remote_manifest_free(&moved);
+    if(resume) {
+      job_set_error(error == EINVAL ? "Saved copy does not match. Choose Start over." :
+                    error == ECANCELED ? "Cancelled. Choose Resume to continue." :
+                    "Copy stopped: %s. Check the drive before resuming.", strerror(error));
+      return finish_local_job(a, error, NULL);
+    }
     (void)delete_recursive_force(staging_dst);
     if(error == ECANCELED && !rc) return finish_local_job(a, error, "cancelled");
     job_set_error("copy: %s", job_cancelled() ? "cancelled" : strerror(error));
@@ -1812,7 +1860,7 @@ copy_worker(void *arg) {
   if(finalize_rc) {
     int error = errno ? errno : EIO;
     remote_manifest_free(&moved);
-    (void)delete_recursive_force(staging_dst);
+    if(!resume) (void)delete_recursive_force(staging_dst);
     job_set_error("finalize: %s", strerror(error));
     return finish_local_job(a, error, NULL);
   }
@@ -1821,6 +1869,11 @@ copy_worker(void *arg) {
   bfpilot_search_mark_stale(a->is_move ? "move" : "copy");
   if(!a->is_move) return finish_local_job(a, 0, NULL);
 
+  if(resume && (lstat(final_dst, &current) || !remote_identity(&verified, &current, 0) ||
+                current.st_size != verified.st_size || current.st_nlink != 1)) {
+    remote_manifest_free(&moved);
+    return finish_local_job(a, EAGAIN, "Destination changed. Original kept.");
+  }
   rc = finish_local_move(a->src, src_st.st_dev, &moved);
   remote_manifest_free(&moved);
   if(rc)
@@ -2942,7 +2995,7 @@ update_shortcut_request(const http_request_t *req, enum shortcut_action action) 
 static int
 spawn_copy_or_move_values(const http_request_t *req, int is_move,
                           const char *src, const char *dst, int overwrite,
-                          const char *revision, int ftp_publish) {
+                          const char *revision, int ftp_publish, int resume) {
   int source_ok = path_is_safe(src);
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   int ntfs_source = bfpilot_ntfs_path(src);
@@ -3006,6 +3059,7 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   snprintf(a->src, sizeof(a->src), "%s", src);
   snprintf(a->dst, sizeof(a->dst), "%s", dst);
   a->is_move = is_move;
+  a->resume = resume;
   a->overwrite = overwrite;
   a->ftp_publish = ftp_publish;
   snprintf(a->revision, sizeof(a->revision), "%s", revision);
@@ -3058,7 +3112,7 @@ spawn_copy_or_move(const http_request_t *req, int is_move) {
   errno = 0;
   if(!websrv_get_query_arg(req, "revision", revision, sizeof(revision)) && errno)
     return serve_error(req, 400, "invalid WebDAV replacement revision");
-  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision, 0);
+  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision, 0, 0);
 }
 
 
@@ -4693,8 +4747,15 @@ transfer_action_post_request(const http_request_t *req, const char *url,
       free(body);
       return serve_error(req, 400, "invalid FTP publication approval");
     }
+    char resume[2];
+    if(!optional_form_arg(body, "resume", resume, sizeof(resume)) ||
+       (*resume && strcmp(resume, "0") && strcmp(resume, "1"))) {
+      free(body);
+      return serve_error(req, 400, "Invalid resume choice");
+    }
     rc = spawn_copy_or_move_values(req, !strcmp(url, "/api/fs/move"),
-                                   src, dst, overwrite, revision, *ftp_publish != 0);
+                                   src, dst, overwrite, revision, *ftp_publish != 0,
+                                   *resume == '1' ? 1 : *resume == '0' ? -1 : 0);
   } else if(!strcmp(url, "/api/fs/delete")) {
     char path[1024], recursive_text[16];
     if(!form_get_arg(body, "path", path, sizeof(path))) {
@@ -6337,7 +6398,7 @@ sync_writeback_checkpoint(int fd, unsigned long long *bytes_since_sync,
 static void local_upload_fail(const char *id, const char *stage, int failure_errno,
                               char *error, size_t error_size) {
   const char *retained = "";
-  if(unlink(stage) != 0 && errno != ENOENT) {
+  if(*stage && unlink(stage) != 0 && errno != ENOENT) {
     int cleanup_error = errno;
     retained = stage;
     size_t used = strlen(error);
@@ -6602,9 +6663,12 @@ upload_target_check(const char *path, int overwrite) {
 }
 
 
+#include "upload_resume.inc"
+
 int
 transfer_upload_request(const http_request_t *req, const char *initial_data,
                         size_t initial_size, size_t content_size) {
+  struct upload_resume resume = {0};
   char dest[1024], fname[256], relpath[768];
   char dir[1024], final_path[1024], staging_path[1152];
   char upload_id[UPLOAD_ID_LENGTH + 1] = {0};
@@ -6614,6 +6678,12 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   if((has_upload_id && !upload_id_valid(upload_id)) || (!has_upload_id && errno)) {
     drain_body(req->fd, initial_size, content_size);
     return serve_error(req, 400, "invalid upload ID");
+  }
+  if(upload_resume_args(req, &resume) ||
+     ((resume.keep || resume.discard) && (!*upload_id ||
+       !websrv_get_query_arg(req, "path", dest, sizeof(dest)) || bfpilot_io_virtual_path(dest)))) {
+    websrv_conn_set_keep_alive(0);
+    return serve_error(req, 400, "Invalid upload continuation");
   }
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   if(websrv_get_query_arg(req, "path", dest, sizeof(dest)) && bfpilot_ntfs_path(dest)) {
@@ -6711,7 +6781,13 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     websrv_conn_set_keep_alive(0);
     return serve_error(req, 413, "upload is too large");
   }
-  int receipt = upload_receipt_begin(upload_id, content_size, unique_ftp ? dir : final_path);
+  if(upload_resume_lookup(&resume, final_path, content_size) ||
+     ((resume.keep || resume.discard) && content_size + resume.offset < UPLOAD_RESUME_MIN)) {
+    websrv_conn_set_keep_alive(0);
+    return serve_error(req, 409, "Saved upload unavailable. Start over.");
+  }
+  const size_t logical_size = content_size + resume.offset;
+  int receipt = upload_receipt_begin(upload_id, logical_size, unique_ftp ? dir : final_path);
   if(receipt != 0) {
     websrv_conn_set_keep_alive(0);
     return serve_error(req, receipt == -EEXIST ? 409 : 503,
@@ -6739,7 +6815,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   snprintf(g_job.destination, sizeof(g_job.destination), "%s", final_path);
   pthread_mutex_unlock(&g_job.lock);
   atomic_store(&g_job.total_files, 1);
-  atomic_store(&g_job.total_bytes, (long)content_size);
+  atomic_store(&g_job.total_bytes, (long)logical_size);
   job_set_current(final_path);
 
   if(mkdirs(dir) != 0) {
@@ -6779,7 +6855,22 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     upload_receipt_finish(upload_id, UPLOAD_FAILED, strerror(error));
     return serve_error(req, 500, strerror(error));
   }
-  int out = open(staging_path, O_WRONLY | O_CREAT | O_EXCL, 0777);
+  int out = -1;
+  if(*resume.previous) {
+    int opened = upload_resume_file(&resume, staging_path);
+    if(opened < 0) {
+      const char *message = "Saved upload could not be verified. Start over.";
+      websrv_conn_set_keep_alive(0);
+      upload_receipt_finish(upload_id, UPLOAD_FAILED, message);
+      job_end(-1, message);
+      return serve_error(req, 409, message);
+    }
+    if(!resume.discard) {
+      out = opened;
+      atomic_store(&g_job.copied_bytes, (long)resume.offset);
+    }
+  }
+  if(out < 0) out = open(staging_path, O_WRONLY | O_CREAT | O_EXCL, 0777);
   if(out < 0) {
     int saved_errno = errno;
     drain_body(req->fd, initial_size, content_size);
@@ -6827,6 +6918,8 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   char err[200] = {0};
   size_t bytes = 0;
   size_t remaining = content_size;
+  struct exfat_output exfat;
+  exfat_output_init(&exfat, staging_path, remaining);
   long started_ms = monotonic_ms();
   long recv_ms = 0;
   long write_ms = 0;
@@ -6843,6 +6936,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     atomic_fetch_add(&g_job.read_bytes, (long)initial_size);
     long w0 = monotonic_ms();
     int write_rc = write_all_fd(out, initial_data, initial_size);
+    if(!write_rc) write_rc = exfat_output_advance(&exfat, &out, initial_size);
     int write_error = write_rc ? errno : 0;
     write_ms += monotonic_ms() - w0;
     if(write_rc != 0) {
@@ -6912,6 +7006,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
 
     long w0 = monotonic_ms();
     int write_rc = write_all_fd(out, buf, (size_t)n);
+    if(!write_rc) write_rc = exfat_output_advance(&exfat, &out, (size_t)n);
     int write_error = write_rc ? errno : 0;
     write_ms += monotonic_ms() - w0;
     if(write_rc != 0) {
@@ -6934,17 +7029,35 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   }
 
   free(buf);
-  if(!failed) {
+  int retain = resume.keep && (receive_failed || failure_errno == ECANCELED) &&
+               bytes + resume.offset > 0 && bytes < content_size &&
+               strlen(staging_path) < sizeof(resume.receipt.path);
+  if(!failed || retain) {
     long sync_started = monotonic_ms();
     if(fsync(out) != 0) {
+      retain = 0;
       failed = 1;
       failure_errno = errno ? errno : EIO;
       snprintf(err, sizeof(err), "fsync: %s", strerror(failure_errno));
     } else sync_count++;
     sync_ms += monotonic_ms() - sync_started;
   }
+  if(!failed || retain) {
+    struct stat written, named;
+    if(fstat(out, &written) || lstat(staging_path, &named) ||
+       !S_ISREG(named.st_mode) || named.st_dev != written.st_dev || named.st_ino != written.st_ino ||
+       (uint64_t)written.st_size != resume.offset + bytes) {
+      failed = 1;
+      retain = 0;
+      failure_errno = ESTALE;
+      snprintf(err, sizeof(err), "Upload destination changed");
+      /* A replacement at that name does not belong to this job. */
+      staging_path[0] = 0;
+    }
+  }
   int close_rc = close(out);
-  if(close_rc != 0 && !failed) {
+  if(close_rc != 0 && (!failed || retain)) {
+    retain = 0;
     failed = 1;
     failure_errno = errno;
     snprintf(err, sizeof(err), "close: %s", strerror(errno));
@@ -7006,6 +7119,10 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   if(failed) {
     if(receive_failed || saved_errno == ECANCELED) websrv_conn_set_keep_alive(0);
     else drain_body(req->fd, 0, remaining);
+    if(retain && !upload_receipt_update(upload_id, UPLOAD_FAILED, UPLOAD_INTERRUPTED, staging_path)) {
+      job_end(-1, UPLOAD_INTERRUPTED);
+      return serve_error(req, 409, UPLOAD_INTERRUPTED);
+    }
     local_upload_fail(upload_id, staging_path, saved_errno, err, sizeof(err));
     errno = saved_errno;
     return serve_error(req, saved_errno == ENOSPC ? 507 : saved_errno == EEXIST ? 409 : 500, err);
@@ -7027,7 +7144,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
                   "\"destinationDev\":%lu,\"bufSize\":%u,"
                   "\"pathStyle\":\"zftpd-single-buffer-stor-2m\","
                   "\"keepAliveHint\":true}",
-                  upload_id, (unsigned long)bytes, elapsed_ms, mbps, recv_ms, write_ms,
+                  upload_id, (unsigned long)logical_size, elapsed_ms, mbps, recv_ms, write_ms,
                   sync_ms, sync_count,
                   upload_buffer_aligned ? "true" : "false", destination_dev,
                   (unsigned int)UPLOAD_BUF_SIZE) != 0) {

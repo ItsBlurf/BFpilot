@@ -23,7 +23,12 @@ int bfpilot_ntfs_selected_volume(char path[1024], int *writable);
  * Refused with -EBUSY while a package source holds the image. */
 int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partition);
 /* Save one partition of a USB drive as the volume, read-only. */
-int bfpilot_ntfs_select_drive(const char *path, unsigned partition);
+int bfpilot_ntfs_select_drive(const char *path, unsigned partition, char *opened_id);
+int bfpilot_ntfs_selected_root(const char *path);
+/* Active volume first, followed by previously opened read-only drives.
+ * The visitor is called with the mount lock held and must not re-enter. */
+typedef int (*bfpilot_ntfs_root_visit)(void *, const char *, const char *, unsigned, const struct bfntfs_entry *);
+int bfpilot_ntfs_visit_roots(bfpilot_ntfs_root_visit visit, void *context);
 uint64_t bfpilot_ntfs_device_hint(void);
 /* Looks at each connected USB drive once and reports its NTFS partitions.
  * Returns the number of drives that could not be read, or -errno. */

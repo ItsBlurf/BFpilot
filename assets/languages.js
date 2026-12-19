@@ -2,6 +2,15 @@
 (function () {
     "use strict";
     const I18N = {
+      "Hide Windows system folders": {"de":"Windows-Systemordner ausblenden","fr":"Masquer les dossiers système Windows","it":"Nascondi cartelle di sistema Windows","ar":"إخفاء مجلدات نظام Windows"},
+      "Show Windows system folders": {"de":"Windows-Systemordner anzeigen","fr":"Afficher les dossiers système Windows","it":"Mostra cartelle di sistema Windows","ar":"إظهار مجلدات نظام Windows"},
+      "Close all open NTFS volumes": {"de":"Alle offenen NTFS-Volumes schließen","fr":"Fermer tous les volumes NTFS ouverts","it":"Chiudi tutti i volumi NTFS aperti","ar":"إغلاق كل وحدات NTFS المفتوحة"},
+      "Resume the saved copy of {name}? Cancel starts over.": {"de":"Kopie von {name} fortsetzen? Abbrechen startet von vorn.","fr":"Reprendre la copie de {name} ? Annuler relance depuis le début.","it":"Riprendere la copia di {name}? Annulla ricomincia da capo.","ar":"هل تريد استئناف نسخ {name}؟ الإلغاء يبدأ من جديد."},
+      "Resume transfers": {"de":"Übertragungen fortsetzen","fr":"Reprendre les transferts","it":"Riprendi trasferimenti","ar":"استئناف عمليات النقل"},
+      "Repeat a local transfer to continue a file of 64 MiB or more.": {"de":"Teildateien ab 64 MiB lokal behalten. Übertragung zum Fortsetzen wiederholen.","fr":"Conserve les fichiers partiels dès 64 Mio. Relancez le transfert local pour continuer.","it":"Conserva i file parziali da 64 MiB. Ripeti il trasferimento locale per continuare.","ar":"احتفظ بالملفات الجزئية للنقل المحلي من 64 ميبيبايت. كرر النقل للمتابعة."},
+      "Resume {name} from {size}? Cancel starts over.": {"de":"{name} ab {size} fortsetzen? Abbrechen startet von vorn.","fr":"Reprendre {name} à partir de {size} ? Annuler relance depuis le début.","it":"Riprendere {name} da {size}? Annulla ricomincia da capo.","ar":"هل تريد استئناف {name} من {size}؟ الإلغاء يبدأ من جديد."},
+      "Checking saved data…": {"de":"Gespeicherte Daten werden geprüft…","fr":"Vérification des données enregistrées…","it":"Verifica dei dati salvati…","ar":"جارٍ التحقق من البيانات المحفوظة…"},
+      "Could not check the partial upload.": {"de":"Teildatei konnte nicht geprüft werden.","fr":"Impossible de vérifier le fichier partiel.","it":"Impossibile verificare il file parziale.","ar":"تعذّر التحقق من الملف الجزئي."},
       " Staging folder: ": {"de":" Zwischenordner: ","fr":" Dossier temporaire : ","it":" Cartella temporanea: ","ar":" المجلد المؤقت: "},
       "Exit BFpilot on the PS5?": {"de":"BFpilot auf der PS5 beenden?","fr":"Quitter BFpilot sur la PS5 ?","it":"Chiudere BFpilot sulla PS5?","ar":"هل تريد إغلاق BFpilot على PS5؟"},
       "Could not confirm that BFpilot exited. Check the console.": {"de":"Es ist unklar, ob BFpilot beendet wurde. Bitte auf der PS5 nachsehen.","fr":"Impossible de confirmer la fermeture de BFpilot. Vérifiez sur la console.","it":"Impossibile confermare la chiusura di BFpilot. Controlla la console.","ar":"تعذّر التأكد من إغلاق BFpilot. تحقّق من جهاز PS5."},
@@ -90,7 +99,7 @@
       "Type": {"de":"Typ","fr":"Type","it":"Tipo","ar":"النوع"},
       "Size": {"de":"Größe","fr":"Taille","it":"Dimensione","ar":"الحجم"},
       "Modified": {"de":"Geändert","fr":"Modifié","it":"Modificato","ar":"آخر تعديل"},
-      "Permissions": {"de":"Rechte","fr":"Autorisations","it":"Permessi","ar":"الأذونات"},
+      "Permissions": {"de":"Rechte","fr":"Droits","it":"Permessi","ar":"الأذونات"},
       "Loading": {"de":"Lädt","fr":"Chargement","it":"Caricamento","ar":"جارٍ التحميل"},
       "Transfer": {"de":"Übertragung","fr":"Transfert","it":"Trasferimento","ar":"نقل الملفات"},
       "Direct destination": {"de":"Direktes Ziel","fr":"Destination directe","it":"Destinazione diretta","ar":"الوجهة المباشرة"},
@@ -777,6 +786,19 @@
     /* Messages sent by the PS5 side (always English on the wire, code compares them).
        {path} {abs} {a} {b} {n} stay as they are, {reason} is translated again. */
     const SERVER_TEXT = {
+      "The selected drive changed. Refresh and try again.": {"de":"Das gewählte Laufwerk hat sich geändert. Aktualisiere die Ansicht.","fr":"Le lecteur a changé. Actualisez puis réessayez.","it":"L’unità è cambiata. Aggiorna e riprova.","ar":"تغيّر محرك الأقراص. حدّث القائمة وحاول مجددًا."},
+      "Upload interrupted. Select the same file to resume.": {"de":"Upload unterbrochen. Wähle dieselbe Datei zum Fortsetzen.","fr":"Envoi interrompu. Sélectionnez le même fichier pour reprendre.","it":"Caricamento interrotto. Seleziona lo stesso file per riprendere.","ar":"توقف الرفع. اختر الملف نفسه للاستئناف."},
+      "Saved upload unavailable. Start over.": {"de":"Teildatei nicht verfügbar. Starte von vorn.","fr":"Fichier partiel indisponible. Recommencez.","it":"File parziale non disponibile. Ricomincia.","ar":"الملف الجزئي غير متاح. ابدأ من جديد."},
+      "Saved upload could not be verified. Start over.": {"de":"Teildatei nicht bestätigt. Starte von vorn.","fr":"Échec de la vérification du fichier partiel. Recommencez.","it":"Verifica del file parziale non riuscita. Ricomincia.","ar":"تعذّر التحقق من الملف الجزئي. ابدأ من جديد."},
+      "Invalid upload continuation": {"de":"Ungültige Fortsetzung","fr":"Reprise d’envoi non valide","it":"Ripresa non valida","ar":"طلب استئناف غير صالح"},
+      "Invalid resume path": {"de":"Ungültiger Pfad","fr":"Chemin de reprise non valide","it":"Percorso di ripresa non valido","ar":"مسار الاستئناف غير صالح"},
+      "Invalid resume choice": {"de":"Ungültige Auswahl","fr":"Choix de reprise non valide","it":"Scelta di ripresa non valida","ar":"خيار الاستئناف غير صالح"},
+      "Destination changed. Original kept.": {"de":"Ziel geändert. Original bleibt erhalten.","fr":"Destination modifiée. Original conservé.","it":"Destinazione modificata. Originale mantenuto.","ar":"تغيّرت الوجهة. تم الاحتفاظ بالأصل."},
+      "Could not discard the saved copy": {"de":"Teildatei konnte nicht gelöscht werden","fr":"Impossible de supprimer la copie partielle","it":"Impossibile eliminare la copia parziale","ar":"تعذّر حذف النسخة الجزئية"},
+      "Checking saved data": {"de":"Gespeicherte Daten werden geprüft","fr":"Vérification des données enregistrées","it":"Verifica dei dati salvati","ar":"جارٍ التحقق من البيانات المحفوظة"},
+      "Checking completed copy": {"de":"Kopie wird geprüft","fr":"Vérification de la copie","it":"Verifica della copia","ar":"جارٍ التحقق من النسخة"},
+      "Saved copy does not match. Choose Start over.": {"de":"Kopie stimmt nicht überein. Starte von vorn.","fr":"La copie ne correspond pas. Recommencez.","it":"La copia non corrisponde. Ricomincia.","ar":"النسخة لا تتطابق. ابدأ من جديد."},
+      "Cancelled. Choose Resume to continue.": {"de":"Abgebrochen. Zum Fortsetzen erneut starten.","fr":"Annulé. Relancez pour reprendre.","it":"Annullato. Ripeti per continuare.","ar":"أُلغيت العملية. أعد النقل للاستئناف."},
       "Close WFM and finish any active transfers before enabling NTFS writes.": {"de":"Schließe WFM und warte, bis alle Übertragungen abgeschlossen sind, bevor du Schreiben auf NTFS erlaubst.","fr":"Fermez WFM et attendez la fin des transferts avant d’autoriser l’écriture sur NTFS.","it":"Chiudi WFM e attendi la fine dei trasferimenti prima di abilitare la scrittura su NTFS.","ar":"أغلق WFM وانتظر انتهاء عمليات النقل قبل تفعيل الكتابة على NTFS."},
       "This drive cannot be safely opened for writing. Check it on a PC.": {"de":"Schreiben auf diesem Laufwerk ist nicht sicher. Prüfe es an einem PC.","fr":"Impossible d’ouvrir ce disque en écriture en toute sécurité. Vérifiez-le sur un PC.","it":"Non è sicuro aprire questa unità in scrittura. Controllala su un PC.","ar":"لا يمكن فتح هذه الوحدة للكتابة بأمان. افحصها على حاسوب."},
       "Open this NTFS drive again before enabling writes.": {"de":"Öffne dieses NTFS-Laufwerk erneut, bevor du Schreiben erlaubst.","fr":"Rouvrez ce disque NTFS avant d’autoriser l’écriture.","it":"Riapri questa unità NTFS prima di abilitare la scrittura.","ar":"أعد فتح وحدة NTFS هذه قبل تفعيل الكتابة."},

@@ -68,6 +68,19 @@ what needs them, such as fast file reservation or temperatures.
 
 ## USB drives
 
+The selected NTFS volume and up to three recently opened physical volumes
+can be read in the same session. Each uses its own identity. A drive switch
+is refused during a pinned operation. The oldest inactive volume is dropped
+when the next one needs its slot. Enabling writes, closing NTFS or selecting
+a disk image releases the extra readers. Use console storage as an intermediate
+step between NTFS drives. Direct NTFS-to-NTFS moves are unavailable.
+
+On mounted exFAT USB drives, large sequential copies and uploads monitor
+write times. If two consecutive windows slow down substantially, BFpilot
+can reopen its temporary output after checking the file, volume, size and
+position. If the filesystem cannot be identified, normal writes continue.
+Physical speed varies by firmware, drive and enclosure.
+
 BFpilot lists exFAT volumes that the PS5 mounts. If the system does not mount
 a drive, BFpilot cannot display it through the exFAT path. Host tests covered
 17 allocation unit sizes from 512 bytes to 32 MiB using Linux exFAT images.

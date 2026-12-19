@@ -1455,7 +1455,7 @@
           <button id="new-text" data-fit="3">New Text File</button>
           <button id="upload-files" class="warn" data-fit="1">Upload Files</button>
           <button id="upload-ftp-unique" class="warn" hidden data-fit="4">Upload with a server-generated name</button>
-          <button id="close-ntfs" title="Stop using this NTFS volume" data-fit="5">Close NTFS volume</button>
+          <button id="close-ntfs" title="Close all open NTFS volumes" data-fit="5">Close NTFS volume</button>
         </span>
         <span id="context-actions" class="action-group context-actions" hidden>
           <button id="clear-selection" class="sel-chip" type="button" title="Clear the selection"><span id="selection" aria-live="polite">No selection</span><span class="sel-x" aria-hidden="true">×</span></button>
@@ -1486,6 +1486,7 @@
           <summary>More</summary>
           <div class="action-menu-panel" id="more-panel">
             <span id="more-moved" class="more-moved"></span>
+            <button id="usb-system-folders" type="button" hidden>Hide Windows system folders</button>
             <button id="upload-folder" class="warn">Upload Folder</button>
             <button id="chmod" title="Set permissions on selected paths">Change Permissions</button>
           </div>
@@ -2313,10 +2314,20 @@
       drawList();
     }
 
+    let hideSystemFolders = false;
+    try { hideSystemFolders = localStorage.getItem('bfpilot:hide-system:v1') === '1'; } catch (e) {}
+    function usbRoot() {
+      return /^\/mnt\/usb\d+\/?$/.test(state.path) ||
+        /^\/@ntfs-image\/[0-9a-f]{32}\/?$/.test(state.path);
+    }
+    function systemFolder(entry) {
+      return entry.dir && /^(?:System Volume Information|\$RECYCLE\.BIN)$/i.test(entry.name);
+    }
     function applyFolderFilter() {
       const query = state.folderFilter.trim().toLowerCase();
-      state.entries = query ? state.folderEntries.filter((entry) =>
-        displayFsText(entry.displayName || entry.name || '').toLowerCase().includes(query)
+      const omit = hideSystemFolders && usbRoot() && !query;
+      state.entries = query || omit ? state.folderEntries.filter((entry) =>
+        omit ? !systemFolder(entry) : displayFsText(entry.displayName || entry.name || '').toLowerCase().includes(query)
       ) : state.folderEntries;
     }
 
@@ -2572,7 +2583,7 @@
       ntfsList.forEach((drive, i) => {
         const label = formatText('NTFS drive {n}', {n:i+1});
         const button = placeButton({label, path:drive.path}, async () => {
-          try { await window.BF.openNtfs(drive.path, drive.partition); }
+          try { await window.BF.openNtfs(drive.path, drive.partition, false, drive.generation); }
           catch (err) { toast(translateMessage(err.message), 'err'); }
         });
         button.querySelector('.place-meta').textContent = shortSize(drive.size) + ' · ' + formatText('Read only');
@@ -3320,6 +3331,7 @@
           name: entry.name,
           dir: !!entry.dir,
           link: !!entry.link,
+          size: entry.size,
           protocol: state.networkProtocol,
           path: entryPath(entry)
         }))
@@ -3611,6 +3623,9 @@
     }
 
     function drawList() {
+      const systemToggle = el('usb-system-folders');
+      systemToggle.hidden = state.search.active || !usbRoot() || !state.folderEntries.some(systemFolder);
+      systemToggle.textContent = formatText(hideSystemFolders ? 'Show Windows system folders' : 'Hide Windows system folders');
       const list = el('list');
       const filterWasHidden = el('folder-filter-tools').hidden;
       el('folder-filter-tools').hidden = state.search.active;
@@ -4060,6 +4075,13 @@
       return false;
     }
 
+    function keepTransfers() {
+      try { return localStorage.getItem('bfpilot:resume:v1') === '1'; }
+      catch (e) { return false; }
+    }
+    function localTransferPath(path) {
+      return /^\/(data|mnt\/(usb|ext)\d+)(\/|$)/.test(path);
+    }
     async function executeTransfer(verb, entries, target) {
       const targetRoot = currentShareRoot(target);
       const ntfsTarget = target.startsWith('/@ntfs-image/');
@@ -4080,7 +4102,7 @@
             ftp = (data.connections || []).some(record =>
               record.path === targetRoot && record.protocol === 'ftp');
           } catch (err) {
-            toast(verb + ': ' + err.message, 'err');
+            toast(verb + ': ' + translateMessage(err.message), 'err');
             return false;
           }
         }
@@ -4113,7 +4135,7 @@
           completed = await runTogether(verb, entries, target);
         } catch (err) {
           if ((err.message || '').toLowerCase().includes('job')) pollJob();
-          toast(verb + ': ' + err.message, 'err');
+          toast(verb + ': ' + translateMessage(err.message), 'err');
           completed = false;
         }
         await refreshCurrentView();
@@ -4122,8 +4144,20 @@
       state.pageQueue = entries.length > 1;
       for (const entry of entries) {
         const source = entryPath(entry);
+        const resume = entries.length === 1 && !entry.dir && !entry.link &&
+          entry.size >= 64 * 1024 * 1024 && localTransferPath(source) && localTransferPath(target)
+          && keepTransfers() ? {resume: '1'} : {};
+        const copyKey = 'bfpilot:partial-copy:' + JSON.stringify([source,target]);
+        if (resume.resume) {
+          let previous = false;
+          try { previous = localStorage.getItem(copyKey) === '1'; } catch (e) {}
+          if (previous && !confirm(formatText('Resume the saved copy of {name}? Cancel starts over.', {name:entry.name})))
+            resume.resume = '0';
+          try { localStorage.setItem(copyKey, '1'); } catch (e) {}
+        }
         try {
           await postForm('/api/fs/' + verb, {
+            ...resume,
             src: source,
             dst: target,
             overwrite: '0',
@@ -4149,7 +4183,7 @@
                   (moveProtocol === 'ftp' || (moveProtocol === 'webdav' && isDir))) {
                 throw new Error('Choose an unused destination name for this move.');
               }
-              const fields = {src: source, dst: target, overwrite: '1'};
+              const fields = {src: source, dst: target, overwrite: '1', ...resume};
               if (ftp) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
                 fields.ftpPublish = '1';
@@ -4173,17 +4207,18 @@
               if (done.error) throw new Error(done.error);
             } catch (retryErr) {
               if ((retryErr.message || '').toLowerCase().includes('job')) pollJob();
-              toast(verb + ': ' + retryErr.message, 'err');
+              toast(verb + ': ' + translateMessage(retryErr.message), 'err');
               completed = false;
               break;
             }
           } else {
             if ((err.message || '').toLowerCase().includes('job')) pollJob();
-            toast(verb + ': ' + err.message, 'err');
+            toast(verb + ': ' + translateMessage(err.message), 'err');
             completed = false;
             break;
           }
         }
+        if (resume.resume) try { localStorage.removeItem(copyKey); } catch (e) {}
       }
       state.pageQueue = false;
 
@@ -4398,6 +4433,20 @@
       const entries = selectedEntries();
       if (!entries.length) {
         toast(formatText('Select files or folders'), 'err');
+        return;
+      }
+      // A stable URL lets the browser's download manager retry a byte range.
+      const first = entries[0];
+      if (keepTransfers() && !IS_PS5_BROWSER && entries.length === 1 && !first.dir &&
+          !first.link && first.size >= 64 * 1024 * 1024 && localTransferPath(entryPath(first))) {
+        const link = document.createElement('a');
+        link.href = fileUrl(entryPath(first)) + '?attachment=1';
+        link.download = first.name;
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        toast(formatText('Download sent to browser'), 'ok');
         return;
       }
       const individual = entries.length > 1 && el('download-mode').value === 'individual';
@@ -5016,7 +5065,81 @@
       return { state: 'unconfirmed' };
     }
 
-    function uploadOne(file, relPath, onProgress, destination, unique, revision, ftpPublish, overwrite) {
+    // Plain HTTP on a LAN may lack SubtleCrypto. Load the streaming hasher
+    // only after the user chooses to resume a previous upload.
+    async function fingerprintUpload(file, length) {
+      if (!window.sha256) await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.onload = resolve;
+        script.onerror = () => reject(new Error(formatText('Could not check the partial upload.')));
+        script.src = '/sha256.js';
+        document.head.appendChild(script);
+      });
+      const hash = window.sha256.create();
+      for (let i = 0; i < length; i += 2097152) {
+        if (state.uploadAbort) throw new Error('upload cancelled');
+        el('job-text').textContent = formatText('Checking saved data…') + ' ' + Math.floor(100 * i / length) + '%';
+        const blob = file.slice(i, Math.min(length, i + 2097152));
+        const bytes = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(reader.error);
+          reader.readAsArrayBuffer(blob);
+        });
+        hash.update(new Uint8Array(bytes));
+      }
+      return hash.hex();
+    }
+
+    async function partialUpload(file, directory, relative) {
+      const key = 'bfpilot:partial:' + JSON.stringify([directory, relative || '', file.name, file.size]);
+      let saved;
+      try { saved = JSON.parse(localStorage.getItem(key) || '[]'); }
+      catch (e) { return {}; }
+      const plan = {key, query: '&partial=keep', offset: 0};
+      if (!Array.isArray(saved)) return plan;
+      for (const id of saved.slice(0, 2)) {
+        if (!/^[0-9a-f]{32}$/.test(id)) continue;
+        const receipt = await readUploadReceipt(id);
+        if (receipt.state === 'complete') break;
+        if (receipt.state !== 'failed' || !receipt.path || receipt.size !== file.size ||
+            receipt.error !== 'Upload interrupted. Select the same file to resume.') continue;
+        let partial;
+        try { partial = await api('/api/fs/stat?path=' + encodeURIComponent(receipt.path)); }
+        catch (e) { continue; }
+        if (!Number.isSafeInteger(partial.size) || partial.size <= 0 || partial.size >= file.size) continue;
+        plan.previous = id;
+        if (!confirm(formatText('Resume {name} from {size}? Cancel starts over.',
+                                {name:file.name, size:shortSize(partial.size)}))) {
+          plan.query = '&partial=restart&previous=' + id;
+          return plan;
+        }
+        const hash = await fingerprintUpload(file, partial.size);
+        plan.offset = partial.size;
+        plan.query += '&previous=' + id + '&prefix=' + hash;
+        break;
+      }
+      return plan;
+    }
+
+    async function uploadOne(file, relPath, onProgress, destination, unique, revision, ftpPublish, overwrite) {
+      const plan = keepTransfers() && file.size >= 64 * 1024 * 1024 && localTransferPath(destination) &&
+        !unique && !revision && !ftpPublish && window.crypto && window.crypto.getRandomValues
+        ? await partialUpload(file, destination, relPath) : {};
+      if (state.uploadAbort) throw new Error('upload cancelled');
+      try {
+        const result = await sendUpload(file, relPath, onProgress, destination, unique, revision, ftpPublish, overwrite, plan);
+        if (plan.key) try { localStorage.removeItem(plan.key); } catch (e) {}
+        return result;
+      } catch (e) {
+        if (plan.previous && plan.key && !e.unconfirmed) {
+          try { localStorage.setItem(plan.key, JSON.stringify([plan.id,plan.previous])); } catch (ignored) {}
+        }
+        throw e;
+      }
+    }
+
+    function sendUpload(file, relPath, onProgress, destination, unique, revision, ftpPublish, overwrite, plan) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         const random = window.crypto && typeof window.crypto.getRandomValues === 'function';
@@ -5030,6 +5153,11 @@
         if (ftpPublish) url += '&ftpPublish=1';
         if (revision) url += '&revision=' + encodeURIComponent(revision);
         if (uploadId) url += '&uploadId=' + uploadId;
+        if (plan.key && uploadId) {
+          plan.id = uploadId;
+          localStorage.setItem(plan.key, JSON.stringify(plan.previous ? [uploadId, plan.previous] : [uploadId]));
+          url += plan.query;
+        }
         let replyTimer;
         let recovering = false;
         let uncertainPath = '';
@@ -5051,7 +5179,7 @@
           }
           const message = receipt.error || (receipt.state === 'failed' ?
             formatText('Upload failed') : formatText('Upload could not be confirmed'));
-          const error = new Error(message);
+          const error = new Error(translateMessage(message));
           error.unconfirmed = receipt.state !== 'failed';
           error.path = receipt.path || uncertainPath || receipt.destination;
           reject(error);
@@ -5062,7 +5190,7 @@
         /* Explicit body type; browser keep-alive reuses TCP with server keep-alive */
         try { xhr.setRequestHeader('Content-Type', 'application/octet-stream'); } catch (e) {}
         xhr.upload.onprogress = (event) => {
-          const loaded = Math.min(file.size, Number(event.loaded || 0));
+          const loaded = Math.min(file.size, (plan.offset || 0) + Number(event.loaded || 0));
           if (onProgress) onProgress(loaded);
         };
         xhr.upload.onload = () => {
@@ -5090,7 +5218,7 @@
           uploadReference = {id: uploadId, size: file.size};
           try { sessionStorage.setItem(uploadReferenceKey, JSON.stringify(uploadReference)); } catch (err) {}
         }
-        xhr.send(file);
+        xhr.send(plan.offset ? file.slice(plan.offset) : file);
       });
     }
 
@@ -5152,7 +5280,7 @@
           uploads = await reviewUploadConflicts(uploads, destination);
         } catch (err) {
           uploads = null;
-          toast('upload: ' + err.message, 'err');
+          toast('upload: ' + translateMessage(err.message), 'err');
         }
         if (!uploads) {
           state.uploadBusy = false;
@@ -5227,7 +5355,7 @@
           failed++;
           updateUploadJob(uploadedBytes, totalBytes, startedAt,
             index, uploads.length, file.name, failed, false);
-          toast('upload: ' + err.message, 'err');
+          toast('upload: ' + translateMessage(err.message), 'err');
         }
       }
 
@@ -5500,7 +5628,7 @@
     }
 
     let ntfsSelecting = false;
-    async function showNtfsVolume(choice, writeGeneration = null) {
+    async function showNtfsVolume(choice, writeGeneration = null, expected = null) {
       if (ntfsSelecting) throw new Error('Finish or cancel the active task first');
       ntfsSelecting = true;
       try {
@@ -5509,7 +5637,13 @@
           const top = await api('/api/fs/list?path=' + encodeURIComponent(data.root));
           return (top.entries || [])[0];
         };
-        let volume = await listRoot();
+        let volume;
+        if (writeGeneration === null && data.openedGeneration) {
+          if (data.root !== '/@ntfs-image' || !/^[0-9a-f]{32}$/.test(data.openedGeneration) ||
+              (expected && expected !== data.openedGeneration))
+            throw new Error('The selected drive changed. Refresh and try again.');
+          volume = {name: data.openedGeneration, dir: true};
+        } else volume = await listRoot();
         if (writeGeneration !== null) {
           // A hot swap or another browser may have changed the selected drive.
           const stale = 'Open this NTFS drive again before enabling writes.';
@@ -6163,7 +6297,7 @@
         if (pathNavigationBlocked()) throw new Error('Finish or cancel the active task first');
         await showSection('files');
         if (write && !generation) throw new Error('Open this NTFS drive again before enabling writes.');
-        await showNtfsVolume({ path, partition, writable: '0' }, write ? generation : null);
+        await showNtfsVolume({ path, partition, writable: '0' }, write ? generation : null, generation);
       },
       async refreshFiles() { if (state.path) await openPath(state.path, { historyMode: 'replace' }); }
     };
@@ -6591,6 +6725,17 @@
         syncSelectionRows();
       });
       // More closes after a choice, on a click elsewhere and on Escape.
+      el('usb-system-folders').addEventListener('click', () => {
+        if (state.search.active || !usbRoot() || pathNavigationBlocked()) return;
+        hideSystemFolders = !hideSystemFolders;
+        try { localStorage.setItem('bfpilot:hide-system:v1', hideSystemFolders ? '1' : '0'); } catch (e) {}
+        state.folderFilter = '';
+        el('folder-filter').value = '';
+        applyFolderFilter();
+        state.selected = new Set(selectedEntries().map(entryKey));
+        state.focusedIndex = 0;
+        drawList();
+      });
       const moreMenu = el('more-menu');
       el('more-panel').addEventListener('click', (event) => {
         if (event.target.closest('button')) moreMenu.open = false;

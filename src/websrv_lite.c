@@ -1108,8 +1108,15 @@ client_thread(void *arg) {
     }
     if(!strcmp(req.method, "GET") &&
        (!strcmp(req.path, "/fs") || !strncmp(req.path, "/fs/", 4))) {
-      if(!header_value(buf, "If-Range", NULL, 0))
+      if(!header_value(buf, "If-Range", NULL, 0)) {
         (void)header_value(buf, "Range", req.range, sizeof(req.range));
+      } else if(!strcmp(req.query, "attachment=1") &&
+                header_value(buf, "If-Range", req.if_range, sizeof(req.if_range)) &&
+                header_value(buf, "Range", req.range, sizeof(req.range))) {
+        /* Virtual volumes lack a local validator. Ignore conditional ranges there. */
+        if(strncmp(req.path, "/fs/data/", 9) && strncmp(req.path, "/fs/mnt/", 8))
+          req.range[0] = 0;
+      }
     }
 
     char encodings[256];

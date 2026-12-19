@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add optional [transfer recovery](docs/TRANSFER_RECOVERY.md) for large
+  local files. Verify saved bytes before continuing an upload, copy or
+  cross-drive move. Let compatible browsers resume individual downloads.
+- Keep up to four physical NTFS volumes open for reading. Reserve writes
+  for a single selected volume. Close NTFS to release all readers.
+- Detect sustained exFAT write slowdowns on large USB copies and uploads.
+  Check file identity and position before continuing through a fresh handle.
+- Add an optional Windows system folder filter under More at USB roots.
+
 - Check the complete selected menu regions before opening fullscreen. If
   the check exceeds its budget, leave the PS5 menu alone.
 - Keep fullscreen accessible with Extra large text on compact screens.

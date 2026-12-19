@@ -121,6 +121,63 @@ static int volume_setting(struct volume_setting *out) {
 static char opened_path[1024];
 static unsigned opened_sector, opened_partition;
 
+/* One selected volume, plus three previous physical readers. Only the selected
+ * volume can be written or supplied to an independent package worker. The
+ * saved setting never contains these session-only readers. All access to the
+ * table and handles is serialized by image_lock. */
+#define EXTRA_READERS 3
+struct previous_drive {
+    struct bfpilot_ntfs_image *reader;
+    char generation[GENERATION_BYTES + 1];
+    char path[64];
+    unsigned partition;
+};
+static struct previous_drive previous[EXTRA_READERS];
+
+static void forget_reader(struct previous_drive *slot) {
+    bfpilot_ntfs_image_close(slot->reader);
+    *slot = (struct previous_drive){0};
+}
+
+static void forget_all(void) {
+    for (unsigned i = 0; i < EXTRA_READERS; i++)
+        forget_reader(&previous[i]);
+}
+
+/* Called after the new selection is committed and with no active leases. */
+static void switch_reader(const char *path, unsigned partition) {
+    if (!path || !bfpilot_ntfs_drive_path(path) || bfpilot_ntfs_drive_writable(image)) {
+        forget_all();
+        return;
+    }
+    unsigned keep = 0;
+    for (unsigned i = 0; i < EXTRA_READERS; i++) {
+        struct previous_drive *slot = &previous[i];
+        if (!slot->reader) continue;
+        if ((!strcmp(slot->path, path) && slot->partition == partition) ||
+            bfpilot_ntfs_image_check(slot->reader)) {
+            forget_reader(slot);
+            continue;
+        }
+        if (keep != i) {
+            previous[keep] = *slot;
+            *slot = (struct previous_drive){0};
+        }
+        keep++;
+    }
+    if (!image || !bfpilot_ntfs_drive_path(opened_path) ||
+        (!strcmp(opened_path, path) && opened_partition == partition) ||
+        strlen(opened_path) >= sizeof(previous[0].path) || bfpilot_ntfs_image_check(image))
+        return;
+    forget_reader(&previous[EXTRA_READERS - 1]);
+    memmove(previous + 1, previous, sizeof(previous) - sizeof(previous[0]));
+    previous[0].reader = image;
+    previous[0].partition = opened_partition;
+    memcpy(previous[0].path, opened_path, strlen(opened_path) + 1);
+    memcpy(previous[0].generation, generation, sizeof(generation));
+    image = NULL;
+}
+
 static int open_image(struct bfpilot_ntfs_image **out, char identity[GENERATION_BYTES + 1]) {
     struct volume_setting setting;
     int rc = volume_setting(&setting);
@@ -135,9 +192,13 @@ static int open_image(struct bfpilot_ntfs_image **out, char identity[GENERATION_
         return rc == -ENOENT ? -ENODEV : -EIO;
     }
     *out = opened;
-    snprintf(opened_path, sizeof(opened_path), "%s", setting.path);
-    opened_sector = setting.sector;
-    opened_partition = setting.partition;
+    /* Only the selected handle updates selection metadata under image_lock.
+     * A separate free-space reader can open outside the lock. */
+    if (out == &image) {
+        snprintf(opened_path, sizeof(opened_path), "%s", setting.path);
+        opened_sector = setting.sector;
+        opened_partition = setting.partition;
+    }
     return 0;
 }
 
@@ -224,6 +285,56 @@ static int select_generation(const char *path) {
     return rc;
 }
 
+/* Reads may target any open drive. Never route a write or a selection
+ * change through this function. A stale path cannot retarget another disk. */
+static int reader_for(const char *path, int reopen, struct bfpilot_ntfs_image **out) {
+    int rc = match_generation(path);
+    if (rc == -ESTALE) {
+        for (unsigned i = 0; i < EXTRA_READERS; i++) {
+            struct previous_drive *slot = &previous[i];
+            if (!slot->reader || memcmp(path + sizeof(BFPILOT_NTFS_IMAGE_ROOT),
+                                        slot->generation, GENERATION_BYTES)) continue;
+            if (bfpilot_ntfs_image_check(slot->reader)) {
+                forget_reader(slot);
+                return -ESTALE;
+            }
+            *out = slot->reader;
+            return 0;
+        }
+        if (reopen) rc = select_generation(path);
+    }
+    if (!rc) *out = image;
+    return rc;
+}
+
+int bfpilot_ntfs_visit_roots(bfpilot_ntfs_root_visit visit, void *context) {
+    pthread_mutex_lock(&image_lock);
+    int rc = refresh_image();
+    struct bfntfs_entry entry;
+    if (!rc) rc = bfpilot_ntfs_image_stat(image, BFNTFS_ROOT, &entry);
+    if (!rc) rc = visit(context, generation,
+                        bfpilot_ntfs_drive_path(opened_path) ? opened_path : NULL,
+                        opened_partition, &entry);
+    for (unsigned i = 0; !rc && i < EXTRA_READERS; i++) {
+        struct previous_drive *slot = &previous[i];
+        if (!slot->reader) continue;
+        if (bfpilot_ntfs_image_stat(slot->reader, BFNTFS_ROOT, &entry)) {
+            forget_reader(slot);
+            continue;
+        }
+        rc = visit(context, slot->generation, slot->path, slot->partition, &entry);
+    }
+    pthread_mutex_unlock(&image_lock);
+    return rc;
+}
+
+int bfpilot_ntfs_selected_root(const char *path) {
+    pthread_mutex_lock(&image_lock);
+    int selected = !match_generation(path);
+    pthread_mutex_unlock(&image_lock);
+    return selected;
+}
+
 int bfpilot_ntfs_lease_acquire(const char *path, struct bfpilot_ntfs_lease **out) {
     if (!out)
         return -EINVAL;
@@ -231,24 +342,26 @@ int bfpilot_ntfs_lease_acquire(const char *path, struct bfpilot_ntfs_lease **out
     if (!bfpilot_ntfs_root_length(path, 0))
         return -EINVAL;
     pthread_mutex_lock(&image_lock);
-    int rc = select_generation(path);
+    struct bfpilot_ntfs_image *reader = NULL;
+    const char *key = path + sizeof(BFPILOT_NTFS_IMAGE_ROOT);
+    int rc = reader_for(path, 1, &reader);
     if (!rc)
-        rc = bfpilot_ntfs_image_check(image);
+        rc = bfpilot_ntfs_image_check(reader);
     struct bfpilot_ntfs_lease *lease = NULL;
     if (!rc) {
         lease = leases;
-        while (lease && strcmp(lease->generation, generation))
+        while (lease && memcmp(lease->generation, key, GENERATION_BYTES))
             lease = lease->next;
         if (!lease) {
             lease = calloc(1, sizeof(*lease));
             if (!lease) {
                 rc = -ENOMEM;
             } else {
-                rc = bfpilot_ntfs_image_read_lease(image, &lease->fd);
+                rc = bfpilot_ntfs_image_read_lease(reader, &lease->fd);
                 if (rc) {
                     free(lease);
                 } else {
-                    memcpy(lease->generation, generation, sizeof(generation));
+                    memcpy(lease->generation, key, GENERATION_BYTES);
                     lease->next = leases;
                     leases = lease;
                 }
@@ -281,7 +394,13 @@ void bfpilot_ntfs_lease_release(struct bfpilot_ntfs_lease *lease) {
 
 int bfpilot_ntfs_mount_space(const char *path, struct bfntfs_info *out) {
     pthread_mutex_lock(&image_lock);
-    int rc = match_generation(path);
+    struct bfpilot_ntfs_image *current = NULL;
+    int rc = reader_for(path, 0, &current);
+    if (!rc && current != image) {
+        /* Avoid a free-space walk on a non-selected drive. */
+        pthread_mutex_unlock(&image_lock);
+        return -EAGAIN;
+    }
     if (!rc)
         rc = bfpilot_ntfs_image_check(image);
     if (!rc && !space_cached && !space_scanning && bfpilot_ntfs_drive_writable(image)) {
@@ -325,18 +444,22 @@ int bfpilot_ntfs_mount_space(const char *path, struct bfntfs_info *out) {
 
 /* Every intermediate entry is opened by sequence-numbered identity to keep
  * reparse points and stale IDs out of the walk. */
-static int resolve(const char *next, struct bfntfs_entry *out) {
+static int resolve_reader(struct bfpilot_ntfs_image *reader, const char *next, struct bfntfs_entry *out) {
     uint64_t id = BFNTFS_ROOT;
     while (next && *next && next[1]) {
         const char *path = next + 1;
         next = strchr(path, '/');
         size_t length = next ? (size_t)(next - path) : strlen(path);
-        int rc = bfpilot_ntfs_image_lookup(image, id, path, length, out);
+        int rc = bfpilot_ntfs_image_lookup(reader, id, path, length, out);
         if (rc)
             return rc;
         id = out->id;
     }
-    return bfpilot_ntfs_image_stat(image, id, out);
+    return bfpilot_ntfs_image_stat(reader, id, out);
+}
+
+static int resolve(const char *next, struct bfntfs_entry *out) {
+    return resolve_reader(image, next, out);
 }
 
 int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *entry) {
@@ -344,9 +467,10 @@ int bfpilot_ntfs_resolve(const char *path, struct bfntfs_entry *entry) {
     if (!length || !entry)
         return -EINVAL;
     pthread_mutex_lock(&image_lock);
-    int rc = select_generation(path);
+    struct bfpilot_ntfs_image *reader = NULL;
+    int rc = reader_for(path, 1, &reader);
     if (!rc)
-        rc = resolve(path + length, entry);
+        rc = resolve_reader(reader, path + length, entry);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }
@@ -477,26 +601,28 @@ int bfpilot_ntfs_find_drives(int (*found)(const struct bfpilot_ntfs_drive *, voi
     return failures;
 }
 
-static int select_volume(const char *path, int writable, int wanted, unsigned *partition_out);
+static int select_volume(const char *path, int writable, int wanted, unsigned *partition_out, char *opened_id);
 
 int bfpilot_ntfs_select_volume(const char *path, int writable, unsigned *partition_out) {
-    return select_volume(path, writable, -1, partition_out);
+    return select_volume(path, writable, -1, partition_out, NULL);
 }
 
-int bfpilot_ntfs_select_drive(const char *path, unsigned partition) {
+int bfpilot_ntfs_select_drive(const char *path, unsigned partition, char *opened_id) {
     if (!path || !bfpilot_ntfs_drive_path(path) || partition > PARTITIONS_TRIED)
         return -EINVAL;
-    return select_volume(path, 0, (int)partition, NULL);
+    return select_volume(path, 0, (int)partition, NULL, opened_id);
 }
 
 /* Check the candidate is an NTFS volume (bare, or the first NTFS partition),
  * then save the selection atomically. A null path clears it. */
-static int select_volume(const char *path, int writable, int wanted, unsigned *partition_out) {
+static int select_volume(const char *path, int writable, int wanted, unsigned *partition_out, char *opened_id) {
     const char *location = getenv("BFPILOT_NTFS_IMAGE_PATH");
     if (location && *location)
         return -EPERM; /* the environment pins the volume */
     pthread_mutex_lock(&image_lock);
-    int rc = leases ? -EBUSY : 0;
+    int rc = leases ? -EBUSY : space_scanning ? -EAGAIN : 0;
+    struct bfpilot_ntfs_image *chosen = NULL;
+    char id[GENERATION_BYTES + 1];
     unsigned partition = 0, sector = 512;
     if (!rc && path) {
         if (path[0] != '/' || strlen(path) >= 1024 || strchr(path, '\n') || bfpilot_ntfs_path(path))
@@ -518,6 +644,13 @@ static int select_volume(const char *path, int writable, int wanted, unsigned *p
             for (partition = first; opened && no_volume_here(opened) && partition <= last; partition++) {
                 struct bfpilot_ntfs_image *probe = NULL;
                 opened = bfpilot_ntfs_image_open(path, sector, partition, &probe);
+                if (!opened && opened_id) {
+                    rc = bfpilot_ntfs_image_generation(probe, id);
+                    if (!rc) {
+                        chosen = probe;
+                        probe = NULL;
+                    }
+                }
                 bfpilot_ntfs_image_close(probe);
                 if (!opened)
                     break;
@@ -558,12 +691,20 @@ static int select_volume(const char *path, int writable, int wanted, unsigned *p
         }
     }
     if (!rc) {
+        switch_reader(path, partition);
         bfpilot_ntfs_image_close(image);
-        image = NULL;
+        image = chosen;
+        if (chosen) {
+            memcpy(opened_id, id, sizeof(id));
+            memcpy(generation, id, sizeof(id));
+            memcpy(opened_path, path, strlen(path) + 1);
+            opened_sector = sector;
+            opened_partition = partition;
+        }
         space_cached = 0;
         if (partition_out)
             *partition_out = partition;
-    }
+    } else bfpilot_ntfs_image_close(chosen);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }
@@ -602,6 +743,7 @@ int bfpilot_ntfs_enable_writes(const char *root) {
     if (!rc && drive_in_use()) rc = -EBUSY;
     if (!rc) rc = check_package_sources(root);
     if (!rc) {
+        forget_all();
         uint32_t stage = 0;
         rc = bfpilot_ntfs_drive_enable(image, opened_partition, &stage);
         if (rc) bfpilot_log("ntfs: drive preflight stage=%u rc=%d", stage, rc);
@@ -906,29 +1048,32 @@ int bfpilot_ntfs_rename(const char *path, const char *target, char next_generati
 }
 
 int bfpilot_ntfs_stat_entry(const char *path, uint64_t id, struct bfntfs_entry *entry) {
+    struct bfpilot_ntfs_image *reader = NULL;
     pthread_mutex_lock(&image_lock);
-    int rc = match_generation(path);
+    int rc = reader_for(path, 0, &reader);
     if (!rc)
-        rc = bfpilot_ntfs_image_stat(image, id, entry);
+        rc = bfpilot_ntfs_image_stat(reader, id, entry);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }
 
 int bfpilot_ntfs_list_entries(const char *path, uint64_t id, bfntfs_visit visit, void *context) {
+    struct bfpilot_ntfs_image *reader = NULL;
     pthread_mutex_lock(&image_lock);
-    int rc = match_generation(path);
+    int rc = reader_for(path, 0, &reader);
     if (!rc)
-        rc = bfpilot_ntfs_image_list(image, id, visit, context);
+        rc = bfpilot_ntfs_image_list(reader, id, visit, context);
     pthread_mutex_unlock(&image_lock);
     return rc;
 }
 
 ssize_t bfpilot_ntfs_read_entry(const char *path, uint64_t id, uint64_t offset, void *buf, size_t size) {
     size_t want = size < BFNTFS_MAX_READ ? size : BFNTFS_MAX_READ;
+    struct bfpilot_ntfs_image *reader = NULL;
     pthread_mutex_lock(&image_lock);
-    ssize_t got = match_generation(path);
+    ssize_t got = reader_for(path, 0, &reader);
     if (!got)
-        got = bfpilot_ntfs_image_pread(image, id, offset, buf, want);
+        got = bfpilot_ntfs_image_pread(reader, id, offset, buf, want);
     pthread_mutex_unlock(&image_lock);
     return got;
 }

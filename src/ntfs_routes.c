@@ -140,12 +140,20 @@ static int send_json(const http_request_t *req, const char *data, size_t length)
     return websrv_send(req->fd, 200, "application/json", data, length);
 }
 
+static int add_root(void *context, const char *id, const char *drive, unsigned partition,
+                    const struct bfntfs_entry *entry) {
+    struct listing *list = context;
+    char label[96];
+    if (drive) snprintf(label, sizeof(label), "NTFS %s [%u]", drive, partition);
+    list->display_name = drive ? label : "NTFS image";
+    int rc = add_entry(context, id, strlen(id), entry);
+    list->display_name = NULL;
+    return rc;
+}
+
 static int listing_request(const http_request_t *req, const char *path, const char *suffix) {
     struct listing list = {0};
     text(&list, "{\"ok\":true,\"readOnly\":true,\"protocol\":\"ntfs\",");
-#ifdef BFPILOT_ENABLE_REMOTE_PKG_INSTALL
-    if (!bfpilot_ntfs_drive_editing()) text(&list, "\"canInstallPackage\":true,");
-#endif
     if (*suffix && strcmp(suffix, "/") && bfpilot_ntfs_folder_creation_enabled())
         text(&list, "\"canMkdir\":true,\"canUpload\":true,\"canRename\":true,"
                     "\"canDeleteFile\":true,\"canDeleteFolder\":true,"
@@ -156,18 +164,18 @@ static int listing_request(const http_request_t *req, const char *path, const ch
     struct bfntfs_entry target;
     int rc;
     if (!*suffix || !strcmp(suffix, "/")) {
-        char generation[BFPILOT_NTFS_GENERATION_LENGTH + 1];
-        rc = bfpilot_ntfs_mount_root(generation, &target);
-        if (!rc) {
-            list.display_name = "NTFS image";
-            (void)add_entry(&list, generation, strlen(generation), &target);
-        }
+        rc = bfpilot_ntfs_visit_roots(add_root, &list);
     } else {
         rc = bfpilot_ntfs_resolve(path, &target);
         if (!rc)
             rc = bfpilot_ntfs_list_entries(path, target.id, add_entry, &list);
     }
-    text(&list, "]}");
+    text(&list, "]");
+#ifdef BFPILOT_ENABLE_REMOTE_PKG_INSTALL
+    if (!rc && bfpilot_ntfs_selected_root(path) && !bfpilot_ntfs_drive_editing())
+        text(&list, ",\"canInstallPackage\":true");
+#endif
+    text(&list, "}");
     if (list.error && (!rc || rc == -ECANCELED))
         rc = list.error;
     int sent = rc ? image_error(req, rc) : send_json(req, list.data, list.length);
@@ -389,7 +397,7 @@ int bfpilot_ntfs_write_status(const http_request_t *req, int rc, const char *mem
 /* Report, choose or clear the NTFS volume (an image file or disk on console
  * storage). Choosing opens it first and records the partition it found. */
 static int volume_request(const http_request_t *req) {
-    char path[1024], flag[8];
+    char path[1024], flag[8], opened_id[BFPILOT_NTFS_GENERATION_LENGTH + 1] = "";
     char root[128];
     if (!strcmp(req->method, "POST") &&
         bfpilot_form_arg_raw(req->query, "enableWrites", root, sizeof(root))) {
@@ -417,7 +425,7 @@ static int volume_request(const http_request_t *req) {
             char *end;
             unsigned long number = strtoul(slot, &end, 10);
             partition = (unsigned)number;
-            rc = !*slot || *end || number > 127 ? -EINVAL : bfpilot_ntfs_select_drive(path, partition);
+            rc = !*slot || *end || number > 127 ? -EINVAL : bfpilot_ntfs_select_drive(path, partition, opened_id);
         } else {
             rc = bfpilot_ntfs_select_volume(chosen ? path : NULL, writable, &partition);
         }
@@ -427,6 +435,7 @@ static int volume_request(const http_request_t *req) {
         case 0: break;
         case -EPERM: return route_error(req, 409, "The NTFS volume is fixed by the test environment");
         case -EBUSY: return route_error(req, 409, "A package source is using the NTFS volume; wait for it to finish");
+        case -EAGAIN: return route_error(req, 409, "Finish or cancel the active task first");
         case -ENOENT: return route_error(req, 404, "File not found");
         case -EACCES: return route_error(req, 403, "Permission denied opening the file");
         case -EROFS: return route_error(req, 400, "NTFS drives can only be read");
@@ -447,6 +456,10 @@ static int volume_request(const http_request_t *req) {
     } else {
         text(&reply, "true,\"path\":");
         quoted(&reply, path, strlen(path));
+        if (*opened_id) {
+            text(&reply, ",\"openedGeneration\":");
+            quoted(&reply, opened_id, strlen(opened_id));
+        }
         text(&reply, writable ? ",\"writable\":true" : ",\"writable\":false");
     }
     text(&reply, "}");

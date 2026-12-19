@@ -62,6 +62,12 @@ original licenses and notices.
   used under Apache-2.0 (its dual license); see `third_party/mbedtls/LICENSE`.
 - **owendswang / [PS5 Web File Manager](https://github.com/owendswang/ps5-web-file-manager/tree/v1.17)** inspired automatic USB detection in Files and Storage.
   BFpilot implements discovery independently and uses Slate for NTFS access.
+- **Booskazed** suggested reopening temporary output during sustained exFAT
+  writes in [WFM PR #52](https://github.com/owendswang/ps5-web-file-manager/pull/52).
+  WFM v1.17 also inspired transfer continuation. BFpilot implements both independently.
+- **Chen, Yi-Cyuan** wrote [js-sha256 0.11.1](https://github.com/emn178/js-sha256/tree/v0.11.1).
+  The browser loads the original source for partial upload verification.
+  See [MIT license](third_party/js-sha256/LICENSE).
 - **NMagic / Slate NTFS:** `third_party/slate-ntfs` contains the core of
   [Slate NTFS 0.7.7](https://github.com/NullMagic2/slate-ntfs) (MIT), which
   reads and writes NTFS volumes; see its `SOURCE.md` and `LICENSE`.

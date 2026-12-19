@@ -4,6 +4,7 @@
 Usage (root, needs ntfs-3g and sfdisk): test_ntfs_drive.py BIN REPO
 BIN must be built with BFPILOT_HOST_NTFS.
 """
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -223,7 +224,9 @@ try:
     for name, path, partition in (("GPT slot 10, 512-byte sectors", late, 10), ("MBR, 4096-byte sectors", four, 1)):
         s, j = call("/api/fs/ntfs/volume", b"", path=path, partition=partition, writable=0)
         check(s == 200 and j["selected"] and not j["writable"], f"{name}: opened {s} {j}")
+        opened_id = j.get("openedGeneration")
         s, j = call("/api/fs/list", path=j["root"])
+        check(opened_id == j["entries"][0]["name"], "open reports the selected generation")
         top = j["path"].rstrip("/") + "/" + j["entries"][0]["name"]
         read_roots[path] = top
         s, j = call("/api/fs/list", path=top)
@@ -245,6 +248,34 @@ try:
             check(s >= 400, f"{name}: {route} is refused {s} {j.get('error')}")
         s, j = call("/api/fs/delete", {"path": top + "/note.txt", "recursive": "1"})
         check(s >= 400, f"{name}: delete is refused {s} {j.get('error')}")
+    # Keep two older drive paths usable when another client selects a third.
+    status, chosen = call(VOLUME, b"", path=bare, partition=0)
+    require(status == 200, "third volume opens")
+    root_path = chosen["root"]
+    newest = root_path + "/" + chosen["openedGeneration"]
+    current = call("/api/fs/list", path=root_path)[1]["entries"]
+    check({root_path + "/" + e["name"] for e in current} == {*read_roots.values(), newest},
+          "three generation roots are available together")
+    check(len({e["displayName"] for e in current}) == 3 and all(e["virtual"] for e in current),
+          "open drive labels are distinct virtual roots")
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        reads = [(read_roots[late] + "/Games/Ünïcode/big.bin", blob),
+                 (read_roots[four] + "/note.txt", b"hello"), (newest + "/bare.txt", b"bare")]
+        pending = [(workers.submit(call, "/fs" + urllib.parse.quote(path)), want) for path, want in reads]
+        for future, want in pending:
+            code, body = future.result()
+            check(code == 200 and body == want, "concurrent download uses the requested volume")
+    check(call(VOLUME)[1]["path"] == bare, "inactive read does not switch the selection")
+    check(call(VOLUME, b"", enableWrites=read_roots[late])[0] == 409, "inactive writer refused")
+    check(call("/api/fs/list", path=read_roots[four] + "/many")[0] == 200, "previous folder can still be listed")
+    status, j = call("/api/fs/copy", {"src": read_roots[four] + "/note.txt", "dst": "/data", "overwrite": "0"})
+    while call("/api/fs/job/status")[1]["busy"]:
+        time.sleep(0.05)
+    check(status == 200 and Path(fix, "data", "note.txt").read_bytes() == b"hello",
+          "copy from previous drive works")
+    require(call(VOLUME, b"", clear=1)[0] == 200, "close the drive group")
+    for old in [*read_roots.values(), newest]:
+        check(call("/api/fs/list", path=old)[0] != 200, "closing the group invalidates old paths")
     s, j = call("/api/fs/ntfs/volume", b"", path=late, partition=10, writable=1)
     check(s == 200 and not j["writable"], "writable=1 alone cannot enable drive writes")
     s, j = call("/api/fs/ntfs/volume", b"", path=late, writable=1)

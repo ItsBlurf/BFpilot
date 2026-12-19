@@ -234,7 +234,7 @@
   /* The standard PS5 view is only 700px tall. Keep all controls and
      the extra DNS status line visible without shrinking the text. */
   .ps5:not(.full) .sx-set .sx-panel { padding-top:calc(9px * var(--ts)); padding-bottom:calc(9px * var(--ts)); }
-  .ps5:not(.full) .sx-panel > .sx-opt { padding:calc(4px * var(--ts)) 0; }
+  .ps5:not(.full) .sx-panel > .sx-opt { padding:calc(2px * var(--ts)) 0; }
   .full .sx-opt { padding: calc(14px * var(--ts)) 0; }
   .full .sx-facts { margin: calc(10px * var(--ts)) 0 calc(20px * var(--ts)); row-gap: calc(18px * var(--ts)); }
   .sx-opt .sx-name { display: block; cursor: inherit; }
@@ -1110,10 +1110,14 @@
       } catch (e) { fail(e); }
     });
     language.id = 'sx-language';
+    let resume = false;
+    try { resume = localStorage.getItem('bfpilot:resume:v1') === '1'; } catch (e) {}
     const general = h('div', { class: 'sx-panel' }, h('h3', { text: t('General') }),
       option(t('Text size'), note(t('Your TV, PC and phone each keep their own size.')), sizes),
       option(t('Language'), note(t('For this browser.')), language),
       prefs && option(t('Copy and move'), note(t('The buttons beside the list in Files.')), copying),
+      option(t('Resume transfers'), note(t('Repeat a local transfer to continue a file of 64 MiB or more.')),
+        toggle('sx-resume', resume, on => { localStorage.setItem('bfpilot:resume:v1', on ? '1' : '0'); }), 'sx-resume'),
       prefs && option(t('Open in fullscreen'), note(t('For the BFpilot icon on the home screen. The button next to Exit switches at any time.')),
         toggle('sx-full', prefs.fullscreen, pref('fullscreen')), 'sx-full'),
       prefs && option(t('Tell me when a long job finishes'), note(t('A PS5 notification when a job took 15 seconds or more, and after autoload.')),

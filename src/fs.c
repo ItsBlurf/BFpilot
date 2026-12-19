@@ -365,8 +365,24 @@ file_request(const http_request_t *req, const char *path) {
 
   size_t file_size = (size_t)st.st_size;
   size_t offset, content_size;
-  char extra[BFPILOT_RANGE_HEADERS_SIZE];
-  int status = web_file_range(req->range, file_size, &offset, &content_size, extra);
+  char extra[BFPILOT_RANGE_HEADERS_SIZE + 224];
+  int attachment = !strcmp(req->query, "attachment=1");
+  const char *range = req->range;
+  char tag[160];
+  if(attachment) {
+    /* Bind browser continuation to this file, including subsecond changes. */
+    snprintf(tag, sizeof(tag), "\"%llx-%llx-%llx-%llx-%lx-%llx-%lx\"",
+             (unsigned long long)st.st_dev, (unsigned long long)st.st_ino,
+             (unsigned long long)file_size, (unsigned long long)st.st_mtim.tv_sec,
+             (unsigned long)st.st_mtim.tv_nsec, (unsigned long long)st.st_ctim.tv_sec,
+             (unsigned long)st.st_ctim.tv_nsec);
+    if(req->if_range[0] && strcmp(tag, req->if_range)) range = "";
+  }
+  int status = web_file_range(range, file_size, &offset, &content_size, extra);
+  if(attachment) {
+    size_t len = strlen(extra);
+    snprintf(extra + len, sizeof(extra) - len, "Content-Disposition: attachment\r\nETag: %s\r\n", tag);
+  }
 
   /* Support ?tail=N to serve only the last N bytes of the file (for log viewing) */
   char tail_str[32];
