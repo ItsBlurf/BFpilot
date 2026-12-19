@@ -2,13 +2,15 @@
 (function () {
     "use strict";
     const I18N = {
+      "Resume": {"de":"Fortsetzen","fr":"Reprendre","it":"Riprendi","ar":"استئناف"},
+      "Start over": {"de":"Neu starten","fr":"Recommencer","it":"Ricomincia","ar":"البدء من جديد"},
+      "Resume the saved copy of {name}?": {"de":"Kopie von {name} fortsetzen?","fr":"Reprendre la copie de {name} ?","it":"Riprendere la copia di {name}?","ar":"هل تريد استئناف نسخ {name}؟"},
+      "Resume {name} from {size}?": {"de":"{name} ab {size} fortsetzen?","fr":"Reprendre {name} à partir de {size} ?","it":"Riprendere {name} da {size}?","ar":"هل تريد استئناف {name} من {size}؟"},
       "Hide Windows system folders": {"de":"Windows-Systemordner ausblenden","fr":"Masquer les dossiers système Windows","it":"Nascondi cartelle di sistema Windows","ar":"إخفاء مجلدات نظام Windows"},
       "Show Windows system folders": {"de":"Windows-Systemordner anzeigen","fr":"Afficher les dossiers système Windows","it":"Mostra cartelle di sistema Windows","ar":"إظهار مجلدات نظام Windows"},
       "Close all open NTFS volumes": {"de":"Alle offenen NTFS-Volumes schließen","fr":"Fermer tous les volumes NTFS ouverts","it":"Chiudi tutti i volumi NTFS aperti","ar":"إغلاق كل وحدات NTFS المفتوحة"},
-      "Resume the saved copy of {name}? Cancel starts over.": {"de":"Kopie von {name} fortsetzen? Abbrechen startet von vorn.","fr":"Reprendre la copie de {name} ? Annuler relance depuis le début.","it":"Riprendere la copia di {name}? Annulla ricomincia da capo.","ar":"هل تريد استئناف نسخ {name}؟ الإلغاء يبدأ من جديد."},
       "Resume transfers": {"de":"Übertragungen fortsetzen","fr":"Reprendre les transferts","it":"Riprendi trasferimenti","ar":"استئناف عمليات النقل"},
       "Repeat a local transfer to continue a file of 64 MiB or more.": {"de":"Teildateien ab 64 MiB lokal behalten. Übertragung zum Fortsetzen wiederholen.","fr":"Conserve les fichiers partiels dès 64 Mio. Relancez le transfert local pour continuer.","it":"Conserva i file parziali da 64 MiB. Ripeti il trasferimento locale per continuare.","ar":"احتفظ بالملفات الجزئية للنقل المحلي من 64 ميبيبايت. كرر النقل للمتابعة."},
-      "Resume {name} from {size}? Cancel starts over.": {"de":"{name} ab {size} fortsetzen? Abbrechen startet von vorn.","fr":"Reprendre {name} à partir de {size} ? Annuler relance depuis le début.","it":"Riprendere {name} da {size}? Annulla ricomincia da capo.","ar":"هل تريد استئناف {name} من {size}؟ الإلغاء يبدأ من جديد."},
       "Checking saved data…": {"de":"Gespeicherte Daten werden geprüft…","fr":"Vérification des données enregistrées…","it":"Verifica dei dati salvati…","ar":"جارٍ التحقق من البيانات المحفوظة…"},
       "Could not check the partial upload.": {"de":"Teildatei konnte nicht geprüft werden.","fr":"Impossible de vérifier le fichier partiel.","it":"Impossibile verificare il file parziale.","ar":"تعذّر التحقق من الملف الجزئي."},
       " Staging folder: ": {"de":" Zwischenordner: ","fr":" Dossier temporaire : ","it":" Cartella temporanea: ","ar":" المجلد المؤقت: "},

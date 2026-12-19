@@ -56,7 +56,7 @@
       if (!SIZES[size]) size = 'normal';
       function layout() {
         var width = window.innerWidth / SIZES[size];
-        [['w-mid', 1240], ['w-head', 1000], ['w-nav', 760], ['w-small', 700], ['w-tiny', 330]].forEach(function (rule) {
+        [['w-mid', 1240], ['w-head', 1000], ['w-compact', 860], ['w-nav', 760], ['w-small', 700], ['w-tiny', 330]].forEach(function (rule) {
           if (width <= rule[1]) root.classList.add(rule[0]); else root.classList.remove(rule[0]);
         });
       }
@@ -1195,11 +1195,11 @@
     /* Phones: the buttons on the first line, the filter on its own below. */
     .w-small .folder-filter { order: 9; flex: 1 1 100%; max-width: none; margin-left: 0; }
 
-    .w-small .file-head, .w-small .file-row {
+    .w-compact .file-head, .w-compact .file-row {
       grid-template-columns: calc(28px * var(--ts)) calc(40px * var(--ts)) minmax(0, 1fr) calc(78px * var(--ts));
     }
 
-    .w-small .file-head .type-kind, .w-small .file-row .type-kind, .w-small .file-head .mtime, .w-small .file-row .mtime, .w-small .file-head .mode, .w-small .file-row .mode {
+    .w-compact .file-head .type-kind, .w-compact .file-row .type-kind, .w-compact .file-head .mtime, .w-compact .file-row .mtime, .w-compact .file-head .mode, .w-compact .file-row .mode {
       display: none;
     }
 
@@ -1587,6 +1587,17 @@
         <button type="button" id="smb-close">Cancel</button>
       </div>
     </form>
+  </div>
+  <div id="resume-overlay" role="dialog" aria-modal="true" aria-labelledby="resume-question" hidden
+       style="position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.85);z-index:11000;padding:16px;overflow:auto;">
+    <section style="max-width:560px;margin:8vh auto;background:#111821;border:1px solid #3b4d60;border-radius:8px;padding:20px;">
+      <h2 id="resume-question" style="margin-top:0;overflow-wrap:anywhere;"></h2>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;">
+        <button id="resume-continue" type="button" class="primary">Resume</button>
+        <button id="resume-cancel" type="button">Cancel</button>
+        <button id="resume-restart" type="button" class="danger">Start over</button>
+      </div>
+    </section>
   </div>
   <div id="results-overlay" role="dialog" aria-modal="true" aria-labelledby="results-title" hidden style="position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.85);z-index:10000;padding:calc(20px * var(--ts));overflow:auto;">
     <section style="max-width:calc(760px * var(--ts));margin:4vh auto;background:#111821;color:#e3e8ed;border:1px solid #3b4d60;border-radius:8px;padding:calc(20px * var(--ts));">
@@ -2076,7 +2087,7 @@
 
     function pathNavigationBlocked() {
       return Boolean(state.loadingPath || state.uploadBusy || state.downloadQueue || state.jobTimer ||
-        !el('smb-overlay').hidden || !el('archive-overlay').hidden || !el('results-overlay').hidden ||
+        !el('smb-overlay').hidden || !el('archive-overlay').hidden || !el('results-overlay').hidden || !el('resume-overlay').hidden ||
         state.archiveTimer || state.searchTimer ||
         el('image-overlay').style.display === 'flex' ||
         el('editor-overlay').style.display === 'flex' ||
@@ -4151,8 +4162,11 @@
         if (resume.resume) {
           let previous = false;
           try { previous = localStorage.getItem(copyKey) === '1'; } catch (e) {}
-          if (previous && !confirm(formatText('Resume the saved copy of {name}? Cancel starts over.', {name:entry.name})))
-            resume.resume = '0';
+          if (previous) {
+            const choice = await chooseRecovery(formatText('Resume the saved copy of {name}?', {name:entry.name}));
+            if (choice === 'cancel') { completed = false; break; }
+            if (choice === 'restart') resume.resume = '0';
+          }
           try { localStorage.setItem(copyKey, '1'); } catch (e) {}
         }
         try {
@@ -5091,6 +5105,38 @@
       return hash.hex();
     }
 
+    function chooseRecovery(question) {
+      const overlay = el('resume-overlay');
+      if (!overlay.hidden) return Promise.resolve('cancel');
+      const previous = document.activeElement;
+      const buttons = Array.from(overlay.querySelectorAll('button'));
+      el('resume-question').textContent = question;
+      overlay.hidden = false;
+      return new Promise(resolve => {
+        function finish(choice) {
+          overlay.hidden = true;
+          overlay.onclick = overlay.onkeydown = null;
+          if (previous && previous.isConnected) previous.focus();
+          resolve(choice);
+        }
+        overlay.onclick = event => {
+          if (event.target === el('resume-continue')) finish('resume');
+          else if (event.target === el('resume-restart')) finish('restart');
+          else if (event.target === overlay || event.target === el('resume-cancel')) finish('cancel');
+        };
+        overlay.onkeydown = event => {
+          event.stopPropagation();
+          if (event.key === 'Escape') { event.preventDefault(); finish('cancel'); }
+          if (event.key === 'Tab') {
+            event.preventDefault();
+            const next = buttons.indexOf(document.activeElement) + (event.shiftKey ? -1 : 1);
+            buttons[(next + buttons.length) % buttons.length].focus();
+          }
+        };
+        buttons[0].focus();
+      });
+    }
+
     async function partialUpload(file, directory, relative) {
       const key = 'bfpilot:partial:' + JSON.stringify([directory, relative || '', file.name, file.size]);
       let saved;
@@ -5109,8 +5155,10 @@
         catch (e) { continue; }
         if (!Number.isSafeInteger(partial.size) || partial.size <= 0 || partial.size >= file.size) continue;
         plan.previous = id;
-        if (!confirm(formatText('Resume {name} from {size}? Cancel starts over.',
-                                {name:file.name, size:shortSize(partial.size)}))) {
+        const choice = await chooseRecovery(formatText('Resume {name} from {size}?',
+          {name:file.name, size:shortSize(partial.size)}));
+        if (choice === 'cancel') throw new Error('upload cancelled');
+        if (choice === 'restart') {
           plan.query = '&partial=restart&previous=' + id;
           return plan;
         }

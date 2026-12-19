@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## v0.5.0
+
+[Release notes](docs/RELEASE_NOTES_v0.5.0.md)
+
+Changes since Beta 2
+
+- Keep interrupted transfers intact when the recovery prompt is dismissed.
+  Only **Start over** discards progress.
+- Give filenames more space on narrow screens with larger text.
+- Include the js-sha256 license in the standalone third-party notices.
 
 - Add optional [transfer recovery](docs/TRANSFER_RECOVERY.md) for large
   local files. Verify saved bytes before continuing an upload, copy or

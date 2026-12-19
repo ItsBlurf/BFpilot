@@ -60,6 +60,21 @@ for view in (VIEWPORTS[0], VIEWPORTS[-1]):
         page.click('#paste')
         page.wait_for_timeout(300)
         assert requests and requests[0].get('resume') == ['1'], requests
+        for action in ('escape', 'cancel', 'restart'):
+            page.click('#paste')
+            page.wait_for_selector('#resume-overlay')
+            assert page.evaluate("document.activeElement.id") == 'resume-continue'
+            if action == 'escape':
+                assert not run_axe(page)
+                page.keyboard.press('Escape')
+            else:
+                page.click('#resume-' + action)
+            page.wait_for_selector('#resume-overlay', state='hidden')
+            page.wait_for_timeout(300)
+            if action != 'restart':
+                assert len(requests) == 1, requests
+            else:
+                assert len(requests) == 2 and requests[-1]['resume'] == ['0'], requests
         assert not errors, errors
         print('PASS',view[0],'USB filter, recovery preference, clipboard and focus')
     finally:

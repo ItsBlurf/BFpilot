@@ -24,8 +24,8 @@ transfer paths. A same-drive move usually needs only a rename.
 - Upload recovery needs the original browser record, the server receipt and
   the temporary file. BFpilot keeps the latest 128 upload receipts. A new
   file with the same name is checked against the entire saved prefix using
-  SHA-256 before a resume. Selecting Cancel in the resume prompt starts a
-  new transfer from the beginning.
+  SHA-256 before a resume. Choose **Resume** to continue, **Cancel** to keep
+  your progress for later or **Start over** to discard it and begin again.
 - BFpilot can keep partial data in private staging on the destination.
   Turning recovery off does not reclaim space. Finish the original transfer
   or start it over to remove its saved part. After a power loss or receipt
