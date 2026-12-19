@@ -235,6 +235,8 @@
      the extra DNS status line visible without shrinking the text. */
   .ps5:not(.full) .sx-set .sx-panel { padding-top:calc(9px * var(--ts)); padding-bottom:calc(9px * var(--ts)); }
   .ps5:not(.full) .sx-panel > .sx-opt { padding:calc(2px * var(--ts)) 0; }
+  .ps5:not(.full) .sx-set .sx-opt .sx-name { line-height: 1.2; }
+  .ps5:not(.full) .sx-set .sx-opt .sx-note { margin-top: 1px; line-height: 1.25; }
   .full .sx-opt { padding: calc(14px * var(--ts)) 0; }
   .full .sx-facts { margin: calc(10px * var(--ts)) 0 calc(20px * var(--ts)); row-gap: calc(18px * var(--ts)); }
   .sx-opt .sx-name { display: block; cursor: inherit; }
