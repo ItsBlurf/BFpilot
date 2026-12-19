@@ -104,6 +104,8 @@ def check(viewport):
         assert 'Settings' in page.inner_text('#list')
         if out:
             page.screenshot(path=out / (name + '-files.png'))
+        if not page.is_visible('#network-connections'):
+            page.click('#rail-toggle')
         page.click('#network-connections')
         page.wait_for_selector('#smb-record')
         page.focus('#smb-unsigned')

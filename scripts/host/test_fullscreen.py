@@ -182,6 +182,15 @@ for a, b in [(2, 9), (3, 22)]:
 refused("duplicate across menu parts", {1: link, 6: browser, 32: link})
 os.remove(split)
 
+# Keep the large fixture sparse. A prefix ending at slot 511 is ambiguous.
+menu({1: link, 512: browser}, steps=520)
+page()
+check(post("/api/settings/fullscreen", on=1)[0] == 200, "valid script beyond slot 511")
+for steps, extra in ((520, {515: link}), (4097, {})):
+    menu({3: link, 9: browser, **extra}, steps=steps)
+    pauses = len(lines("menu_pauses.log"))
+    check(post("/api/settings/fullscreen", on=1)[0] == 501 and len(lines("menu_pauses.log")) == pauses,
+          f"late duplicate or incomplete search leaves menu alone ({steps})")
 refused("empty menu: nothing is touched", {})
 refused("unrecognized menu: nothing is touched", {3: other, 9: browser})
 menu({0: link, 1: browser, 39: other})

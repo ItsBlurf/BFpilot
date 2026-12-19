@@ -230,7 +230,7 @@ static int prepare(bfpilot_net_t *net, const char *path, int collection) {
     SETOPT(CURLOPT_FORBID_REUSE, 1L);
   }
   if (net->protocol != BFPILOT_NET_FTP && net->user[0]) {
-    SETOPT(CURLOPT_HTTPAUTH, (long)CURLAUTH_BASIC);
+    SETOPT(CURLOPT_HTTPAUTH, (long)(CURLAUTH_BASIC | CURLAUTH_DIGEST));
     SETOPT(CURLOPT_USERNAME, net->user);
     SETOPT(CURLOPT_PASSWORD, net->password);
   }

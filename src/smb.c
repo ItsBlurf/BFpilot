@@ -189,12 +189,14 @@ static int connect_record(const char *id,const char *share,bfpilot_smb_session_t
  if(!session->smb){scrub(&record,sizeof(record));free(session);return -ENOMEM;}
  struct smb2_context *s=session->smb;
  smb2_set_user(s,record.user);smb2_set_domain(s,record.domain);smb2_set_password(s,attempt?NULL:record.password);
- smb2_set_timeout(s,10);smb2_set_version(s,(enum smb2_negotiate_version)record.dialect);
+ /* Give a sleeping NAS time to spin up during connection. */
+ smb2_set_timeout(s,30);smb2_set_version(s,(enum smb2_negotiate_version)record.dialect);
  smb2_set_directory_limits(s,100002,64U*1024U*1024U);
  smb2_set_security_mode(s,SMB2_NEGOTIATE_SIGNING_ENABLED|
                          (record.encrypt==2?0:SMB2_NEGOTIATE_SIGNING_REQUIRED));
  smb2_set_sign(s,record.encrypt==0);smb2_set_seal(s,record.encrypt==1);
  rc=smb2_connect_share(s,record.server,share,NULL);
+ if(!rc)smb2_set_timeout(s,10);
  if(rc==-EIO)rc=-EHOSTUNREACH;
  if(!rc){scrub(&record,sizeof(record));*out=session;return 0;}
  pthread_mutex_lock(&context_lock);smb2_destroy_context(s);context_count--;pthread_mutex_unlock(&context_lock);

@@ -29,12 +29,17 @@ temporary path before you try again.
 
 ## WebDAV
 
+BFpilot supports Basic and Digest authentication over HTTP. Both leave the
+file contents unencrypted. Use a trusted network.
+
 - Files with a strong ETag can be edited and moved safely: BFpilot removes or
   replaces exactly the version it read.
 - Moving a file to local storage first writes the complete copy next to the
   destination, checks it, and only then removes it from the server.
 
 ## SMB
+
+The initial share connection allows 30 seconds for sleeping drives.
 
 - SMB2 and SMB3 are supported. SMB1 is not.
 - Folder shortcuts on a share can be saved and managed while the server is offline.

@@ -45,7 +45,8 @@
       };
     })();
     /* Places stays closed on a device where it was closed. */
-    try { if (localStorage.getItem('bfpilot:places:v1') === 'closed') document.documentElement.classList.add('places-closed'); } catch (err) {}
+    var savedPlaces = '';
+    try { savedPlaces = localStorage.getItem('bfpilot:places:v1'); } catch (err) {}
     /* Text size of this device. Applied before the first paint. --ts scales
      * text, controls, rows and columns together, like a closer screen. */
     window.BFText = (function () {
@@ -61,6 +62,8 @@
       }
       root.setAttribute('data-text', size);
       layout();
+      if (savedPlaces === 'closed' || (!savedPlaces && root.classList.contains('w-small')))
+        root.classList.add('places-closed');
       window.addEventListener('resize', layout);
       return {
         get: function () { return size; },
@@ -740,7 +743,9 @@
     .ps5 body { padding: 0 0 max(38px, var(--legend-clear, 0px)); }
     .ps5.no-legend body { padding-bottom: 0; }
     #fullscreen { display: inline-flex; align-items: center; justify-content: center; padding: 0 calc(8px * var(--ts)); }
-    #fullscreen[hidden], .w-small #fullscreen { display: none; }
+    #fullscreen[hidden] { display: none; }
+    .ps5.w-small #fullscreen { grid-row: 2; grid-column: 3; }
+    .ps5.w-small #job-results { grid-row: 2; grid-column: 4; }
     #fullscreen svg { width: calc(16px * var(--ts)); height: calc(16px * var(--ts)); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
     html:not(.full) #fullscreen .shrink, .full #fullscreen .grow { display: none; }
     .ps5 .chk-col input { width: calc(16px * var(--ts)); height: calc(16px * var(--ts)); min-height: 0; }
@@ -1168,10 +1173,11 @@
     }
 
     .w-small .searchbar {
-      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
-
-    .w-small .searchbar #search-rebuild, .w-small .searchbar #search-cancel, .w-small .searchbar #search-status {
+    .w-small .searchbar button { min-width: 0; white-space: normal; overflow-wrap: anywhere; padding-inline: 4px; }
+    .w-small .searchbar #search-query { grid-column: 1 / 3; }
+    .w-small .searchbar #search-status {
       grid-column: 1 / -1;
     }
 
@@ -2239,7 +2245,11 @@
             numeric: true, sensitivity: 'base'
           });
         } else if (key === 'size') {
-          result = Number(a.size || 0) - Number(b.size || 0);
+          if (a.dir) {
+            const knownA = Number.isFinite(a.measuredSize), knownB = Number.isFinite(b.measuredSize);
+            if (knownA !== knownB) return knownA ? -1 : 1;
+            if (knownA) result = a.measuredSize - b.measuredSize;
+          } else result = Number(a.size || 0) - Number(b.size || 0);
         } else if (key === 'mtime') {
           result = Number(a.mtime || 0) - Number(b.mtime || 0);
         } else if (key === 'mode') {
@@ -3192,6 +3202,13 @@
           [formatText('Permissions'), entryPermissions(entry)],
           [formatText('Path'), displayFsText(path)]
         ];
+        // Measurements live only on this listing. Never count them as file bytes.
+        if (!du.truncated && !du.errno && !du.error && Number.isFinite(du.size) && du.size >= 0) {
+          entry.measuredSize = du.size;
+          for (const row of el('list').querySelectorAll('.file-row.dir')) {
+            if (row.dataset.key === entryKey(entry)) row.querySelector('.size').textContent = shortSize(du.size);
+          }
+        }
         const note = entry.remote ? formatText('Full remote folder size calculated.') : formatText('Full folder size calculated without following symbolic links or crossing mounts.');
         renderDetail(displayFsText(entry.name), rows, note);
       } catch (err) {
@@ -3534,7 +3551,8 @@
         nameEl.textContent = displayFsText(entry.displayName || (entry.path ? path : entry.name));
       }
       row.querySelector('.type-kind').textContent = parent ? '' : entry.dir ? formatText('Folder') : fileType(entry) === 'file' ? formatText('File') : fileType(entry);
-      row.querySelector('.size').textContent = parent || entry.dir ? '' : shortSize(entry.size || 0);
+      row.querySelector('.size').textContent = parent ? '' : entry.dir ?
+        (Number.isFinite(entry.measuredSize) ? shortSize(entry.measuredSize) : '–') : shortSize(entry.size || 0);
       row.querySelector('.mtime').textContent = entry.mtime ? new Date(entry.mtime * 1000).toLocaleDateString(dateLocale()) : '';
       const modeCol = row.querySelector('.mode');
       modeCol.textContent = parent ? '' : entryPermissions(entry, true);

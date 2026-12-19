@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Check the complete selected menu regions before opening fullscreen. If
+  the check exceeds its budget, leave the PS5 menu alone.
+- Keep fullscreen accessible with Extra large text on compact screens.
+  Fold shortcuts by default on narrow screens unless a preference is saved.
+- Show completed folder measurements in the Size column. Click Size to
+  sort measured folders. Refreshing the folder clears measurements.
+- Give SMB connections up to 30 seconds to open. Support WebDAV Digest
+  authentication in addition to Basic.
+
 - Fix a fullscreen failure after startup when the PS5 loads the menu
   in separate memory areas or leaves gaps between its files.
   If BFpilot cannot identify the menu, it leaves the window open.

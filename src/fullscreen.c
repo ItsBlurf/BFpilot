@@ -26,7 +26,7 @@
 #define BUNDLE_OFFSET 0x4000u
 /* A cold boot can leave long gaps before and between the menu scripts.
  * Bound the work by the mapped range and a fixed budget, never by blanks. */
-#define HEADER_LIMIT 1024u
+#define HEADER_LIMIT 4096u
 #define BUNDLES_MAX 64
 #define TOTAL_MAX_BYTES (128u << 20)
 #define BUNDLE_MAX_BYTES (32u << 20)
@@ -132,20 +132,31 @@ static int find_spots(int pid) {
   unsigned headers = 0;
   uint64_t bytes = 0;
   int used = 0;
-  for(int i = 0; i < count && !rc && headers < HEADER_LIMIT; i++) {
+  /* Never infer uniqueness from a prefix. Check the budget for every
+   * selected region before reading any of them, including the last slot. */
+  unsigned planned = 0;
+  for(int i = 0; i < count; i++) {
     uint64_t start = parts[i].start, end = parts[i].end;
-    /* Don't spend the entire budget on a large reservation with no scripts. */
-    unsigned limit = headers + 512;
-    used++;
     uint64_t skip = (BUNDLE_STEP - start % BUNDLE_STEP) % BUNDLE_STEP;
-    if(start >= end || skip >= end - start) rc = -ENOTSUP;
-    for(uint64_t step = start + skip; !rc && end - step >= BUNDLE_STEP && headers < limit && headers < HEADER_LIMIT; step += BUNDLE_STEP) {
+    if(start >= end || skip >= end - start) { rc = -ENOTSUP; break; }
+    parts[i].start += skip;
+    uint64_t span = end - parts[i].start;
+    uint64_t slots = span / BUNDLE_STEP + (span % BUNDLE_STEP >= BUNDLE_OFFSET + 64);
+    if(slots > HEADER_LIMIT - planned) { rc = -ENOTSUP; break; }
+    planned += (unsigned)slots;
+  }
+  for(int i = 0; i < count && !rc; i++) {
+    uint64_t end = parts[i].end;
+    used++;
+    for(uint64_t step = parts[i].start; end - step >= BUNDLE_OFFSET + 64;) {
       uint32_t head[16];
       headers++;
-      if((rc = bfpilot_platform_menu_read(pid, step + BUNDLE_OFFSET, head, sizeof(head)))) break;
+      uint64_t header = step + BUNDLE_OFFSET;
+      step += end - step < BUNDLE_STEP ? end - step : BUNDLE_STEP;
+      if((rc = bfpilot_platform_menu_read(pid, header, head, sizeof(head)))) break;
       /* "RNPSHEDR", then at word 7 the offset and at word 9 the size of the script. */
       if(memcmp(head, "RNPSHEDR", 8) || head[7] < 64 || head[7] > 0x10000 || !head[9] || head[9] > BUNDLE_MAX_BYTES) continue;
-      if(head[9] > end - step - BUNDLE_OFFSET - head[7] ||
+      if((uint64_t)head[7] + head[9] > end - header ||
          bundles >= BUNDLES_MAX || bytes + head[9] > TOTAL_MAX_BYTES) {
         rc = -ENOTSUP;
         break;
@@ -153,7 +164,7 @@ static int find_spots(int pid) {
       bundles++;
       bytes += head[9];
       hits_t hits;
-      if((rc = search_bundle(pid, step + BUNDLE_OFFSET + head[7], head[9], buffer, &hits))) break;
+      if((rc = search_bundle(pid, header + head[7], head[9], buffer, &hits))) break;
       const int mark[HOMES] = {SPOT_WIDTH, SPOT_SQUARE}; /* the spot only its home has */
       for(int home = 0; home < HOMES; home++) {
         if(!hits.count[mark[home]]) continue;
@@ -164,6 +175,7 @@ static int find_spots(int pid) {
     }
   }
   free(buffer);
+  if(!rc && headers != planned) rc = -ENOTSUP;
   for(int s = 0; !rc && s < SPOTS; s++) if(!at[s] || homes[spots[s].home] != 1) rc = -ENOTSUP;
   clock_gettime(CLOCK_MONOTONIC, &t1);
   bfpilot_log("fullscreen: searched %d bundles, %llu KB, %lld ms, parts=%d/%d headers=%u link=%d browser=%d rc=%d", bundles,

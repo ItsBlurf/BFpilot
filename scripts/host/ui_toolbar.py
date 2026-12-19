@@ -144,6 +144,10 @@ for view in VIEWPORTS:
             page.evaluate("window.BFText.set('normal')")
             page.wait_for_timeout(100)
             page.click("#clear-selection")
+        # On compact screens, first open the initially folded shortcuts.
+        if page.get_attribute("#rail-toggle", "aria-expanded") == "false":
+            page.click("#rail-toggle")
+            page.wait_for_timeout(400)
         # Places folds away and stays folded.
         before = page.evaluate("document.querySelector('.browser').getBoundingClientRect().width")
         list_top = page.evaluate("document.getElementById('list').getBoundingClientRect().top + window.scrollY")
