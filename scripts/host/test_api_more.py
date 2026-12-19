@@ -413,7 +413,8 @@ reply = raw(b"POST /x HTTP/1.1\r\nHost: 127.0.0.1:5905\r\nContent-Length: 3\r\n\
             b"GET /api/version HTTP/1.1\r\nHost: 127.0.0.1:5905\r\nConnection: close\r\n\r\n")
 check(reply.count(b"HTTP/1.1 ") == 2 and b" 200 " in reply, "the connection stays usable after a refused command")
 for label, framing in (("chunked body", b"Transfer-Encoding: chunked\r\n"), ("negative length", b"Content-Length: -5\r\n"),
-                       ("two lengths in one", b"Content-Length: 3, 3\r\n")):
+                       ("two lengths in one", b"Content-Length: 3, 3\r\n"),
+                       ("two length lines", b"Content-Length: 0\r\nContent-Length: 0\r\n")):
     reply = raw(b"POST /x HTTP/1.1\r\nHost: 127.0.0.1:5905\r\n" + framing + b"\r\n" + hidden)
     check(b" 400 " in reply.split(b"\r\n")[0] and reply.count(b"HTTP/1.1 ") == 1, f"{label} is refused")
 
@@ -422,7 +423,7 @@ AGENT = b"User-Agent: Mozilla/5.0\r\n"
 for host, agent, want in (
         (b"evil.example.com:5905", AGENT, 403), (b"evil.example.com", b"Accept-Language: en\r\n", 403),
         (b"192.168.1.52.example.com:5905", AGENT, 403), (b"192.168.1.52:5905", AGENT, 200), (b"localhost:5905", AGENT, 200),
-        (b"ps5:5905", AGENT, 200), (b"ps5.local:5905", AGENT, 200), (b"PS5.Fritz.Box:5905", AGENT, 200),
+        (b"ps5:5905", AGENT, 200), (b"ps5.local:5905", AGENT, 200), (b"PS5.Fritz.Box:5905", AGENT, 403),
         (b"ps5.home.arpa.:5905", AGENT, 200), (b"[fe80::1]:5905", AGENT, 200), (b"ps5.example.com", b"User-Agent: curl/8\r\n", 200)):
     reply = raw(b"GET /api/version HTTP/1.1\r\nHost: " + host + b"\r\n" + agent + b"Connection: close\r\n\r\n")
     got = int(reply.split()[1]) if reply else 0

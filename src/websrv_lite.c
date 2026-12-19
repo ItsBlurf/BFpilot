@@ -987,8 +987,8 @@ static int
 public_name_request(const char *headers) {
   static const char *const local[] = {
     ".localhost", ".local", ".localdomain", ".lan", ".home", ".home.arpa",
-    ".internal", ".intranet", ".private", ".fritz.box", ".ip",
-  };
+    ".internal", ".intranet", ".private", ".ip",
+  }; /* not .fritz.box: .box is a public top-level domain, anyone can register names there */
   char host[256], agent[512];
   struct in_addr address;
   if(!header_value(headers, "Host", NULL, 0)) return 0;
@@ -1050,6 +1050,13 @@ body_length_clear(const char *headers) {
   char value[32];
   if(header_value(headers, "Transfer-Encoding", NULL, 0)) return 0;
   if(!header_value(headers, "Content-Length", NULL, 0)) return 1;
+  /* Two Content-Length lines: a proxy in front could take the other one. */
+  const char *second = strstr(headers, "\r\n");
+  second = second ? strstr(second + 2, "\r\n\r\n") : NULL;
+  int count = 0;
+  for(const char *line = strstr(headers, "\r\n"); line && line[2] && (!second || line < second); line = strstr(line + 2, "\r\n"))
+    if(!strncasecmp(line + 2, "Content-Length:", 15)) count++;
+  if(count > 1) return 0;
   if(!header_value(headers, "Content-Length", value, sizeof(value))) return 0;
   size_t digits = strspn(value, "0123456789");
   return digits && digits < 19 && !value[digits];
