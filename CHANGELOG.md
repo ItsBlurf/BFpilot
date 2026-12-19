@@ -4,34 +4,51 @@
 
 [Release notes](docs/RELEASE_NOTES_v0.5.0.md)
 
-Changes since Beta 2
+### Changes since 0.4.4
 
-- Keep interrupted transfers intact when the recovery prompt is dismissed.
-  Only **Start over** discards progress.
-- Give filenames more space on narrow screens with larger text.
-- Include the js-sha256 license in the standalone third-party notices.
+**Optional tools**
 
-- Add optional [transfer recovery](docs/TRANSFER_RECOVERY.md) for large
-  local files. Verify saved bytes before continuing an upload, copy or
-  cross-drive move. Let compatible browsers resume individual downloads.
-- Keep up to four physical NTFS volumes open for reading. Reserve writes
-  for a single selected volume. Close NTFS to release all readers.
-- Detect sustained exFAT write slowdowns on large USB copies and uploads.
-  Check file identity and position before continuing through a fresh handle.
-- Add an optional Windows system folder filter under More at USB roots.
+- Enable Packages, Payloads, Storage and Temperature and fan independently.
+  All four start off on a fresh installation.
+- Compare local PKGs with installed versions and queue installations.
+  Check PS5 notifications before retrying an unconfirmed submission.
+- Manage payload favorites, check GitHub releases and set up autoload.
+  GitHub-only DNS can resolve supported download hosts without changing system DNS.
+- Inspect disk usage, find large folders and monitor temperatures and fan speed.
 
-- Check the complete selected menu regions before opening fullscreen. If
-  the check exceeds its budget, leave the PS5 menu alone.
-- Keep fullscreen accessible with Extra large text on compact screens.
-  Fold shortcuts by default on narrow screens unless a preference is saved.
-- Show completed folder measurements in the Size column. Click Size to
-  sort measured folders. Refreshing the folder clears measurements.
-- Give SMB connections up to 30 seconds to open. Support WebDAV Digest
-  authentication in addition to Basic.
+**Files and controller**
 
-- Fix a fullscreen failure after startup when the PS5 loads the menu
-  in separate memory areas or leaves gaps between its files.
-  If BFpilot cannot identify the menu, it leaves the window open.
+- Choose English, German, French, Italian or Arabic. Arabic mirrors the layout
+  and the L2/R2 section controls. Adjust text size separately on each device.
+- Choose Clipboard, Destination or Both. Clipboard is the default.
+- Give filenames more room on narrow screens and fold shortcuts unless a
+  preference is saved. Keep fullscreen accessible with Extra large text.
+- Fix a fullscreen failure after restarting the PS5 when the system menu
+  loads in separate regions. If the menu cannot be identified, keep the
+  current window open.
+- Show folder measurements in the Size column and sort measured folders.
+  Refresh the directory to clear measurements.
+
+**Transfers, archives and drives**
+
+- Connect to SMB, FTP and WebDAV servers. Give sleeping SMB servers up to
+  30 seconds to respond. Support Basic and Digest authentication for WebDAV.
+- Turn on [transfer recovery](docs/TRANSFER_RECOVERY.md) for individual
+  local files of 64 MiB or more. Verify the saved portion before resuming
+  an upload, copy or cross-drive move. Cancel preserves progress. Start over
+  discards it. Compatible browsers can resume individual downloads.
+- Select any standard part of a multipart RAR set to find the first volume.
+  Keep all parts together. Use the same 7z reader for automatic and manual extraction.
+- Detect supported NTFS drives in Files even when Storage is off. Browse up
+  to four physical volumes read-only. Enable writing for one drive at a time.
+  Close NTFS before disconnecting a drive.
+- Check file identity and position before resuming a slow exFAT write
+  through a reopened file. Hide Windows system folders from More at USB roots.
+
+**Distribution**
+
+- Include the matching source ZIP and third-party notices with the release,
+  including the js-sha256 license. See [credits and licenses](NOTICE.md).
 
 ## v0.5.0-beta.2 (pre-release)
 
