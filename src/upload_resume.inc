@@ -17,9 +17,10 @@ static int upload_resume_args(const http_request_t *req, struct upload_resume *r
        websrv_get_query_arg(req, "prefix", r->hash, sizeof(r->hash)) || errno) return -1;
     return 0;
   }
-  r->keep = !strcmp(flag, "keep");
   r->discard = !strcmp(flag, "restart");
-  if(!r->keep && !r->discard) return -1;
+  /* Restart discards only the old prefix. Save any new interruption. */
+  r->keep = r->discard || !strcmp(flag, "keep");
+  if(!r->keep) return -1;
   errno = 0;
   if(!websrv_get_query_arg(req, "previous", r->previous, sizeof(r->previous)))
     return errno || r->discard ? -1 : 0;

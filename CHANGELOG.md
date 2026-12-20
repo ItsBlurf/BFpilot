@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Fix typing permission values such as `777` and displaying modes such as
+  `0000`. Keep Apply and Cancel reachable in short windows. Check each
+  file and folder after a recursive change and report verified and skipped
+  counts. Restore access to locked items when the filesystem allows it.
+- Keep recovery available after **Start over**. Check for changes to the
+  destination before replacing a local file at the end of an upload.
+- Keep typed paths on resize, ignore late search results after Clear and
+  prevent lost edits during saves. Wait for copy preferences to save
+  before clearing the clipboard.
+- Stop refreshing closed logs and show errors when clearing the live log.
+
 ## v0.5.0
 
 [Release notes](docs/RELEASE_NOTES_v0.5.0.md)

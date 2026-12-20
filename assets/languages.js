@@ -2,6 +2,9 @@
 (function () {
     "use strict";
     const I18N = {
+      "Verified {count} · Skipped {skipped}": {"de":"Geprüft {count} · Übersprungen {skipped}","fr":"Vérifiés {count} · Ignorés {skipped}","it":"Verificati {count} · Saltati {skipped}","ar":"تم التحقق من {count} · تم تخطي {skipped}"},
+      "Refresh and check permissions": {"de":"Aktualisiere die Ansicht und prüfe die Rechte","fr":"Actualisez et vérifiez les autorisations","it":"Aggiorna e controlla i permessi","ar":"حدّث الصفحة وتحقق من الأذونات"},
+      "This item does not support these permissions": {"de":"Diese Rechte werden hier nicht unterstützt","fr":"Ces autorisations ne sont pas prises en charge ici","it":"Questi permessi non sono supportati qui","ar":"هذا العنصر لا يدعم هذه الأذونات"},
       "Resume": {"de":"Fortsetzen","fr":"Reprendre","it":"Riprendi","ar":"استئناف"},
       "Start over": {"de":"Neu starten","fr":"Recommencer","it":"Ricomincia","ar":"البدء من جديد"},
       "Resume the saved copy of {name}?": {"de":"Kopie von {name} fortsetzen?","fr":"Reprendre la copie de {name} ?","it":"Riprendere la copia di {name}?","ar":"هل تريد استئناف نسخ {name}؟"},
@@ -788,6 +791,11 @@
     /* Messages sent by the PS5 side (always English on the wire, code compares them).
        {path} {abs} {a} {b} {n} stay as they are, {reason} is translated again. */
     const SERVER_TEXT = {
+      "Stopped at another filesystem": {"de":"An der Dateisystemgrenze angehalten","fr":"Arrêt à la limite du système de fichiers","it":"Operazione interrotta al confine del file system","ar":"توقفت العملية عند نظام ملفات آخر"},
+      "Folder too deep or repeated": {"de":"Ordner zu tief verschachtelt oder mehrfach gefunden","fr":"Dossier trop imbriqué ou déjà parcouru","it":"Cartella troppo annidata o già visitata","ar":"المجلد متداخل بعمق كبير أو مكرر"},
+      "The folder changed. Refresh and try again.": {"de":"Ordner geändert. Aktualisiere die Ansicht und versuche es erneut.","fr":"Le dossier a changé. Actualisez et réessayez.","it":"La cartella è cambiata. Aggiorna e riprova.","ar":"تغيّر المجلد. حدّث الصفحة وحاول مجددًا."},
+      "chmod failed": {"de":"Rechte konnten nicht geändert werden","fr":"Impossible de modifier les autorisations","it":"Impossibile modificare i permessi","ar":"تعذر تغيير الأذونات"},
+      "invalid recursive flag": {"de":"Ungültige Rekursionsoption","fr":"Option de récursivité incorrecte","it":"Opzione ricorsiva non valida","ar":"خيار التكرار غير صالح"},
       "The selected drive changed. Refresh and try again.": {"de":"Das gewählte Laufwerk hat sich geändert. Aktualisiere die Ansicht.","fr":"Le lecteur a changé. Actualisez puis réessayez.","it":"L’unità è cambiata. Aggiorna e riprova.","ar":"تغيّر محرك الأقراص. حدّث القائمة وحاول مجددًا."},
       "Upload interrupted. Select the same file to resume.": {"de":"Upload unterbrochen. Wähle dieselbe Datei zum Fortsetzen.","fr":"Envoi interrompu. Sélectionnez le même fichier pour reprendre.","it":"Caricamento interrotto. Seleziona lo stesso file per riprendere.","ar":"توقف الرفع. اختر الملف نفسه للاستئناف."},
       "Saved upload unavailable. Start over.": {"de":"Teildatei nicht verfügbar. Starte von vorn.","fr":"Fichier partiel indisponible. Recommencez.","it":"File parziale non disponibile. Ricomincia.","ar":"الملف الجزئي غير متاح. ابدأ من جديد."},

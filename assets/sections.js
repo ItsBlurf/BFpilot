@@ -1035,11 +1035,15 @@
     return box;
   }
 
+  let pendingCopyMode = null;
   async function renderSettings(root) {
     const f = frame(t('Settings'), null);
     const alive = viewAlive();
     put(root, f.page);
     const scroll = paneParts(f.pane, null);
+    // A quick return to Settings must read the result of the previous save.
+    if (pendingCopyMode) await pendingCopyMode.catch(() => {});
+    if (!alive()) return;
     const [prefs, first, about] = await Promise.all(['prefs', 'system', 'console'].map(x => get('/api/settings/' + x).catch(() => null)));
     if (!alive()) return;
     // Another device may have changed them since this page was opened.
@@ -1067,10 +1071,21 @@
       window.BFText.set(size);
       return document.documentElement.classList.contains('ps5') && post('/api/settings/prefs', { text_size: size });
     });
-    const copying = choice(t('Copy and move'), [['paste', t('Clipboard')], ['folder', t('Destination')], ['both', t('Both')]], () => window.BFCopy, async (mode) => {
-      const old = window.BFCopy;
-      BF.setCopyMode(mode);
-      try { await post('/api/settings/prefs', { copy_mode: mode }); } catch (e) { BF.setCopyMode(old); throw e; }
+    const copying = chips(t('Copy and move'), [['paste', t('Clipboard')], ['folder', t('Destination')], ['both', t('Both')]], window.BFCopy, async (mode) => {
+      if (pendingCopyMode || mode === window.BFCopy) return;
+      const buttons = copying.querySelectorAll('button');
+      for (const b of buttons) b.disabled = b.dataset.key !== mode;
+      try {
+        pendingCopyMode = post('/api/settings/prefs', { copy_mode: mode });
+        await pendingCopyMode;
+        // Destination clears the clipboard. Do that only after the save succeeds.
+        BF.setCopyMode(mode);
+        for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.key === mode));
+      } catch (e) { fail(e); }
+      finally {
+        pendingCopyMode = null;
+        for (const b of buttons) b.disabled = false;
+      }
     });
     /* Features: off means nothing of it runs and its tab is gone. */
     const feature = (name, title, ask) => option(title, note(t('Inspired by {name}', { name: CREATORS[name][0] })), toggle('sx-on-' + name, prefs[name], async (on) => {

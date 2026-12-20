@@ -37,7 +37,7 @@ assert.ok(websrv.includes('/api/fs/pkg/info'), 'websrv_lite routes list includes
 
 // 4. CHMOD API & recursive support
 assert.ok(transfer.includes('/api/fs/chmod'), 'transfer.c routes /api/fs/chmod')
-assert.ok(transfer.includes('chmod_recursive_dir'), 'transfer.c implements recursive directory chmod')
+assert.ok(transfer.includes('bfpilot_chmod_checked'), 'transfer.c implements recursive directory chmod')
 assert.ok(websrv.includes('/api/fs/chmod'), 'websrv_lite POST routes handle /api/fs/chmod')
 
 // 5. UI: PKG modal, CHMOD modal, clickable storage, mode pill

@@ -55,6 +55,14 @@ keeps it for later. **Start over** discards the saved progress.
 For individual downloads, use your browser’s download manager.
 See [supported operations and limits](docs/TRANSFER_RECOVERY.md).
 
+### File permissions
+
+On local storage, select files or folders and choose **More → Change Permissions**.
+For one item you can also select its permissions in the file list.
+**Apply recursively to all subdirectories & files** includes everything
+inside the selected folders. It starts unchecked. Apply only the access
+you need. Cancelling stops further changes and keeps those already made.
+
 ### More file tools
 
 - Copy, move or delete several items in one job. Check **Results** for recent jobs.

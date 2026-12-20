@@ -30,6 +30,13 @@ int bfpilot_fs_openat(int dir, const char *path, int flags, mode_t mode) {
   return openat(dir, path, flags, mode);
 #endif
 }
+int bfpilot_fs_chmod_nofollow(int dir, const char *path, mode_t mode) {
+#ifdef __PROSPERO__
+  return (int)syscall_at(SYS_fchmodat, dir, (long)(uintptr_t)path, mode, AT_SYMLINK_NOFOLLOW, 0);
+#else
+  return fchmodat(dir, path, mode, AT_SYMLINK_NOFOLLOW);
+#endif
+}
 int bfpilot_fs_mkdirat(int dir, const char *path, mode_t mode) {
 #ifdef __PROSPERO__
   return (int)syscall_at(SYS_mkdirat, dir, (long)(uintptr_t)path, mode, 0, 0);

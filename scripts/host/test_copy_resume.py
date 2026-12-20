@@ -26,8 +26,13 @@ def transfer(action, resume, cancel=False):
         assert r.status == 200
     if cancel:
         deadline = time.monotonic() + 10
-        while not part.exists() or not part.stat().st_size:
-            assert time.monotonic() < deadline
+        while True:
+            try:
+                if part.stat().st_size > len(b"stale"):
+                    break
+            except FileNotFoundError:
+                pass
+            assert time.monotonic() < deadline, "No new partial copy was saved"
             time.sleep(.001)
         with urllib.request.urlopen(base + "/api/fs/job/cancel", timeout=10) as r:
             assert r.status == 200
@@ -85,6 +90,13 @@ assert transfer("move", 1, cancel=True)
 assert source.exists() and not target.exists() and 0 < part.stat().st_size <= source.stat().st_size
 print("PASS cancelled pipeline move retained a private prefix and source")
 assert not transfer("copy", 1) and checksum(target) == checksum(source) and not part.exists()
-source.unlink()
 target.unlink()
 print("PASS cancelled pipeline transfer resumed")
+part.write_bytes(b"stale")
+assert transfer("move", 0, cancel=True)
+assert source.exists() and not target.exists() and part.stat().st_size > len(b"stale")
+want = checksum(source)
+assert not transfer("move", 1) and not source.exists() and checksum(target) == want
+assert not part.exists()
+target.unlink()
+print("PASS interrupted restart keeps source and resumes verified move")

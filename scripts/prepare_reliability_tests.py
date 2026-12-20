@@ -12,11 +12,8 @@ start = source.index('static const char *\ncase_str_search')
 end = source.index('int\nbfpilot_diag_get_memory_info', start)
 prefix = '''#include <strings.h>
 #include <time.h>
-#define BFPILOT_LOG_RING_CAPACITY 512
-#define BFPILOT_LOG_MAX_LINE 1024
-typedef struct {char line[1024];time_t ts;} bfpilot_log_entry_t;
-static bfpilot_log_entry_t g_log_ring[512];
-static size_t g_log_ring_head,g_log_ring_count;
+#include "log_ring.h"
+static log_ring_t g_log_ring;
 static int g_diag_lock;
 static int pthread_mutex_lock(int *p){(void)p;return 0;}
 static int pthread_mutex_unlock(int *p){(void)p;return 0;}

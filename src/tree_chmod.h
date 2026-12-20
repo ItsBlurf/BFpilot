@@ -4,6 +4,12 @@
 extern "C" {
 #endif
 
+typedef struct {
+  unsigned long long verified, skipped;
+} bfpilot_chmod_result_t;
+int bfpilot_chmod_checked(const char *path, mode_t mode, int recursive,
+    int (*cancelled)(void *), void *context, bfpilot_chmod_result_t *result);
+
 /* Same-device, no-symlink walk. Returns zero or a negative errno. */
 int bfpilot_tree_chmod(const char *path, mode_t mode,
                        int (*cancelled)(void *), void *context);

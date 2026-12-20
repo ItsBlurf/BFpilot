@@ -1803,11 +1803,14 @@ copy_worker(void *arg) {
     if(resume < 0) {
       struct stat st;
       error = copy_partial_stat(partial, dst_st.st_dev, &st);
-      if(!error && !job_cancelled() && unlink(partial)) error = errno;
+      if(job_cancelled()) return finish_local_job(a, ECANCELED, "cancelled");
+      if(!error && unlink(partial)) error = errno;
       if(error && error != ENOENT)
         return finish_local_job(a, error, "Could not discard the saved copy");
-      resume = 0;
-    } else snprintf(staging_dst, sizeof(staging_dst), "%s", partial);
+      /* Start over still uses the verified, resumable transfer path. */
+      resume = 1;
+    }
+    snprintf(staging_dst, sizeof(staging_dst), "%s", partial);
   }
   struct copy_plan plan;
   copy_plan_start(&plan, a->src, &src_st, a->dst);
@@ -1954,66 +1957,77 @@ delete_worker(void *arg) {
 }
 
 
+static char chmod_id[48]; /* Protected by g_job.lock. */
+
 static int
 chmod_cancelled(void *context) {
-  (void)context;
+  const bfpilot_chmod_result_t *result = context;
+  atomic_store(&g_job.done_files, (int)result->verified);
   return job_cancelled();
 }
 
+/* Both the original query endpoint and the form submitter use the same
+ * mode checks, cancellation, readback, and partial failure reporting. */
 static int
-chmod_recursive_dir(const char *dir_path, mode_t mode) {
-  if(!job_begin("chmod")) return -EBUSY;
-  job_set_current(dir_path);
-  int rc = bfpilot_tree_chmod(dir_path, mode, chmod_cancelled, NULL);
-  if(rc != 0) errno = -rc;
-  job_end(rc, rc ? strerror(-rc) : NULL);
-  return rc;
+chmod_values(const http_request_t *req, const char *path,
+             const char *digits, const char *flag, const char *id) {
+  mode_t mode;
+  if(strlen(digits) < 3 || bfpilot_parse_mode_octal(digits, &mode))
+    return serve_error(req, 400, "bad mode (use octal like 444 or 755)");
+  int recursive = !strcmp(flag, "1") || !strcasecmp(flag, "true");
+  if(*flag && !recursive && strcmp(flag, "0") && strcasecmp(flag, "false"))
+    return serve_error(req, 400, "invalid recursive flag");
+  if(!bfpilot_path_is_safe(path) || bfpilot_io_virtual_path(path))
+    return serve_error(req, 400, "invalid path");
+  if(!job_begin("chmod")) return serve_error(req, 409, "another file-manager job is running");
+  job_set_current(path);
+  pthread_mutex_lock(&g_job.lock);
+  snprintf(chmod_id, sizeof(chmod_id), "%s", id);
+  pthread_mutex_unlock(&g_job.lock);
+  atomic_store(&g_job.total_known, 0);
+  bfpilot_chmod_result_t result = {0};
+  int rc = bfpilot_chmod_checked(path, mode, recursive, chmod_cancelled, &result, &result);
+  atomic_store(&g_job.done_files, (int)result.verified);
+  atomic_store(&g_job.total_files, (int)result.verified);
+  if(rc) atomic_store(&g_job.failed_files, 1);
+  const char *message = rc == -ECANCELED ? "Cancelled" :
+      rc == -EACCES || rc == -EPERM ? "Permission denied" :
+      rc == -EROFS ? "Read-only file system" :
+      rc == -ENOENT ? "path not found" :
+      rc == -ENOTSUP ? "This item does not support these permissions" :
+      rc == -EXDEV ? "Stopped at another filesystem" :
+      rc == -ELOOP ? "Folder too deep or repeated" :
+      rc == -EAGAIN ? "The folder changed. Refresh and try again." :
+      "chmod failed";
+  pthread_mutex_lock(&g_job.lock);
+  chmod_id[0] = 0;
+  pthread_mutex_unlock(&g_job.lock);
+  errno = -rc;
+  job_end(rc, rc ? message : NULL);
+  char body[384];
+  if(rc) {
+    snprintf(body, sizeof(body),
+             "{\"ok\":false,\"error\":\"%s\",\"errno\":%d,\"verified\":%llu,\"skipped\":%llu}",
+             message, -rc, result.verified, result.skipped);
+    return websrv_send_text(req->fd, rc == -ENOENT ? 404 :
+        rc == -EACCES || rc == -EPERM ? 403 : rc == -ECANCELED ? 409 : 500,
+        "application/json", body);
+  }
+  snprintf(body, sizeof(body),
+           "{\"ok\":true,\"path_ok\":true,\"mode\":%o,\"mode_bits\":%u,"
+           "\"verified\":%llu,\"skipped\":%llu}",
+           (unsigned)mode, (unsigned)mode, result.verified, result.skipped);
+  return websrv_send_text(req->fd, 200, "application/json", body);
 }
 
 static int
 chmod_request(const http_request_t *req) {
-  char path[1024];
-  char mode_s[16];
-  char recursive_s[16];
-  char resolved[1024];
-  mode_t mode = 0;
-  int rc;
-  struct stat st;
-  char body[256];
-
+  char path[1024], mode[16], recursive[16] = "";
   if(!websrv_get_query_arg(req, "path", path, sizeof(path)) ||
-     !websrv_get_query_arg(req, "mode", mode_s, sizeof(mode_s))) {
+     !websrv_get_query_arg(req, "mode", mode, sizeof(mode)))
     return serve_error(req, 400, "missing path or mode");
-  }
-  if(bfpilot_parse_mode_octal(mode_s, &mode) != 0) {
-    return serve_error(req, 400, "bad mode (use octal like 444 or 755)");
-  }
-  if(path_for_list(path, resolved, sizeof(resolved)) != 0) {
-    return serve_error(req, 404, "path not found");
-  }
-  if(lstat(resolved, &st) != 0) {
-    return serve_error(req, 404, "path not found");
-  }
-  int recursive = websrv_get_query_arg(req, "recursive", recursive_s, sizeof(recursive_s)) &&
-                  (strcmp(recursive_s, "0") != 0 && strcasecmp(recursive_s, "false") != 0);
-
-  if(recursive && S_ISDIR(st.st_mode)) {
-    rc = chmod_recursive_dir(resolved, mode);
-  } else {
-    rc = bfpilot_path_chmod(resolved, mode);
-  }
-  if(rc != 0) {
-    snprintf(body, sizeof(body),
-             "{\"ok\":false,\"error\":\"chmod failed\",\"errno\":%d}", -rc);
-    return websrv_send_text(req->fd, rc == -EBUSY ? 409 : 500, "application/json", body);
-  }
-  if(lstat(resolved, &st) != 0) {
-    return serve_error(req, 500, "chmod ok but stat failed");
-  }
-  snprintf(body, sizeof(body),
-           "{\"ok\":true,\"path_ok\":true,\"mode\":%o,\"mode_bits\":%u}",
-           (unsigned)(st.st_mode & 07777), (unsigned)(st.st_mode & 07777));
-  return websrv_send_text(req->fd, 200, "application/json", body);
+  websrv_get_query_arg(req, "recursive", recursive, sizeof(recursive));
+  return chmod_values(req, path, mode, recursive, "");
 }
 
 static int
@@ -4773,36 +4787,13 @@ transfer_action_post_request(const http_request_t *req, const char *url,
       free(body);
       return serve_error(req, 400, "missing path or mode");
     }
-    mode_t mode = 0;
-    if(bfpilot_parse_mode_octal(mode_s, &mode) != 0) {
-      free(body);
-      return serve_error(req, 400, "bad mode (use octal like 444 or 755)");
-    }
-    char resolved[1024];
-    if(path_for_list(path, resolved, sizeof(resolved)) != 0) {
-      free(body);
-      return serve_error(req, 404, "path not found");
-    }
-    int recursive = form_get_arg(body, "recursive", recursive_text, sizeof(recursive_text)) &&
-                    strcmp(recursive_text, "0") != 0;
-    struct stat st;
-    if(lstat(resolved, &st) != 0) {
-      free(body);
-      return serve_error(req, 404, "path not found");
-    }
-    if(recursive && S_ISDIR(st.st_mode)) {
-      rc = chmod_recursive_dir(resolved, mode);
-    } else {
-      rc = bfpilot_path_chmod(resolved, mode);
-    }
-    if(rc != 0) {
-      char resp[256];
-      snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"chmod failed\",\"errno\":%d}", -rc);
-      free(body);
-      return websrv_send_text(req->fd, rc == -EBUSY ? 409 : 500, "application/json", resp);
-    }
+    recursive_text[0] = 0;
+    form_get_arg(body, "recursive", recursive_text, sizeof(recursive_text));
+    char id[sizeof(chmod_id)] = "";
+    form_get_arg(body, "chmodId", id, sizeof(id));
+    rc = chmod_values(req, path, mode_s, recursive_text, id);
     free(body);
-    return websrv_send_text(req->fd, 200, "application/json", "{\"ok\":true}");
+    return rc;
   } else if(!strcmp(url, "/api/fs/launch") ||
              !strcmp(url, "/api/fs/launch-elf") ||
              !strcmp(url, "/api/launch-elf")) {
@@ -6242,6 +6233,13 @@ fail:
 
 static int
 cancel_handler(const http_request_t *req) {
+  char id[sizeof(chmod_id)] = "";
+  if(websrv_get_query_arg(req, "chmodId", id, sizeof(id))) {
+    pthread_mutex_lock(&g_job.lock);
+    if(id[0] && !strcmp(id, chmod_id)) atomic_store(&g_job.cancel, 1);
+    pthread_mutex_unlock(&g_job.lock);
+    return status_handler(req);
+  }
 #if BFPILOT_ENABLE_INTEGRATED_ARCHIVE
   int batch_rc = bfpilot_archive_batch_cancel();
   if(batch_rc) return serve_error(req, 500, "archive batch cancellation could not be journaled; current extraction asked to stop");
@@ -6654,12 +6652,27 @@ transfer_upload_check_request(const http_request_t *req, const char *initial_dat
 }
 
 
-/* 0 when the upload may be published at this path. */
+/* An overwrite approval applies to the file present when this upload began.
+ * A zero mode records a missing target (including a not-yet-created parent). */
 static int
-upload_target_check(const char *path, int overwrite) {
-  struct stat st;
-  if(lstat(path, &st) != 0) return errno == ENOENT || errno == ENOTDIR ? 0 : -errno;
-  return overwrite && S_ISREG(st.st_mode) ? 0 : -EEXIST;
+upload_target_check(const char *path, int overwrite, struct stat *target) {
+  if(lstat(path, target) != 0) {
+    if(errno != ENOENT && errno != ENOTDIR) return -errno;
+    target->st_mode = 0;
+    return 0;
+  }
+  return overwrite && S_ISREG(target->st_mode) ? 0 : -EEXIST;
+}
+
+static int
+upload_target_recheck(const char *path, const struct stat *target) {
+  struct stat now;
+  if(lstat(path, &now) != 0) {
+    if(errno != ENOENT) return -errno;
+    return target->st_mode ? -EAGAIN : 0;
+  }
+  if(!target->st_mode) return -EEXIST;
+  return remote_identity(target, &now, 1) ? 0 : -EAGAIN;
 }
 
 
@@ -6680,7 +6693,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     return serve_error(req, 400, "invalid upload ID");
   }
   if(upload_resume_args(req, &resume) ||
-     ((resume.keep || resume.discard) && (!*upload_id ||
+     (resume.keep && (!*upload_id ||
        !websrv_get_query_arg(req, "path", dest, sizeof(dest)) || bfpilot_io_virtual_path(dest)))) {
     websrv_conn_set_keep_alive(0);
     return serve_error(req, 400, "Invalid upload continuation");
@@ -6782,7 +6795,7 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     return serve_error(req, 413, "upload is too large");
   }
   if(upload_resume_lookup(&resume, final_path, content_size) ||
-     ((resume.keep || resume.discard) && content_size + resume.offset < UPLOAD_RESUME_MIN)) {
+     (resume.keep && content_size + resume.offset < UPLOAD_RESUME_MIN)) {
     websrv_conn_set_keep_alive(0);
     return serve_error(req, 409, "Saved upload unavailable. Start over.");
   }
@@ -6796,7 +6809,8 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   if(bfpilot_io_virtual_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,
                                   initial_size, content_size, unique_ftp, named_ftp, revision, overwrite);
-  int target_rc = upload_target_check(final_path, overwrite);
+  struct stat original_target;
+  int target_rc = upload_target_check(final_path, overwrite, &original_target);
   if(target_rc) {
     const char *message = target_rc == -EEXIST ? "destination already exists" : strerror(-target_rc);
     upload_receipt_finish(upload_id, UPLOAD_FAILED, message);
@@ -7068,11 +7082,12 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     snprintf(err, sizeof(err), "upload cancelled");
   }
   if(!failed) {
-    target_rc = upload_target_check(final_path, overwrite);
+    target_rc = upload_target_recheck(final_path, &original_target);
     if(target_rc) {
       failed = 1;
       failure_errno = -target_rc;
-      snprintf(err, sizeof(err), "%s", target_rc == -EEXIST ? "destination already exists" : strerror(-target_rc));
+      snprintf(err, sizeof(err), "%s", target_rc == -EEXIST ? "destination already exists" :
+               target_rc == -EAGAIN ? "upload destination changed during transfer" : strerror(-target_rc));
     }
   }
   if(!failed && rename(staging_path, final_path) != 0) {
@@ -7125,7 +7140,8 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
     }
     local_upload_fail(upload_id, staging_path, saved_errno, err, sizeof(err));
     errno = saved_errno;
-    return serve_error(req, saved_errno == ENOSPC ? 507 : saved_errno == EEXIST ? 409 : 500, err);
+    return serve_error(req, saved_errno == ENOSPC ? 507 :
+                       (saved_errno == EEXIST || target_rc == -EAGAIN) ? 409 : 500, err);
   }
   atomic_store(&g_job.done_files, 1);
   bfpilot_search_mark_stale("upload");

@@ -66,6 +66,16 @@ The tests run on Linux or WSL and need no console:
 | `bash scripts/host/build_host.sh` | Builds the server for Linux with a simulated PS5 |
 | `bash scripts/host/run_extras_suite.sh` | Runs that server and tests its API (root, own temporary folder) |
 | `python scripts/host/ui_language.py` | Language switching, right-to-left layout and dialog sizing in Chrome |
+| `python3 scripts/host/test_permissions.py` | Linux walker, locked files, skipped links, depth and cancellation. Run as an ordinary user. |
+| `python scripts/host/ui_permissions_dialog.py` | All permission checkboxes, layout, translated failures and multi-selection in Chrome with simulated replies |
+| `python scripts/host/ui_pending_actions.py` | Delayed editor, path, search, log and setting actions with simulated replies |
+| `python scripts/host/ui_permissions.py` | Real form submissions and readback of nested modes on a disposable host server |
+| `python scripts/host/ui_file_workflow.py` | Real browser folder uploads, TAR and separate downloads, clipboard, editor and deletion on the same kind of server |
+
+For the last two tests set `BFPILOT_URL` to the isolated host URL with a trailing slash.
+Use a fresh fixture, Clipboard mode, English and no other jobs. The permission
+API test in the extras suite also compares GET and POST with the files on disk.
+
 
 `build_host.sh` needs a curl folder built with `build_net_curl.sh host … --tls …`;
 pass its `install` folder as `BFPILOT_HOST_TLS_PREFIX`. The API suite needs

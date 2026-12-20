@@ -1250,6 +1250,21 @@
       flex-direction: column;
     }
 
+    #chmod-overlay .modal-card { max-height: 100%; min-width: 0; }
+    #chmod-controls { min-height: 0; overflow: auto; }
+    #chmod-overlay .modal-card > div:not(#chmod-controls) { flex-shrink: 0; flex-wrap: wrap; }
+    #chmod-overlay button { white-space: normal; overflow-wrap: anywhere; }
+    #chmod-overlay .chmod-preset { min-width: 72px; }
+    #chmod-recursive-wrap { min-height: 34px; color: #c2cfdb; }
+    #chmod-recursive { width: 20px; height: 20px; flex-shrink: 0; }
+    #chmod-progress { overflow-wrap: anywhere; }
+    @media (max-height: 430px), (max-width: 480px) {
+      #chmod-overlay .modal-card { overflow-y: auto !important; }
+      #chmod-controls { flex-shrink: 0; overflow: visible; }
+      #chmod-overlay .modal-card > div { padding: 10px !important; }
+      #chmod-overlay .modal-card > div:last-child { position: sticky; bottom: 0; }
+    }
+
     .mode-clickable {
       cursor: pointer;
       text-decoration: underline;
@@ -1764,13 +1779,13 @@
   </div>
 
   <!-- CHMOD Permissions Dialog -->
-  <div id="chmod-overlay" class="modal-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; align-items: center; justify-content: center; padding: calc(20px * var(--ts)); box-sizing: border-box;">
+  <div id="chmod-overlay" role="dialog" aria-modal="true" aria-labelledby="chmod-title" class="modal-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; align-items: center; justify-content: center; padding: calc(20px * var(--ts)); box-sizing: border-box;">
     <div class="modal-card" style="background: #0d131a; border: 1px solid #293645; border-radius: 10px; width: 100%; max-width: calc(480px * var(--ts)); display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 16px 40px rgba(0,0,0,0.7);">
       <div style="display: flex; justify-content: space-between; align-items: center; background: #111822; padding: calc(14px * var(--ts)) calc(18px * var(--ts)); border-bottom: 1px solid #232e39;">
-        <h3 style="margin: 0; font-size: calc(16px * var(--ts)); font-weight: 600; color: #fff;">File Permissions (chmod)</h3>
+        <h3 id="chmod-title" style="margin: 0; font-size: calc(16px * var(--ts)); font-weight: 600; color: #fff;">File Permissions (chmod)</h3>
         <button id="chmod-modal-close" class="button danger" style="padding: calc(4px * var(--ts)) calc(10px * var(--ts)); min-height: calc(28px * var(--ts));">Close</button>
       </div>
-      <div style="padding: calc(18px * var(--ts)); display: flex; flex-direction: column; gap: calc(16px * var(--ts));">
+      <div id="chmod-controls" style="padding: calc(18px * var(--ts)); display: flex; flex-direction: column; gap: calc(16px * var(--ts));">
         <div id="chmod-modal-target" style="font-size: calc(13px * var(--ts)); color: #8593a1; font-family: Consolas, monospace; word-break: break-all; background: #101720; padding: calc(8px * var(--ts)) calc(12px * var(--ts)); border-radius: 6px; border: 1px solid #1f2a36;">--</div>
 
         <table style="width: 100%; border-collapse: collapse; text-align: center; font-size: calc(13px * var(--ts));">
@@ -1807,7 +1822,7 @@
         <div style="display: flex; align-items: center; justify-content: space-between; background: #101720; padding: calc(10px * var(--ts)) calc(14px * var(--ts)); border-radius: 6px; border: 1px solid #1f2a36;">
           <span style="font-weight: 600; color: #e3e8ed; font-size: calc(13px * var(--ts));">Octal Mode:</span>
           <div style="display: flex; gap: calc(8px * var(--ts)); align-items: center;">
-            <input type="text" id="chmod-octal" aria-label="Octal Mode:" value="0755" maxlength="4" style="width: calc(70px * var(--ts)); font-family: Consolas, monospace; font-size: calc(16px * var(--ts)); font-weight: bold; text-align: center; background: #090d12; border: 1px solid #3b4d60; border-radius: 4px; color: #5ee0aa; padding: calc(4px * var(--ts));">
+            <input type="text" id="chmod-octal" dir="ltr" inputmode="numeric" aria-label="Octal Mode:" value="0755" maxlength="5" style="width: calc(70px * var(--ts)); font-family: Consolas, monospace; font-size: calc(16px * var(--ts)); font-weight: bold; text-align: center; background: #090d12; border: 1px solid #3b4d60; border-radius: 4px; color: #5ee0aa; padding: calc(4px * var(--ts));">
           </div>
         </div>
 
@@ -1818,13 +1833,14 @@
           <button type="button" class="button chmod-preset" data-mode="0444" style="flex: 1; font-size: calc(12px * var(--ts)); min-height: calc(28px * var(--ts));">0444 R/O</button>
         </div>
 
-        <label id="chmod-recursive-wrap" style="display: flex; align-items: center; gap: calc(8px * var(--ts)); font-size: calc(13px * var(--ts)); color: #8593a1; cursor: pointer;">
+        <label id="chmod-recursive-wrap" style="display: flex; align-items: center; gap: calc(8px * var(--ts)); font-size: calc(14px * var(--ts)); cursor: pointer;">
           <input type="checkbox" id="chmod-recursive" style="cursor: pointer;">
           <span>Apply recursively to all subdirectories & files</span>
         </label>
       </div>
 
       <div style="display: flex; justify-content: flex-end; gap: calc(10px * var(--ts)); padding: calc(14px * var(--ts)) calc(18px * var(--ts)); background: #111822; border-top: 1px solid #232e39;">
+        <span id="chmod-progress" role="status" hidden style="flex:1 1 100%"></span>
         <button id="chmod-modal-cancel" class="button" style="min-height: calc(36px * var(--ts));">Cancel</button>
         <button id="chmod-modal-apply" class="button primary" style="min-height: calc(36px * var(--ts));">Apply Permissions</button>
       </div>
@@ -2100,6 +2116,11 @@
       const input = el('path');
       input.value = cleanPath(path);
       input.title = displayFsText(input.value);
+      scrollPathToEnd();
+    }
+
+    function scrollPathToEnd() {
+      const input = el('path');
       requestAnimationFrame(() => {
         if (document.activeElement !== input) input.scrollLeft = input.scrollWidth;
       });
@@ -2224,6 +2245,8 @@
         const data = await response.json().catch(() => ({}));
         if (!response.ok || data.ok === false) {
           const error = new Error(data.error || ('HTTP ' + response.status));
+          if (Number.isSafeInteger(data.verified)) error.verified = data.verified;
+          if (Number.isSafeInteger(data.skipped)) error.skipped = data.skipped;
           if (typeof data.stage === 'string') error.stage = data.stage;
           if (typeof data.currentPath === 'string') error.currentPath = data.currentPath;
           if (Array.isArray(data.conflicts)) error.conflicts = data.conflicts;
@@ -2291,7 +2314,7 @@
 
     function formatMode(mode) {
       if (!Number.isFinite(Number(mode))) return '';
-      return '0' + (Number(mode) & 0xfff).toString(8).padStart(3, '0');
+      return (Number(mode) & 0xfff).toString(8).padStart(4, '0');
     }
 
     function loadSortPreference() {
@@ -3436,7 +3459,7 @@
       el('install-pkg').textContent = pkgCount > 1 ? formatText('Install ') + pkgCount + formatText(' PKGs') : formatText('Install PKG');
       const onePkg = one && !one.dir && isPkgName(one.name);
       setContextAction('pkg-info', Boolean(onePkg && operable && !one.link));
-      el('chmod').disabled = ntfsImage || entries.length === 0 || entries.some(entry => entry.remote);
+      el('chmod').disabled = ntfsImage || entries.length === 0 || entries.some(entry => entry.remote || entry.link);
       setContextAction('extract', writable && entries.every(entry => !entry.dir && isArchiveName(entry.name)));
       setContextAction('delete', writable || (operable && entries.every(entry =>
         entry.dir ? state.networkActions.deleteFolder : state.networkActions.deleteFile)));
@@ -3580,7 +3603,7 @@
       const modeCol = row.querySelector('.mode');
       modeCol.textContent = parent ? '' : entryPermissions(entry, true);
       if (!parent && entry.remote) modeCol.title = entryPermissions(entry);
-      if (!parent && !entry.remote && entry.mode !== undefined && state.networkProtocol !== 'ntfs') {
+      if (!parent && !entry.remote && !entry.link && entry.mode !== undefined && state.networkProtocol !== 'ntfs') {
         modeCol.classList.add('mode-clickable');
         modeCol.title = formatText('Click to edit permissions');
       }
@@ -3594,7 +3617,7 @@
         if ((parent || event.target.closest('.mode-clickable')) && pathNavigationBlocked()) return;
         if (event.target.closest('.mode-clickable')) {
           event.stopPropagation();
-          openChmodModal([entry]);
+          openChmodModal(state.selected.has(key) ? selectedEntries() : [entry]);
           return;
         }
         if (itemIndex !== undefined) {
@@ -3875,7 +3898,13 @@
       }
     }
 
+    let searchRequest = 0;
     async function runSearch() {
+      if (state.loadingPath) {
+        toast(formatText('Finish or cancel the active task first'), 'err');
+        return;
+      }
+      const request = ++searchRequest;
       const query = el('search-query').value.trim();
       if (!query) {
         state.search.active = false;
@@ -3887,6 +3916,7 @@
       try {
         const data = await api('/api/fs/search?q=' + encodeURIComponent(query) +
           '&limit=500&scope=path');
+        if (request !== searchRequest) return;
         state.search.active = true;
         state.search.query = query;
         state.search.root = data.indexedRoot || data.root || state.search.root || 'all';
@@ -3903,6 +3933,7 @@
           suffix + formatText(' matches | ') + Number(data.elapsedMs || 0).toFixed(0) + 'ms' +
           (data.stale ? formatText(' | stale') : '');
       } catch (err) {
+        if (request !== searchRequest) return;
         state.entries = [];
         state.search.active = true;
         drawList();
@@ -3936,6 +3967,8 @@
     async function loadDirectory(path, options) {
       options = options || {};
       if (state.loadingPath) return false;
+      // Clear, Refresh and navigation all supersede outstanding search results.
+      searchRequest++;
       const previousPath = state.path;
       const previousEntries = state.entries;
       const previousSelection = new Set(state.selected);
@@ -5851,19 +5884,16 @@
      * ========================================================================= */
     let chmodCurrentEntries = [];
 
-    function parseOctalDigits(oct) {
-      let s = String(oct || '').trim();
-      if (s.length === 3) s = '0' + s;
-      if (s.length !== 4) s = '0755';
-      const u = parseInt(s[1], 8) || 0;
-      const g = parseInt(s[2], 8) || 0;
-      const o = parseInt(s[3], 8) || 0;
-      return { u, g, o, full: s };
-    }
-
-    function updateChmodCheckboxes(oct) {
-      const { u, g, o, full } = parseOctalDigits(oct);
-      el('chmod-octal').value = full;
+    let chmodActive = null;
+    let chmodReturnFocus = null;
+    function updateChmodCheckboxes(oct, typing = false) {
+      const field = el('chmod-octal');
+      if (!typing) field.value = oct;
+      const valid = /^[0-7]{3,4}$/.test(oct);
+      field.setAttribute('aria-invalid', String(!valid));
+      el('chmod-modal-apply').disabled = !valid || Boolean(chmodActive);
+      if (!valid) return;
+      const [u, g, o] = oct.slice(-3).split('').map(Number);
       el('chmod-ur').checked = !!(u & 4);
       el('chmod-uw').checked = !!(u & 2);
       el('chmod-ux').checked = !!(u & 1);
@@ -5887,61 +5917,97 @@
         toast(formatText('Select files or folders first'), 'err');
         return;
       }
-      chmodCurrentEntries = entries;
-      const targetEl = el('chmod-modal-target');
-      if (entries.length === 1) {
-        targetEl.textContent = displayFsText(entryPath(entries[0]));
-        let mode = entries[0].mode !== undefined ? (entries[0].mode & 0777) : 0755;
-        let modeStr = '0' + mode.toString(8);
-        updateChmodCheckboxes(modeStr);
-      } else {
-        targetEl.textContent = entries.length + formatText(' items selected');
-        updateChmodCheckboxes('0755');
-      }
-
-      const hasDir = entries.some(e => e.dir);
-      el('chmod-recursive-wrap').style.display = hasDir ? 'flex' : 'none';
+      if (chmodActive || entries.some(entry => entry.link || entry.remote) || state.networkProtocol === 'ntfs')
+        return toast(formatText('This item does not support these permissions'), 'err');
+      chmodReturnFocus = document.activeElement;
+      chmodCurrentEntries = entries.map(entry => ({path:entryPath(entry), dir:entry.dir}));
+      el('chmod-modal-target').dir = entries.length === 1 ? 'ltr' : document.documentElement.dir;
+      el('chmod-modal-target').textContent = entries.length === 1
+        ? displayFsText(chmodCurrentEntries[0].path) : entries.length + formatText(' items selected');
+      const mode = entries.length === 1 && entries[0].mode !== undefined ? entries[0].mode & 0xfff : 0o755;
+      updateChmodCheckboxes(mode.toString(8).padStart(4, '0'));
+      el('chmod-recursive-wrap').style.display = entries.some(e => e.dir) ? 'flex' : 'none';
       el('chmod-recursive').checked = false;
+      el('chmod-progress').hidden = true;
       el('chmod-overlay').style.display = 'flex';
+      el('chmod-controls').scrollTop = 0;
+      el('chmod-overlay').querySelector('.modal-card').scrollTop = 0;
+      el('chmod-modal-close').focus();
     }
 
     function closeChmodModal() {
+      if (chmodActive) return;
       el('chmod-overlay').style.display = 'none';
       chmodCurrentEntries = [];
+      if (chmodReturnFocus && chmodReturnFocus.isConnected) chmodReturnFocus.focus();
+      chmodReturnFocus = null;
+    }
+
+    async function cancelChmod() {
+      if (!chmodActive) return closeChmodModal();
+      chmodActive.stop = true;
+      el('chmod-modal-cancel').disabled = true;
+      try { await api('/api/fs/job/cancel?chmodId=' + chmodActive.id); }
+      catch (err) { toast(translateMessage(err.message), 'err'); }
     }
 
     async function applyChmodModal() {
-      const mode = el('chmod-octal').value.trim();
-      if (!/^[0-7]{3,4}$/.test(mode)) {
-        toast(formatText('Bad mode (use 0755, 0777, 0644, 0444...)'), 'err');
-        return;
-      }
-      const recursive = el('chmod-recursive').checked ? '1' : '0';
-      const applyBtn = el('chmod-modal-apply');
-      applyBtn.disabled = true;
-      applyBtn.textContent = formatText('Applying...');
-
-      let ok = 0;
-      let fail = 0;
-      state.pageQueue = chmodCurrentEntries.length > 1;
-      for (const entry of chmodCurrentEntries) {
+      if (chmodActive || !chmodCurrentEntries.length) return;
+      const mode = el('chmod-octal').value;
+      if (!/^[0-7]{3,4}$/.test(mode)) return;
+      const recursive = el('chmod-recursive').checked;
+      const entries = chmodCurrentEntries;
+      const active = {id:Date.now().toString(36) + Math.random().toString(36).slice(2), stop:false};
+      chmodActive = active;
+      const apply = el('chmod-modal-apply');
+      const progress = el('chmod-progress');
+      const controls = el('chmod-controls').querySelectorAll('button,input');
+      controls.forEach(control => { control.disabled = true; });
+      el('chmod-modal-close').disabled = apply.disabled = true;
+      el('chmod-modal-cancel').focus();
+      apply.textContent = formatText('Applying...');
+      progress.hidden = false;
+      state.pageQueue = true;
+      let verified = 0, skipped = 0, failure = '', current = '';
+      const summary = count => formatText('Verified {count} · Skipped {skipped}', {count, skipped});
+      let polling = false;
+      const timer = setInterval(async () => {
+        if (polling) return;
+        polling = true;
         try {
-          const res = await api(
-            '/api/fs/chmod?path=' + encodeURIComponent(entryPath(entry)) +
-            '&mode=' + encodeURIComponent(mode) +
-            '&recursive=' + recursive
-          );
-          if (res && res.ok) ok++;
-          else fail++;
-        } catch (err) {
-          fail++;
+          const job = await readTransferStatus();
+          if (chmodActive === active && job.busy && job.verb === 'chmod' && job.current === current)
+            progress.textContent = summary(verified + Number(job.doneFiles || 0));
+        } catch (e) { /* The original request reports the final result. */ }
+        finally { polling = false; }
+      }, 600);
+      try {
+        for (const entry of entries) {
+          if (active.stop) { failure = formatText('Cancelled'); break; }
+          current = entry.path;
+          progress.textContent = summary(verified);
+          const result = await postForm('/api/fs/chmod', {
+            path:current, mode, recursive:recursive && entry.dir ? '1' : '0', chmodId:active.id
+          });
+          if (!result.ok || !Number.isSafeInteger(result.verified))
+            throw new Error(formatText('Refresh and check permissions'));
+          verified += result.verified;
+          skipped += result.skipped || 0;
         }
+      } catch (err) {
+        verified += err.verified || 0;
+        skipped += err.skipped || 0;
+        failure = displayFsText(current) + ' — ' + translateMessage(err.message);
+      } finally {
+        clearInterval(timer);
+        chmodActive = null;
+        state.pageQueue = false;
+        controls.forEach(control => { control.disabled = false; });
+        el('chmod-modal-close').disabled = el('chmod-modal-cancel').disabled = apply.disabled = false;
+        apply.textContent = formatText('Apply Permissions');
+        closeChmodModal();
       }
-      state.pageQueue = false;
-      applyBtn.disabled = false;
-      applyBtn.textContent = formatText('Apply Permissions');
-      closeChmodModal();
-      toast('chmod ' + mode + ': ' + ok + formatText(' ok') + (fail ? (', ' + fail + formatText(' failed')) : ''));
+      toast((failure ? failure + ' · ' : mode + ' · ') + summary(verified), failure ? 'err' : 'ok');
       await refreshCurrentView();
     }
 
@@ -5959,6 +6025,8 @@
       el('editor-textarea').disabled = true;
       el('editor-textarea').readOnly = readOnly;
       el('editor-save').disabled = true;
+      el('editor-save').textContent = formatText('Save');
+      el('editor-close').disabled = false;
       el('editor-save').title = '';
       el('editor-title').textContent = formatText('Loading: ') + baseName(path);
       el('editor-overlay').style.display = 'flex';
@@ -6011,6 +6079,7 @@
       el('editor-save').disabled = true;
       el('editor-save').textContent = formatText('Saving...');
       el('editor-close').disabled = true;
+      el('editor-textarea').readOnly = true;
 
       let received = false;
       try {
@@ -6050,6 +6119,7 @@
         }
       } finally {
         if (request === editorRequest) {
+          el('editor-textarea').readOnly = false;
           el('editor-save').disabled = !editorVersion;
           el('editor-save').textContent = formatText('Save');
           el('editor-close').disabled = false;
@@ -6473,8 +6543,24 @@
 
       // Log viewer setup
       let logTimer = null;
+      let logRequest = 0;
+      let clearingLogs = false;
+      function closeLogs() {
+        el('log-overlay').style.display = 'none';
+        clearTimeout(logTimer);
+        logRequest++;
+      }
 
       async function fetchLogs() {
+        if (el('log-overlay').style.display !== 'flex') return;
+        clearTimeout(logTimer);
+        const request = ++logRequest;
+        await readLogs(request);
+        // A slow response must not overlap the next poll or restart a closed view.
+        if (request === logRequest) logTimer = setTimeout(fetchLogs, 2000);
+      }
+
+      async function readLogs(request) {
         const select = el('log-select');
         if (!select) return;
         const value = select.value;
@@ -6486,6 +6572,7 @@
             const r = await fetch('/api/diag/logs?fmt=text&tail=300');
             if (!r.ok) throw new Error('HTTP ' + r.status);
             let t = await r.text();
+            if (request !== logRequest) return;
             const filter = el('log-filter') ? el('log-filter').value.trim().toLowerCase() : '';
             if (filter) {
               t = t.split('\n').filter(line => line.toLowerCase().includes(filter)).join('\n');
@@ -6494,7 +6581,7 @@
             lc.textContent = t || formatText('Live log buffer is empty.');
             if (autoScroll) lc.scrollTop = lc.scrollHeight;
           } catch (err) {
-            lc.textContent = formatText('Error reading live logs: ') + translateMessage(err.message);
+            if (request === logRequest) lc.textContent = formatText('Error reading live logs: ') + translateMessage(err.message);
           }
           return;
         }
@@ -6504,6 +6591,7 @@
             const r = await fetch('/fs/system_data/priv/error/history?fmt=json');
             if (!r.ok) throw new Error('HTTP ' + r.status);
             const entries = await r.json();
+            if (request !== logRequest) return;
             
             // Sort by mtime descending (newest first)
             entries.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
@@ -6516,6 +6604,7 @@
             
             let combinedText = '';
             for (const item of latest) {
+              if (request !== logRequest) return;
               const filePath = `/system_data/priv/error/history/${item.name}`;
               try {
                 const fr = await fetch('/fs' + filePath);
@@ -6546,9 +6635,9 @@
             if (filter && combinedText) {
               combinedText = combinedText.split('\n').filter(l => l.toLowerCase().includes(filter)).join('\n');
             }
-            lc.textContent = combinedText || formatText('Failed to parse error history.');
+            if (request === logRequest) lc.textContent = combinedText || formatText('Failed to parse error history.');
           } catch (err) {
-            lc.textContent = formatText('Error loading error history: ') + translateMessage(err.message);
+            if (request === logRequest) lc.textContent = formatText('Error loading error history: ') + translateMessage(err.message);
           }
           return;
         }
@@ -6565,6 +6654,7 @@
           const r = await fetch('/fs' + path + '?tail=100000');
           if (!r.ok) throw new Error('HTTP ' + r.status);
           let t = await r.text();
+          if (request !== logRequest) return;
           const filter = el('log-filter') ? el('log-filter').value.trim().toLowerCase() : '';
           if (filter && t) {
             t = t.split('\n').filter(l => l.toLowerCase().includes(filter)).join('\n');
@@ -6573,32 +6663,32 @@
           lc.textContent = t || formatText('No logs found.');
           if (autoScroll) lc.scrollTop = lc.scrollHeight;
         } catch (err) {
-          lc.textContent = formatText('Error loading log: ') + translateMessage(err.message);
+          if (request === logRequest) lc.textContent = formatText('Error loading log: ') + translateMessage(err.message);
         }
       }
 
       el('view-logs').addEventListener('click', () => {
         el('log-overlay').style.display = 'flex';
         fetchLogs();
-        if (logTimer) clearInterval(logTimer);
-        logTimer = setInterval(fetchLogs, 2000);
       });
 
-      el('log-close').addEventListener('click', () => {
-        el('log-overlay').style.display = 'none';
-        if (logTimer) { clearInterval(logTimer); logTimer = null; }
-      });
+      el('log-close').addEventListener('click', closeLogs);
 
       el('log-clear').addEventListener('click', async () => {
-        const value = el('log-select') ? el('log-select').value : '';
-        if (value === 'live') {
-          try {
-            await fetch('/api/diag/logs?clear=1', PAGE);
-          } catch(e) {}
+        if (clearingLogs || el('log-select').value !== 'live') return;
+        clearingLogs = true;
+        el('log-clear').disabled = true;
+        try {
+          const result = await api('/api/diag/logs?clear=1');
+          if (result.cleared !== true) throw new Error(translateMessage('failed'));
+          toast(formatText('Cleared.'), 'ok');
+          if (el('log-select').value === 'live') fetchLogs();
+        } catch (e) {
+          toast(formatText('Clear') + ': ' + translateMessage(e.message), 'err');
+        } finally {
+          clearingLogs = false;
+          el('log-clear').disabled = el('log-select').value !== 'live';
         }
-        const lc = el('log-content');
-        if (lc) lc.textContent = formatText('Cleared.');
-        fetchLogs();
       });
 
       if (el('log-filter')) {
@@ -6608,6 +6698,7 @@
       }
 
       el('log-select').addEventListener('change', () => {
+        el('log-clear').disabled = clearingLogs || el('log-select').value !== 'live';
         const lc = el('log-content');
         if (lc) lc.textContent = formatText('Loading...');
         fetchLogs();
@@ -6688,7 +6779,7 @@
           } else if (el('editor-overlay').style.display === 'flex') {
             closeEditor();
           } else if (el('log-overlay') && el('log-overlay').style.display === 'flex') {
-            el('log-overlay').style.display = 'none';
+            closeLogs();
           } else if (el('pkg-overlay') && el('pkg-overlay').style.display === 'flex') {
             closePkgModal();
           } else if (el('chmod-overlay') && el('chmod-overlay').style.display === 'flex') {
@@ -6700,7 +6791,7 @@
         if (event.key === 'Enter') refresh();
       });
       el('path').addEventListener('blur', () => setPathInput(el('path').value));
-      window.addEventListener('resize', () => setPathInput(state.path));
+      window.addEventListener('resize', scrollPathToEnd);
       window.addEventListener('popstate', async (event) => {
         if (!state.historyReady) return;
         if (state.rewindingHistory) {
@@ -6857,16 +6948,25 @@
         if (pkgModalCurrentPath) window.open(fileUrl(pkgModalCurrentPath), '_blank');
       });
 
+      el('chmod-overlay').addEventListener('keydown', event => {
+        if (event.key !== 'Tab') return;
+        const buttons = Array.from(el('chmod-overlay').querySelectorAll('button,input'))
+          .filter(node => !node.disabled && node.offsetWidth);
+        if (!buttons.length) return;
+        event.preventDefault();
+        const index = buttons.indexOf(document.activeElement);
+        buttons[(index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+      });
       el('chmod-modal-close').addEventListener('click', closeChmodModal);
-      el('chmod-modal-cancel').addEventListener('click', closeChmodModal);
+      el('chmod-modal-cancel').addEventListener('click', cancelChmod);
       el('chmod-modal-apply').addEventListener('click', applyChmodModal);
       ['chmod-ur','chmod-uw','chmod-ux','chmod-gr','chmod-gw','chmod-gx','chmod-or','chmod-ow','chmod-ox'].forEach(id => {
         el(id).addEventListener('change', () => {
-          el('chmod-octal').value = calculateChmodOctal();
+          updateChmodCheckboxes(calculateChmodOctal());
         });
       });
       el('chmod-octal').addEventListener('input', () => {
-        updateChmodCheckboxes(el('chmod-octal').value);
+        updateChmodCheckboxes(el('chmod-octal').value, true);
       });
       document.querySelectorAll('.chmod-preset').forEach(btn => {
         btn.addEventListener('click', () => {

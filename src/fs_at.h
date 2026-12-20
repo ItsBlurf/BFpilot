@@ -7,6 +7,7 @@ extern "C" {
 #endif
 /* POSIX error semantics, including SDK fallbacks that expose raw errno in RAX. */
 int bfpilot_fs_openat(int dir, const char *path, int flags, mode_t mode);
+int bfpilot_fs_chmod_nofollow(int dir, const char *path, mode_t mode);
 int bfpilot_fs_mkdirat(int dir, const char *path, mode_t mode);
 int bfpilot_fs_fstatat(int dir, const char *path, struct stat *st, int flags);
 int bfpilot_fs_unlinkat(int dir, const char *path, int flags);

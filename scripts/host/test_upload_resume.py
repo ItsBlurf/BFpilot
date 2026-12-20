@@ -38,10 +38,10 @@ def upload(n, data, declared=None, **extra):
     return call("/api/fs/upload?" + url.urlencode(dict(urlargs, **extra)), data, declared)
 
 
-def partial(n):
+def partial(n, **extra):
     dest.write_bytes(b"original")
     try:
-        upload(n, prefix, size)
+        upload(n, prefix, size, **extra)
     except (http.client.RemoteDisconnected, ConnectionError):
         pass
     key = f"{n:032x}"
@@ -71,6 +71,66 @@ key, path = partial(104)
 assert upload(105, body, previous=key, partial="restart")[0] == 200
 assert not path.exists() and dest.read_bytes() == body
 print("PASS explicit restart and cleanup")
+key, stale = partial(106)
+new_key, path = partial(107, previous=key, partial="restart")
+assert not stale.exists()
+assert upload(108, body[cut:], previous=new_key, prefix=stamp)[0] == 200
+assert not path.exists() and dest.read_bytes() == body
+print("PASS interrupted restart saves a fresh prefix and resumes from it")
+
+
+def concurrent_save(change):
+    # Another client edits the destination while the POST is still streaming.
+    original = b"original"
+    newer = b"new data"
+    if change == "appear":
+        dest.unlink()
+    else:
+        dest.write_bytes(original)
+    conn = http.client.HTTPConnection(host, 5905, timeout=10)
+    try:
+        query = url.urlencode(dict(path="/data", filename=dest.name, overwrite="1"))
+        conn.putrequest("POST", "/api/fs/upload?" + query)
+        conn.putheader("Content-Length", str(len(block) * 2))
+        conn.endheaders()
+        conn.send(block)
+        for _ in range(100):
+            status = call("/api/fs/job/status")[1]
+            if status["busy"] and status["verb"] == "upload" and status["bytesWritten"]:
+                break
+            time.sleep(.01)
+        else:
+            raise AssertionError("upload did not start")
+        if change == "replace":
+            other = root / "other.bin"
+            other.write_bytes(newer)
+            other.replace(dest)
+        elif change == "delete":
+            dest.unlink()
+        else:
+            dest.write_bytes(newer)
+            if change == "edit":
+                # Keep the same inode and byte length, change the timestamp.
+                os.utime(dest, (1000000000, 1000000000))
+        conn.send(block)
+        reply = conn.getresponse()
+        assert reply.status == 409, (change, reply.status, reply.read())
+        reply.read()
+    finally:
+        conn.close()
+    if change == "delete":
+        assert not dest.exists()
+    else:
+        assert dest.read_bytes() == newer
+
+
+for change in ("replace", "appear", "edit", "delete"):
+    concurrent_save(change)
+dest.write_bytes(b"original")
+status, _ = call("/api/fs/upload?path=/data&filename=resume.bin&overwrite=1", body)
+assert status == 200 and dest.read_bytes() == body
+print("PASS concurrent replacement, creation, edit and deletion preserved, ordinary retry succeeds")
+
 
 def download(headers):
     conn = http.client.HTTPConnection(host, 5905, timeout=20)

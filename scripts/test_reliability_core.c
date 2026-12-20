@@ -24,11 +24,12 @@ int __real_fchmod(int, mode_t);
 struct dirent *__real_readdir(DIR *);
 int __wrap_bfpilot_fs_fstatat(int fd, const char *name, struct stat *st, int flags) {
   int rc=__real_bfpilot_fs_fstatat(fd,name,st,flags);
-  if(rc==0 && injected_fault==1)st->st_dev++;
+  if(rc==0 && injected_fault==1 && !strcmp(name,"child"))st->st_dev++;
   return rc;
 }
 int __wrap_fchmod(int fd, mode_t mode) {
   if(injected_fault==2){errno=EIO;return -1;}
+  if(injected_fault==4)return 0; /* Filesystem ignores chmod. */
   return __real_fchmod(fd,mode);
 }
 struct dirent *__wrap_readdir(DIR *dir) {
@@ -88,22 +89,24 @@ int main(void) {
   char *buffer=NULL;size_t length=0;
   check("empty JSON",bfpilot_diag_dump_logs(&buffer,&length,0,"json",NULL)==0 &&
         !strcmp(buffer,"{\"ok\":true,\"count\":0,\"logs\":[]}") && guard_ok(buffer));free(buffer);
-  strcpy(g_log_ring[0].line,"info: start");strcpy(g_log_ring[1].line,"error: read");
-  strcpy(g_log_ring[2].line,"info: end");g_log_ring_count=3;
+  log_ring_add(&g_log_ring,"info: start",strlen("info: start"));log_ring_add(&g_log_ring,"error: read",strlen("error: read"));
+  log_ring_add(&g_log_ring,"info: end",strlen("info: end"));
   check("filtered actual count",bfpilot_diag_dump_logs(&buffer,&length,3,"json","error")==0 &&
         !strcmp(buffer,"{\"ok\":true,\"count\":1,\"logs\":[\"error: read\"]}") && guard_ok(buffer));free(buffer);
   check("tail before filter",bfpilot_diag_dump_logs(&buffer,&length,1,"json","error")==0 &&
         !strcmp(buffer,"{\"ok\":true,\"count\":0,\"logs\":[]}") && guard_ok(buffer));free(buffer);
-  for(size_t i=0;i<512;i++) {memset(g_log_ring[i].line,1,1023);g_log_ring[i].line[1023]=0;}
-  g_log_ring_count=512;g_log_ring_head=0;
+  bfpilot_diag_clear_logs();
+  char line[1024];memset(line,1,1023);line[1023]=0;
+  for(size_t i=0;i<512;i++) log_ring_add(&g_log_ring,line,1023);
+  check("packed ring capacity",g_log_ring.count==LOG_RING_BYTES/sizeof(line));
   int rc=bfpilot_diag_dump_logs(&buffer,&length,512,"json",NULL);
-  check("worst-case escaping allocation",rc==0 && guard_ok(buffer) && strlen(buffer)==length && length<allocation_capacity && length>3000000 && buffer[length-1]=='}');
+  check("worst-case escaping allocation",rc==0 && guard_ok(buffer) && strlen(buffer)==length && length<allocation_capacity && length>6*1023*g_log_ring.count && length<600*1024 && buffer[length-1]=='}');
   snprintf(path,sizeof(path),"%s/stress.json",root);
   FILE *stress=fopen(path,"wb");
   check("stress JSON written",stress && fwrite(buffer,1,length,stress)==length);
   if(stress)fclose(stress);free(buffer);
   const char mixed[]="quote\" slash\\ tab\t CR\r LF\n";
-  bfpilot_diag_clear_logs();strcpy(g_log_ring[0].line,mixed);g_log_ring_count=1;
+  bfpilot_diag_clear_logs();log_ring_add(&g_log_ring,mixed,strlen(mixed));
   check("all JSON escapes bounded",bfpilot_diag_dump_logs(&buffer,&length,1,"json",NULL)==0 && guard_ok(buffer) && strstr(buffer,"\\u000a") && strstr(buffer,"\\u000d") && strstr(buffer,"\\u0009"));free(buffer);
   package_case(root,"{\"titleName\":\"Caf\\u00e9\"}","Caf\xc3\xa9","BMP Unicode escape");
   package_case(root,"{\"titleName\":\"\\ud83d\\ude80\"}","\xf0\x9f\x9a\x80","surrogate pair");
@@ -140,6 +143,8 @@ int main(void) {
   check("descendant chmod EIO propagated",bfpilot_tree_chmod(dir,0755,NULL,NULL)==-EIO);
   injected_fault=3;
   check("readdir EIO propagated",bfpilot_tree_chmod(dir,0755,NULL,NULL)==-EIO);
+  injected_fault=4;
+  check("ignored mode change detected",bfpilot_tree_chmod(dir,0755,NULL,NULL)==-ENOTSUP);
   injected_fault=0;
 #endif
   check("postorder removes search bits safely",bfpilot_tree_chmod(dir,0600,NULL,NULL)==0);

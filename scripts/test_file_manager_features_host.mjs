@@ -39,7 +39,7 @@ assert(html.includes("fetch('/api/fs/job/cancel', PAGE)") &&
 assert(worker.includes('atomic_store_explicit(&g_init_done') &&
   worker.includes('atomic_load_explicit(&g_init_done'),
   'AppInst initialization state is synchronized across worker threads')
-assert(transfer.includes('apply_fchmod_0777') && transfer.includes('bfpilot_path_chmod'),
+assert(transfer.includes('apply_fchmod_0777') && transfer.includes('bfpilot_chmod_checked'),
   'created/copied files and explicit chmod are supported')
 assert(html.includes('.w-small .shell') && html.includes('virtual-scroller'),
   'responsive and large-directory layouts are present')

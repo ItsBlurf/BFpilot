@@ -115,6 +115,9 @@ def run(view):
                 }""", [lang, size])
                 page.reload()
                 page.wait_for_selector('.file-row:not(.parent) .name')
+                if not page.is_visible('.place-meta'):
+                    page.click('#rail-toggle')
+                    page.wait_for_selector('.place-meta')
                 page.locator('.target-label').click()
                 page.evaluate('document.fonts.ready')
                 failed = page.evaluate(MEASURE, dict(lang=lang, size=size, label=LABEL, folder=FOLDER,

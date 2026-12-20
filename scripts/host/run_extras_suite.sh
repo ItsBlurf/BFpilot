@@ -41,6 +41,7 @@ curl -fsS -m 3 -o /dev/null http://127.0.0.1:5905/api/status
 rc=0
 python3 "$repo/scripts/host/test_api_extras.py" "$work/fix" "$work/fake" "$work/tls" || rc=$?
 python3 "$repo/scripts/host/test_api_more.py" "$work/fix" "$work/fake" || rc=1
+python3 "$repo/scripts/host/test_permission_api.py" "$work/fix" || rc=1
 python3 "$repo/scripts/host/test_fullscreen.py" "$work/fix" "$work/fake" || rc=1
 python3 "$repo/scripts/host/test_batch.py" "$work/fix" || rc=1
 python3 "$repo/scripts/host/test_copy_plan.py" "$work/fix" || rc=1

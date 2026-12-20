@@ -64,7 +64,9 @@ original licenses and notices.
   BFpilot implements discovery independently and uses Slate for NTFS access.
 - **Booskazed** suggested reopening temporary output during sustained exFAT
   writes in [WFM PR #52](https://github.com/owendswang/ps5-web-file-manager/pull/52).
-  WFM v1.17 also inspired transfer continuation. BFpilot implements both independently.
+  WFM v1.17 also inspired transfer continuation and informed the multi-selection
+  and cancellation behavior of the permissions dialog. BFpilot implements these
+  features independently.
 - **Chen, Yi-Cyuan** wrote [js-sha256 0.11.1](https://github.com/emn178/js-sha256/tree/v0.11.1).
   The browser loads the original source for partial upload verification.
   See [MIT license](third_party/js-sha256/LICENSE).

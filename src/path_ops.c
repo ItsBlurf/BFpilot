@@ -146,7 +146,20 @@ bfpilot_path_chmod(const char *path, mode_t mode) {
   struct stat st;
   if(!bfpilot_path_is_safe(path)) return -EINVAL;
   if(bfpilot_lstat(path, &st) != 0) return -errno;
-  if(chmod(path, mode) != 0) return -errno;
+  if(!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return -ENOTSUP;
+#if defined(_WIN32) && !defined(__ORBIS__) && !defined(__PROSPERO__)
+  if(chmod(path, mode)) return -errno;
+#else
+  int fd = open(path, O_NOFOLLOW | O_RDONLY | O_NONBLOCK);
+  if(fd < 0) return -errno;
+  struct stat opened;
+  int rc = 0;
+  if(fstat(fd, &opened)) rc = -errno;
+  else if(opened.st_dev != st.st_dev || opened.st_ino != st.st_ino) rc = -EAGAIN;
+  else if(fchmod(fd, mode)) rc = -errno;
+  if(close(fd) && !rc) rc = -errno;
+  if(rc) return rc;
+#endif
   return 0;
 }
 
