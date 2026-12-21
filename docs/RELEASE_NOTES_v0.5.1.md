@@ -1,4 +1,8 @@
-# BFpilot maintenance update
+# BFpilot 0.5.1
+
+**Tested on PS5 firmware 11.6**
+
+This update fixes recursive permissions and protects your files when two devices use BFpilot at the same time.
 
 ## Permissions
 
@@ -34,4 +38,4 @@ Skipped moves stay on the clipboard. A second transfer can no longer make
 a cancelled one look successful. The editor keeps drafts in focus, and
 payload actions wait for the right list to load or save.
 
-[Full changelog](../CHANGELOG.md)
+[Full changelog](https://github.com/ItsBlurf/BFpilot/blob/v0.5.1/CHANGELOG.md)

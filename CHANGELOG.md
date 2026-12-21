@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.5.1
+
+[Release notes](docs/RELEASE_NOTES_v0.5.1.md)
 
 - Restore private permissions on BFpilot’s empty startup lock if a folder
   permission change made it public. Keep the active instance protected.
