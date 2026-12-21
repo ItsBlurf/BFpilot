@@ -3374,7 +3374,8 @@ mkdir_handler(const http_request_t *req) {
   }
   if(bfpilot_io_virtual_path(path)) {
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(path,&endpoint);
-    if(!rc)rc=bfpilot_io_mkdirs(endpoint,path,0777);bfpilot_io_end(endpoint);
+    if(!rc) rc = bfpilot_io_mkdirs(endpoint,path,0777);
+    bfpilot_io_end(endpoint);
     if(rc)return serve_error(req,500,strerror(-rc));
   } else if(mkdirs(path) != 0) return serve_error(req, 500, strerror(errno));
   bfpilot_search_mark_stale("mkdir");
@@ -3442,7 +3443,8 @@ rename_handler(const http_request_t *req) {
     if(!bfpilot_io_virtual_path(src) || !bfpilot_io_virtual_path(dst))
       return serve_error(req,400,"use Move for transfers between filesystems");
     bfpilot_io_t *endpoint=NULL;int rc=bfpilot_io_endpoint(src,&endpoint);
-    if(!rc)rc=bfpilot_io_rename(endpoint,src,dst,0);bfpilot_io_end(endpoint);
+    if(!rc) rc = bfpilot_io_rename(endpoint,src,dst,0);
+    bfpilot_io_end(endpoint);
     if(rc == -ENOTSUP && bfpilot_io_network_path(src))
       return serve_error(req,409,"This FTP server has no safe rename without overwriting");
     if(rc)return serve_error(req,rc==-EEXIST?409:500,strerror(-rc));
@@ -4956,7 +4958,9 @@ transfer_action_post_request(const http_request_t *req, const char *url,
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     char note[160];
-    snprintf(note, sizeof(note), "sent %s to elfldr", base);
+    if(strlen(base) > sizeof(note) - sizeof("sent  to elfldr"))
+      base = "payload";
+    snprintf(note, sizeof(note), "sent %.144s to elfldr", base);
     bfpilot_notify("BFpilot", note);
     json_buf_t response = {0};
     int response_rc = json_appendf(&response, "{\"ok\":true,\"port\":%d,\"path\":", BFPILOT_ELFLDR_PORT);
@@ -6254,6 +6258,7 @@ int
 transfer_archive_batch_request(const http_request_t *req, const char *initial,
                                 size_t initial_size, size_t content_size) {
 #if !BFPILOT_ENABLE_INTEGRATED_ARCHIVE
+  (void)initial;
   drain_body(req->fd, initial_size, content_size);
   return serve_error(req, 400, "integrated archive support is disabled");
 #else

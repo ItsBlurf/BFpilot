@@ -143,8 +143,24 @@ static int upload_receipts_load(void) {
   if(directory < 0) return -errno;
   struct stat st;
   int rc = fstat(directory, &st) ? -errno : 0;
-  if(!rc && ((st.st_mode & 077) || (st.st_uid != geteuid() && st.st_uid != 0)))
-    rc = -EACCES;
+  if(!rc && st.st_uid != geteuid() && st.st_uid != 0) rc = -EACCES;
+  if(!rc && (st.st_mode & 077)) {
+    /* Old receipts can no longer prove success. Keep them intact and
+       report unknown for earlier IDs. Never resubmit an upload here. */
+    if(close(directory)) return -errno;
+    char parent[1024], saved[96];
+    int n = snprintf(parent, sizeof(parent), "%s", BFPILOT_UPLOAD_RECEIPT_DIR);
+    if(n < 0 || (size_t)n >= sizeof(parent)) return -ENAMETOOLONG;
+    char *leaf = strrchr(parent, '/');
+    if(!leaf || leaf == parent) return -EINVAL;
+    *leaf++ = 0;
+    directory = bfpilot_fs_isolate_store(parent, leaf, saved, sizeof(saved));
+    if(directory < 0) return directory;
+    bfpilot_log("exposed upload receipts retained under %s", saved);
+  }
+  /* A previous failed read may have populated only part of the ring. */
+  for(size_t i = 0; i < UPLOAD_RECEIPT_LIMIT; ++i) free(upload_slots[i].text);
+  memset(upload_slots, 0, sizeof(upload_slots));
   uint64_t latest = 0;
   size_t next = 0;
   for(size_t i = 0; !rc && i < UPLOAD_RECEIPT_LIMIT; ++i) {

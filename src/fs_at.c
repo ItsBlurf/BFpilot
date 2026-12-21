@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #ifdef __PROSPERO__
 #include <sys/syscall.h>
@@ -91,4 +92,58 @@ int bfpilot_fs_linkat(int old_dir, const char *old_path,
 #else
   return linkat(old_dir, old_path, new_dir, new_path, flags);
 #endif
+}
+
+static int same_directory(int dir, const char *name, const struct stat *expected) {
+  struct stat st;
+  if (bfpilot_fs_fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW)) return -errno;
+  return S_ISDIR(st.st_mode) && st.st_dev == expected->st_dev &&
+         st.st_ino == expected->st_ino && st.st_uid == expected->st_uid &&
+         st.st_mode == expected->st_mode ? 0 : -EAGAIN;
+}
+
+/* Never make exposed data trusted by changing its mode. Move the
+   whole directory into a new private container and leave its bytes alone.
+   If interrupted after the rename, normal startup creates an empty store. */
+int bfpilot_fs_isolate_store(const char *parent, const char *leaf, char *saved, size_t capacity) {
+  if (!parent || !saved || !capacity || !leaf || !*leaf || strchr(leaf, '/') ||
+      !strcmp(leaf, ".") || !strcmp(leaf, "..")) return -EINVAL;
+  int dir = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  if (dir < 0) return -errno;
+  struct stat base, old, holder, fresh;
+  int rc = 0, box = -1, next = -1;
+  if (fstat(dir, &base) || bfpilot_fs_fstatat(dir, leaf, &old, AT_SYMLINK_NOFOLLOW)) {
+    rc = -errno; goto done;
+  }
+  if (!S_ISDIR(old.st_mode) || !(old.st_mode & 077) || old.st_dev != base.st_dev ||
+      old.st_uid != geteuid() || base.st_uid != geteuid()) {
+    rc = -EACCES; goto done;
+  }
+  for (unsigned i = 0; i < 32; i++) {
+    int n = snprintf(saved, capacity, "%s-held-%ld-%u", leaf, (long)getpid(), i);
+    if (n < 0 || (size_t)n >= capacity) { rc = -ENAMETOOLONG; goto done; }
+    if (!bfpilot_fs_mkdirat(dir, saved, 0700)) break;
+    if (errno != EEXIST || i == 31) { rc = -errno; goto done; }
+  }
+  box = bfpilot_fs_openat(dir, saved, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
+  if (box < 0 || fstat(box, &holder)) { rc = -errno; goto done; }
+  if (holder.st_dev != base.st_dev || holder.st_uid != geteuid() ||
+      (holder.st_mode & 0777) != 0700) { rc = -EACCES; goto done; }
+  rc = same_directory(dir, saved, &holder);
+  if (!rc) rc = same_directory(dir, leaf, &old);
+  if (rc) goto done;
+  if (bfpilot_fs_renameat(dir, leaf, box, leaf)) { rc = -errno; goto done; }
+  rc = same_directory(box, leaf, &old);
+  if (rc) goto done;
+  if (bfpilot_fs_mkdirat(dir, leaf, 0700)) { rc = -errno; goto done; }
+  next = bfpilot_fs_openat(dir, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
+  if (next < 0 || fstat(next, &fresh)) { rc = -errno; goto done; }
+  if (fresh.st_dev != base.st_dev || fresh.st_uid != geteuid() ||
+      (fresh.st_mode & 0777) != 0700 || fresh.st_ino == old.st_ino) rc = -EACCES;
+  if (!rc) rc = same_directory(dir, leaf, &fresh);
+done:
+  if (box >= 0 && close(box) && !rc) rc = -errno;
+  if (close(dir) && !rc) rc = -errno;
+  if (rc && next >= 0) close(next);
+  return rc ? rc : next;
 }

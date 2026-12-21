@@ -26,3 +26,10 @@ g++ -std=c++11 -O1 -g -Wall -Wextra -Werror -Isrc -fsanitize=address,undefined \
   "$t/archive_batch_codec.o" "$t/archive_batch_store.o" "$t/fs_at.o" \
   -Wl,--wrap=fsync -pthread -o "$t/archive-test"
 "$t/archive-test"
+
+# The browser needs a durable receipt before sending even a small file.
+gcc $flags -DBFPILOT_HOST_BUILD=1 -Iscripts/host/shim -ffunction-sections -fdata-sections \
+  -fsanitize=address,undefined scripts/test_upload_recovery.c src/fs_at.c src/path_ops.c \
+  src/url_codec.c "$t/Sha256.o" "$t/Sha256Opt.o" "$t/CpuArch.o" -pthread \
+  -Wl,--gc-sections,--wrap=fsync,--wrap=recv,--wrap=write,--wrap=unlink -o "$t/upload-test"
+"$t/upload-test"

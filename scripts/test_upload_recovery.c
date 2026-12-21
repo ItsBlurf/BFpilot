@@ -267,6 +267,25 @@ int main(int argc, char **argv) {
   assert(mkdtemp(directory));
   snprintf(test_receipt_directory, sizeof(test_receipt_directory), "%s/receipts", directory);
   snprintf(final_path, sizeof(final_path), "%s/sample.bin", directory);
+  /* Reproduce a recursive chmod on BFpilot's own state before startup. */
+  assert(!mkdir(test_receipt_directory, 0700));
+  char original[320], holder[320], retained_dir[380], record[420];
+  snprintf(original, sizeof(original), "%s/slot-000.receipt", test_receipt_directory);
+  int marker = open(original, O_CREAT | O_EXCL | O_WRONLY, 0600);
+  assert(marker >= 0 && write(marker, "old", 3) == 3 && !close(marker));
+  assert(!chmod(original, 0777) && !chmod(test_receipt_directory, 0777));
+  expect_receipt(1, "unknown");
+  struct stat store;
+  assert(!lstat(test_receipt_directory, &store) && (store.st_mode & 0777) == 0700);
+  snprintf(holder, sizeof(holder), "%s/receipts-held-%ld-0", directory, (long)getpid());
+  assert(!lstat(holder, &store) && (store.st_mode & 0777) == 0700);
+  snprintf(retained_dir, sizeof(retained_dir), "%s/receipts", holder);
+  snprintf(record, sizeof(record), "%s/slot-000.receipt", retained_dir);
+  marker = open(record, O_RDONLY | O_NOFOLLOW);
+  char bytes[4] = {0};
+  assert(marker >= 0 && read(marker, bytes, sizeof(bytes)) == 3 && !strcmp(bytes, "old"));
+  assert(!close(marker) && !unlink(record) && !rmdir(retained_dir) && !rmdir(holder));
+  puts("PASS exposed receipts preserved separately, no old success reported");
   const size_t size = 32U * 1024U * 1024U;
   const size_t large_size = 2 * size;
   unsigned char *data = malloc(large_size);

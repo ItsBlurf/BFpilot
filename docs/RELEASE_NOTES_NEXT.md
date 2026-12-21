@@ -14,8 +14,9 @@ already made remain in place.
 
 BFpilot can start again if a recursive permission change made its private
 startup lock readable by everyone. It also sets aside an exposed archive
-queue so old jobs won’t run again. Check the destination before starting
-an interrupted extraction again.
+queue so old jobs won’t run again. If the upload history was exposed,
+BFpilot keeps it separately and starts a fresh history. Check the destination
+before retrying an interrupted upload or extraction.
 
 ## File safety
 
