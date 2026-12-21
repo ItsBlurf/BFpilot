@@ -53,13 +53,33 @@ static void BatchHalt(int error) {
   LogLine("archive batch halted id=%s index=%u error=%d; current stage retained for inspection",
           g_batch.id, g_batch.next, g_batch.error);
 }
+static bool BatchCanIsolate() {
+  if(g_archive_busy.load() || g_batch_worker_live.load() || g_full_marker_pending ||
+     !g_status.helper_quiescent || BatchActive()) return false;
+  struct stat st;
+  if(!lstat(BFPILOT_ARCHIVE_DIR "/full-active.ini", &st) || errno != ENOENT) return false;
+  if(lstat(BFPILOT_ARCHIVE_STATUS, &st)) return errno == ENOENT;
+  std::string status;
+  return S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 32768 &&
+         ReadSmallFile(BFPILOT_ARCHIVE_STATUS, status, 32768) &&
+         status.size() == (size_t)st.st_size &&
+         status.find("\"state\":\"prepared\"") == std::string::npos &&
+         (status.find("\"state\":\"done\"") != std::string::npos ||
+          status.find("\"state\":\"error\"") != std::string::npos);
+}
 static void BatchInitialize() {
   BatchLock lock;
   g_batch_items.reset(new(std::nothrow) bfab_item_t[BFAB_MAX_ITEMS]);
   if(!g_batch_items) g_batch_init_error = -ENOMEM;
   else {
     g_batch_directory = bfab_store_open(BFPILOT_ARCHIVE_DIR "/batch");
-    if(g_batch_directory < 0) g_batch_init_error = g_batch_directory;
+    if(g_batch_directory == -EACCES && BatchCanIsolate()) {
+      char saved[64] = {};
+      g_batch_directory = bfab_store_isolate(BFPILOT_ARCHIVE_DIR, saved, sizeof(saved));
+      if(g_batch_directory >= 0)
+        LogLine("archive batch permissions changed; retained %s/batch without replay", saved);
+      else g_batch_init_error = g_batch_directory;
+    } else if(g_batch_directory < 0) g_batch_init_error = g_batch_directory;
     else {
       unsigned torn = 0;
       int rc = bfab_store_load(g_batch_directory, &g_batch,

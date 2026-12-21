@@ -16,3 +16,13 @@ for sanitize in undefined thread; do
   # Thread checks need a fixed address layout on recent kernels.
   TSAN_OPTIONS=allocator_may_return_null=1 setarch "$(uname -m)" -R "$t/memory" "$t/ca.lzma" third_party/cacert/cacert.pem
 done
+
+# The real journal and dispatcher with a simulated decoder and failing I/O.
+for c in archive_batch_codec archive_batch_store fs_at; do
+  gcc $flags -fsanitize=address,undefined -c "src/$c.c" -o "$t/$c.o"
+done
+g++ -std=c++11 -O1 -g -Wall -Wextra -Werror -Isrc -fsanitize=address,undefined \
+  "-DBFPILOT_ARCHIVE_DIR=\"$t/archive-runtime\"" scripts/test_archive_batch_runtime.cpp \
+  "$t/archive_batch_codec.o" "$t/archive_batch_store.o" "$t/fs_at.o" \
+  -Wl,--wrap=fsync -pthread -o "$t/archive-test"
+"$t/archive-test"

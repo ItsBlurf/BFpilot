@@ -13,7 +13,9 @@ stops at a different filesystem. Cancelling stops further work. Changes
 already made remain in place.
 
 BFpilot can start again if a recursive permission change made its private
-startup lock readable by everyone.
+startup lock readable by everyone. It also sets aside an exposed archive
+queue so old jobs won’t run again. Check the destination before starting
+an interrupted extraction again.
 
 ## File safety
 

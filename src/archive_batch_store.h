@@ -6,6 +6,9 @@ extern "C" {
 /* Caller serializes all operations and holds the archive daemon ownership lock.
    Open checks private directory identity/mode; returned fd belongs to caller. */
 int bfab_store_open(const char *directory);
+/* With the archive daemon locked and idle, retain an exposed batch without
+   opening any of its files. Returns a fresh empty directory fd on success. */
+int bfab_store_isolate(const char *parent, char *saved, size_t capacity);
 /* Only new PREPARED revision-1 manifests can be published. File fsync + checked
    close + same-directory rename; this is not a power-loss durability guarantee. */
 int bfab_store_publish(int directory, const bfab_job_t *);

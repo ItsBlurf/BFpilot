@@ -4,6 +4,8 @@
 
 - Restore private permissions on BFpilot’s empty startup lock if a folder
   permission change made it public. Keep the active instance protected.
+- Keep an exposed archive queue aside without running its old jobs.
+  Start with a fresh queue once the archive worker is safely idle.
 
 - Fix typing permission values such as `777` and displaying modes such as
   `0000`. Keep Apply and Cancel reachable in short windows. Check each
