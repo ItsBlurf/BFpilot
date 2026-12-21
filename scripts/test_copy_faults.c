@@ -87,7 +87,7 @@ int main(void) {
           fits ? "PASS" : "FAIL");
   if(!fits) failures++;
 
-  struct copy_walk_context copy = {destination};
+  struct copy_walk_context copy = {.destination = destination, .selected = &expected};
   int rc = copy_entry(source, "", &expected, &copy);
   unsigned char actual[sizeof(pattern)];
   file = fopen(destination, "rb");
