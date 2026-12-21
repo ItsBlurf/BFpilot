@@ -66,10 +66,27 @@ static inline int bfpilot_listener_lock(const char *path, unsigned int attempts)
   struct stat st;
   int rc = fstat(fd, &st) ? -errno : 0;
   if(!rc && (!S_ISREG(st.st_mode) || st.st_nlink != 1 ||
-             (st.st_mode & 077) ||
+             st.st_size != 0 ||
              (st.st_uid != geteuid() && st.st_uid != 0))) rc = -EACCES;
   for(unsigned int retry = 0; !rc; retry++) {
-    if(!flock(fd, LOCK_EX | LOCK_NB)) return fd;
+    if(!flock(fd, LOCK_EX | LOCK_NB)) {
+      /* A recursive permission change can make this empty marker public.
+       * Keep the original inode locked throughout repair. Never unlink it,
+       * follow links or change permissions on a different owner's file. */
+      struct stat named;
+      if(fstat(fd, &st) || lstat(path, &named)) rc = -errno;
+      else if(st.st_nlink != 1 || st.st_size || named.st_dev != st.st_dev ||
+              named.st_ino != st.st_ino ||
+              (st.st_uid != geteuid() && st.st_uid != 0)) rc = -EACCES;
+      else if((st.st_mode & 07777) != 0600) {
+        if(st.st_uid != geteuid()) rc = -EACCES;
+        else if(fchmod(fd, 0600) || fstat(fd, &st)) rc = -errno;
+        else if((st.st_mode & 07777) != 0600 || st.st_nlink != 1 || st.st_size)
+          rc = -EACCES;
+      }
+      if(!rc) return fd;
+      break;
+    }
     if((errno != EWOULDBLOCK && errno != EAGAIN) || retry >= attempts) {
       rc = -errno;
       break;

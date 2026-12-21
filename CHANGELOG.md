@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Restore private permissions on BFpilot’s empty startup lock if a folder
+  permission change made it public. Keep the active instance protected.
+
 - Fix typing permission values such as `777` and displaying modes such as
   `0000`. Keep Apply and Cancel reachable in short windows. Check each
   file and folder after a recursive change and report verified and skipped

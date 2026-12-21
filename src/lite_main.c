@@ -402,7 +402,9 @@ main(int argc, char **argv) {
   int owner = bfpilot_listener_lock(BFPILOT_DATA_DIR "/.listener-owner", 150);
   if(owner < 0) {
     bfpilot_log("listener ownership unavailable rc=%d", owner);
-    bfpilot_notify("BFpilot could not start", "Another BFpilot instance may still be running");
+    bfpilot_notify("BFpilot could not start", owner == -EWOULDBLOCK || owner == -EAGAIN
+        ? "Another BFpilot instance may still be running"
+        : "Check the startup lock in /data/BFpilot/.listener-owner");
     bfpilot_process_exit(0);
     return 0;
   }

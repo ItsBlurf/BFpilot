@@ -12,6 +12,9 @@ make the contents inaccessible. Symbolic links are skipped and the operation
 stops at a different filesystem. Cancelling stops further work. Changes
 already made remain in place.
 
+BFpilot can start again if a recursive permission change made its private
+startup lock readable by everyone.
+
 ## File safety
 
 Search shows current permissions. Changing one checkbox keeps the other
