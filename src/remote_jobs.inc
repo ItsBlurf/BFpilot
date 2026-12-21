@@ -8,7 +8,7 @@ struct remote_record {
   int staged;
   union {
     unsigned char digest[SHA256_DIGEST_SIZE];
-    struct { dev_t device; ino_t inode; struct timespec modified; } published;
+    struct { dev_t device; ino_t inode; struct timespec modified, changed; } published;
   };
 };
 struct remote_manifest {
@@ -1713,6 +1713,13 @@ static int remote_copy_run(struct copy_arg *arg) {
       rc = got;
   }
 #ifdef BFPILOT_ENABLE_NET_READ
+  if (!rc && *arg->approved && !bfpilot_io_remote(copy.destination)) {
+    char actual[ENTRY_STAMP];
+    if (!exists || approval_stamp(final, &existing, actual) || strcmp(actual, arg->approved)) {
+      job_set_error("The destination changed. Check the folder before retrying.");
+      rc = -EAGAIN;
+    }
+  }
   if (!rc && exists && !bfpilot_io_remote(copy.destination))
     copy.replacing_from_dav = bfpilot_io_can_create_file(copy.source);
   if (!rc && dav_replace) {

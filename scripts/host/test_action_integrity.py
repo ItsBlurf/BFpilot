@@ -2,6 +2,9 @@
 Run only through run_extras_suite.sh with the mounted disposable fixture.
 """
 
+import ctypes
+import select
+import threading
 import json
 import os
 import sys
@@ -146,7 +149,34 @@ assert not transfer(links)["error"] and not links.exists()
 assert all((dst / "links" / name).read_bytes() == b"linked" for name in ["a", "b"])
 print("PASS metadata and hard-linked sources")
 
-for case in ("changed", "added", "removed-after", "edited-after"):
+for verb in ("copy", "move"):
+    for batch in (False, True):
+        for folder in (False, True):
+            item = src / f"{verb}-{batch}-{folder}"
+            target = dst / item.name
+            if folder:
+                item.mkdir()
+                target.mkdir()
+            old = target / "leaf" if folder else target
+            original = item / "leaf" if folder else item
+            original.write_bytes(b"source")
+            old.write_bytes(b"old")
+            route = "batch" if batch else verb
+            args = dict(verb=verb, dst=path(dst), path=path(item)) if batch else dict(src=path(item), dst=path(dst))
+            code, conflict = call(route, args)
+            assert code == 409, conflict
+            args["replace" if batch else "overwrite"] = 1
+            args["approved"] = conflict["stamps"][0]
+            old.write_bytes(b"new user data")
+            code, result = call(route, args)
+            assert code == 409 and old.read_bytes() == b"new user data" and original.exists(), result
+            args["approved"] = call(route, {k:v for k,v in args.items() if k not in ("replace", "overwrite", "approved")})[1]["stamps"][0]
+            code, receipt = call(route, args)
+            assert code == 200 and not wait(receipt)["error"], receipt
+            assert old.read_bytes() == b"source" and original.exists() == (verb == "copy")
+print("PASS stale and fresh file and nested folder approvals for single and batch transfers")
+
+for case in ("changed", "added", "removed-after", "edited-after", "restored-time"):
     tree = src / case
     tree.mkdir()
     (tree / "inner").mkdir()
@@ -166,6 +196,10 @@ for case in ("changed", "added", "removed-after", "edited-after"):
             return
         if case == "removed-after":
             output.unlink()
+        elif case == "restored-time":
+            old = output.stat()
+            output.write_bytes(b"new-data")
+            os.utime(output, ns=(old.st_atime_ns, old.st_mtime_ns))
         else:
             output.write_bytes(b"newer")
         edited.append(True)
@@ -176,6 +210,36 @@ for case in ("changed", "added", "removed-after", "edited-after"):
     assert (
         not output.exists()
         if case == "removed-after"
-        else output.read_bytes() == b"newer"
+        else output.read_bytes() == (b"new-data" if case == "restored-time" else b"newer")
     )
     print("PASS concurrent destination", case)
+
+# Swap the selected folder while the worker enumerates a large merge target.
+# The first source visit must still refer to the original directory.
+item = src / "selected"
+item.mkdir()
+(item / "one.txt").write_bytes(b"selected")
+target = dst / item.name
+target.mkdir()
+for i in range(3200):
+    (target / str(i)).touch()
+lib = ctypes.CDLL(None)
+fd = lib.inotify_init()
+assert fd >= 0 and lib.inotify_add_watch(fd, os.fsencode(target), 1) >= 0
+
+
+def swap_source():
+    if select.select([fd], [], [], 5)[0]:
+        item.rename(src / "saved-folder")
+        item.mkdir()
+        (item / "replacement").write_bytes(b"other client")
+
+
+thread = threading.Thread(target=swap_source)
+thread.start()
+result = transfer(item)
+thread.join()
+os.close(fd)
+assert result["error"] and (item / "replacement").read_bytes() == b"other client"
+assert not (target / "replacement").exists() and (src / "saved-folder/one.txt").exists()
+print("PASS replacement source during merge scan")

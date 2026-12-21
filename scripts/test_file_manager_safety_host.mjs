@@ -82,7 +82,8 @@ const workerEnd = transfer.indexOf('struct delete_arg', workerStart)
 assert(workerStart >= 0 && workerEnd > workerStart, 'copy worker region')
 const worker = transfer.slice(workerStart, workerEnd)
 assert(!worker.includes('unlink(final_dst)'), 'overwrite keeps old destination')
-assert(worker.includes('rename(staging_dst, final_dst)'), 'atomic file finalization')
+assert(worker.includes('publish_local(staging_dst, final_dst,') &&
+  transfer.includes('if(rename(stage, target)) return -1;'), 'atomic file finalization')
 
 assert(html.includes('shadowMountSensitivePath'), 'ShadowMount path detection')
 assert(html.includes('can cause a kernel panic'), 'ShadowMount user warning')

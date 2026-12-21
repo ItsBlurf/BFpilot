@@ -4,6 +4,11 @@
 
 [Release notes](docs/RELEASE_NOTES_v0.5.1.md)
 
+- Stop a copy or move before it starts if two selected items would share
+  a destination name. Keep both originals and ask for separate transfers.
+- Recheck the local destination after an overwrite prompt, including files
+  inside folders. Keep originals if a selection changes during a move.
+- Omit the local SDK installation path from the release payload.
 - Restore private permissions on BFpilot’s empty startup lock if a folder
   permission change made it public. Keep the active instance protected.
 - Keep an exposed archive queue aside without running its old jobs.

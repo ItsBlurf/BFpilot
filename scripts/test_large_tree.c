@@ -76,7 +76,7 @@ int main(void) {
   check("real large/deep tree counted exactly", rc == 0 && count.files == (unsigned)files && count.dirs == 49 && count.bytes == (unsigned)files * sizeof(int));
   atomic_store(&g_job.total_known, 0);
   start = monotonic_ms();
-  rc = copy_recursive(source, destination, st.st_dev, NULL);
+  rc = copy_recursive(source, destination, st.st_dev, NULL, &st);
   fprintf(report, "MEASURE durable_copy_ms=%ld files=%d\n", monotonic_ms()-start, files);
   check("single-pass copy counts every completed file", rc == 0 && atomic_load(&g_job.done_files) == files && atomic_load(&g_job.total_files) == files && atomic_load(&g_job.copied_bytes) == (long)files * (long)sizeof(int));
   check("unfinished traversal never advertises a known total", !atomic_load(&g_job.total_known));
@@ -105,7 +105,7 @@ int main(void) {
   atomic_store(&g_job.cancel, 0);
   g_job.error[0] = 0;
   fault = 4; reads = 0;
-  rc = copy_recursive(source, destination, st.st_dev, NULL);
+  rc = copy_recursive(source, destination, st.st_dev, NULL, &st);
   check("copy cancellation stops during real traversal", rc != 0 && errno == ECANCELED);
   fault = 0;
   check("cancelled private stage can be removed despite cancel flag", delete_recursive_force(destination) == 0);

@@ -184,6 +184,59 @@ try:
         flush=True,
     )
     assert api("fs/mkdir", path=T + "/dst")["ok"]
+    for verb in ("copy", "move"):
+        for grouped in (False, True):
+            name = f"prompt-{verb}-{grouped}.txt"
+            extra = "extra-" + name
+            upload(name, b"src")
+            upload(name, b"first", T + "/dst")
+            if grouped:
+                upload(extra, b"keep")
+            view(T)
+            sel(name)
+            if grouped:
+                sel(extra)
+            click(verb)
+            go(T + "/dst")
+
+            def swap(dialog):
+                api("fs/rename", src=T + "/dst/" + name, dst=T + "/dst/old-" + name)
+                upload(name, b"new user data", T + "/dst")
+                dialog.accept()
+
+            p.once("dialog", swap)
+            click("paste")
+            ready()
+            assert data(T + "/dst/" + name) == b"new user data"
+            assert data(T + "/" + name) == b"src"
+            if grouped:
+                assert extra not in names(T + "/dst") and data(T + "/" + extra) == b"keep"
+    print("PASS replacement while single and batch copy/move dialogs are open")
+    for parent in ("A", "B"):
+        api("fs/mkdir", path=T + "/" + parent)
+        upload("matching-notes.txt", parent.encode(), T + "/" + parent)
+    view(T)
+    api("fs/search/rebuild", root=T)
+    for _ in range(100):
+        if not api("fs/search/status")["running"]:
+            break
+        time.sleep(0.05)
+    p.fill("#search-query", "matching-notes")
+    click("search-go")
+    p.wait_for_selector(".search-result")
+    rows = p.locator(".search-result")
+    assert rows.count() == 2
+    for i in range(2):
+        rows.nth(i).locator("input[type=checkbox]").check()
+    click("move")
+    go(T + "/dst")
+    click("paste")
+    ready()
+    assert "same name" in p.inner_text("#toast")
+    assert "matching-notes.txt" not in names(T + "/dst")
+    for parent in ("A", "B"):
+        assert data(T + "/" + parent + "/matching-notes.txt") == parent.encode()
+    print("PASS duplicate names from Search keep both originals")
     for path in [T, T + "/dst"]:
         sub = path + "/logs"
         assert api("fs/mkdir", path=sub)["ok"]

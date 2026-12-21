@@ -95,7 +95,13 @@ check(not j["error"] and read("out/f0") == b"new0" and has("out/new") and read("
       "only the approved file is replaced")
 put("in2/f5", b"other")
 s, j = batch("copy", [V + "in/f5", V + "in2/f5"], V + "out3")
-check(s == 409 and j["conflicts"] == [1], "two items with the same name are reported")
+check(s == 409 and "same name" in j["error"] and "conflicts" not in j,
+      "two incoming names cannot be resolved by overwriting")
+for action in ("copy", "move"):
+    for approved in ((), (1,), (0, 1)):
+        s, j = batch(action, [V + "in/f5", V + "in2/f5"], V + "out3", replace=approved)
+        check(s == 409 and has("in/f5") and read("in2/f5") == b"other" and not has("out3/f5"),
+              f"{action} refuses duplicate names before writing {approved}")
 
 os.makedirs(os.path.join(ROOT, "moved"))
 s, j = batch("move", [V + "in/" + n for n in names], V + "moved")

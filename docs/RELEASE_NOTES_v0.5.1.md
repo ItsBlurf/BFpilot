@@ -28,6 +28,10 @@ Search shows current permissions. Changing one checkbox keeps the other
 permission bits. BFpilot checks that local selections still match before
 acting, and handles a folder and its selected children once.
 
+If two selected items have the same name, transfer them separately.
+BFpilot stops before moving either one. If a local file changes while the
+overwrite prompt is open, review it again before replacing it.
+
 Folder merges warn about matching files. Local moves check the destination
 before removing originals. Queued uploads recheck approved replacements,
 and **Start over** keeps recovery available after another interruption.

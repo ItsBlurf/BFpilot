@@ -2262,6 +2262,7 @@
           if (Number.isSafeInteger(data.skipped)) error.skipped = data.skipped;
           if (typeof data.stage === 'string') error.stage = data.stage;
           if (typeof data.currentPath === 'string') error.currentPath = data.currentPath;
+          if (Array.isArray(data.stamps)) error.stamps = data.stamps;
           if (Array.isArray(data.conflicts)) error.conflicts = data.conflicts;
           throw error;
         }
@@ -4117,6 +4118,7 @@
         items.forEach(item => {
           fields.append('path', entryPath(item.entry));
           if (item.entry.stamp) fields.append('expected', item.entry.stamp);
+          if (item.approved) fields.append('approved', item.approved);
           if (item.replace) fields.append('replace', '1');
         });
         let receipt;
@@ -4125,8 +4127,9 @@
         } catch (err) {
           if (!err.conflicts || !err.conflicts.length) throw err;
           const skipped = new Set();
-          err.conflicts.forEach(index => {
+          err.conflicts.forEach((index, position) => {
             const item = items[index];
+            item.approved = err.stamps && err.stamps[position];
             if (confirm(formatText('{kind} conflict: "{name}" already exists in the target directory. {action}?', {
               kind: formatText(item.entry.dir ? 'Folder' : 'File'), name: item.entry.name,
               action: formatText(item.entry.dir ? 'Merge existing folders and replace matching files' : 'Overwrite')
@@ -4159,6 +4162,10 @@
     }
     async function executeTransfer(verb, entries, target, clipboard) {
       entries = independentEntries(entries);
+      if (new Set(entries.map(entry => baseName(entryPath(entry)))).size !== entries.length) {
+        toast(formatText('Two selected items have the same name. Transfer them separately.'), 'err');
+        return null;
+      }
       const targetRoot = currentShareRoot(target);
       const ntfsTarget = target.startsWith('/@ntfs-image/');
       const viewedTarget = cleanPath(target) === cleanPath(state.path);
@@ -4263,6 +4270,7 @@
                 throw new Error('Choose an unused destination name for this move.');
               }
               const fields = {src: source, dst: target, overwrite: '1', expected: entry.stamp || '', ...resume};
+              if (err.stamps && err.stamps[0]) fields.approved = err.stamps[0];
               if (ftp) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
                 fields.ftpPublish = '1';
@@ -4342,6 +4350,7 @@
       if (!confirmShadowMountWrite(target, verb)) return;
 
       const completed = await executeTransfer(verb, entries, target);
+      if (completed === null) return;
       if (completed) {
         toast((verb === 'move' ? formatText('Moved') : formatText('Copied')) + formatText(' to ') + target, 'ok');
       } else {
@@ -4378,6 +4387,7 @@
 
       const completed = await executeTransfer(
         clipboard.verb, clipboard.entries, target, clipboard);
+      if (completed === null) return;
       if (completed) {
         toast((clipboard.verb === 'move' ? formatText('Moved') : formatText('Copied')) +
           formatText(' to ') + target, 'ok');

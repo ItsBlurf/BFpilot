@@ -170,7 +170,6 @@ COMMON_CFLAGS += -MMD -MP
 COMMON_CFLAGS += -ffunction-sections -fdata-sections
 COMMON_CFLAGS += -DVERSION_TAG=\"$(VERSION_TAG)\"
 COMMON_CFLAGS += -DBUILD_VERSION=\"$(BUILD_VERSION)\"
-COMMON_CFLAGS += -DBFPILOT_SDK_PATH=\"$(PS5_PAYLOAD_SDK)\"
 
 # RAR/7z/ZIP extraction is always part of the all-in-one release.
 ENABLE_ARCHIVE := 1

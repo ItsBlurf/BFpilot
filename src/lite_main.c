@@ -330,7 +330,6 @@ main(int argc, char **argv) {
   for(int i = 0; i < argc; i++) {
     bfpilot_log("argv[%d]=%s", i, argv && argv[i] ? argv[i] : "(null)");
   }
-  bfpilot_log("PS5 SDK build path=%s", BFPILOT_SDK_PATH);
   bfpilot_log("diagnostic paths log=%s crash=%s data_dir=%s",
               BFPILOT_LOG_PATH, BFPILOT_CRASH_LOG_PATH, BFPILOT_DATA_DIR);
 

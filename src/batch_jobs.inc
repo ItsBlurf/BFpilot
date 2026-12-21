@@ -5,7 +5,7 @@
 struct batch_item {
   char *path;
   int   replace, covered;
-  char expected[ENTRY_STAMP];
+  char expected[ENTRY_STAMP], approved[ENTRY_STAMP];
 };
 
 struct batch_arg {
@@ -49,6 +49,9 @@ batch_parse(const char *body, struct batch_arg *a) {
     } else if(size > 9 && !strncmp(cursor, "expected=", 9)) {
       if(!a->count || form_component_decode(cursor + 9, size - 9,
           a->items[a->count - 1].expected, ENTRY_STAMP)) return -EINVAL;
+    } else if(size > 9 && !strncmp(cursor, "approved=", 9)) {
+      if(!a->count || form_component_decode(cursor + 9, size - 9,
+          a->items[a->count - 1].approved, ENTRY_STAMP)) return -EINVAL;
     } else if(size == 9 && !strncmp(cursor, "replace=1", 9)) {
       if(!a->count) return -EINVAL;
       a->items[a->count - 1].replace = 1;
@@ -93,6 +96,7 @@ batch_worker(void *context) {
       snprintf(item->src, sizeof(item->src), "%s", a->items[done].path);
       snprintf(item->dst, sizeof(item->dst), "%s", a->dst);
       item->is_move = !strcmp(a->verb, "move");
+      memcpy(item->approved, a->items[done].approved, ENTRY_STAMP);
       item->overwrite = a->items[done].replace;
       copy_worker(item);
     }
@@ -115,13 +119,14 @@ batch_worker(void *context) {
 
 /* Lists the items whose target name is taken and not approved for replacing. */
 static int
-batch_conflicts(const struct batch_arg *a, json_buf_t *b, int *found) {
+batch_conflicts(struct batch_arg *a, json_buf_t *b, int *found) {
   bfpilot_io_t *endpoint = NULL;
   int rc = bfpilot_io_endpoint(a->dst, &endpoint);
   if(!rc) rc = json_append(b, "{\"ok\":false,\"error\":\"destination already exists\","
                               "\"conflicts\":[");
   for(size_t i = 0; !rc && i < a->count; i++) {
-    if(a->items[i].replace) continue;
+    struct batch_item *item = &a->items[i];
+    if(item->replace && !*item->approved) continue;
     char target[1024];
     struct stat st;
     const char *name = path_basename(a->items[i].path);
@@ -129,17 +134,28 @@ batch_conflicts(const struct batch_arg *a, json_buf_t *b, int *found) {
       rc = -ENAMETOOLONG;
       break;
     }
-    int taken = 0;
-    for(size_t j = 0; !taken && j < i; j++)
-      taken = !strcmp(path_basename(a->items[j].path), name);
-    if(!taken) {
-      int state = bfpilot_io_lstat(endpoint, target, &st);
-      if(state && state != -ENOENT) { rc = state; break; }
-      taken = !state;
+    int state = bfpilot_io_lstat(endpoint, target, &st);
+    if(state && state != -ENOENT) { rc = state; break; }
+    char actual[ENTRY_STAMP] = "";
+    if(!state && !bfpilot_io_virtual_path(a->dst)) {
+      rc = approval_stamp(target, &st, actual);
+      if(rc) break;
     }
-    if(taken) rc = json_appendf(b, "%s%lu", (*found)++ ? "," : "", (unsigned long)i);
+    if(item->replace) {
+      if(state || strcmp(item->approved, actual)) rc = -EAGAIN;
+    } else if(!state) {
+      strcpy(item->approved, actual);
+      rc = json_appendf(b, "%s%lu", (*found)++ ? "," : "", (unsigned long)i);
+    }
   }
   bfpilot_io_end(endpoint);
+  if(!rc) rc = json_append(b, "],\"stamps\":[");
+  int first = 1;
+  for(size_t i = 0; !rc && i < a->count; i++) {
+    if(a->items[i].replace || !*a->items[i].approved) continue;
+    rc = json_appendf(b, "%s\"%s\"", first ? "" : ",", a->items[i].approved);
+    first = 0;
+  }
   if(!rc) rc = json_append(b, "]}");
   return rc == -1 ? -ENOMEM : rc;
 }
@@ -190,6 +206,13 @@ transfer_batch_request(const http_request_t *req, const char *initial_data,
         break;
       }
     }
+    /* Legacy requests omit both revisions. A selection-aware client
+     * must also identify the local destination it approved. */
+    if(!is_delete && item->replace && *item->expected && !*item->approved &&
+       !bfpilot_io_virtual_path(a->dst)) {
+      batch_free(a);
+      return serve_error(req, 409, "The destination changed. Check the folder before retrying.");
+    }
     if(!bfpilot_io_virtual_path(item->path)) {
       struct stat st;
       if(lstat(item->path, &st) || !stamp_matches(item->expected, &st)) {
@@ -206,6 +229,16 @@ transfer_batch_request(const http_request_t *req, const char *initial_data,
   }
   a->count = kept;
   if(!is_delete) {
+    /* An overwrite decision can never resolve two incoming names. */
+    for(size_t i = 1; i < kept; ++i) {
+      const char *name = path_basename(a->items[i].path);
+      for(size_t j = 0; j < i; ++j) {
+        if(!strcmp(name, path_basename(a->items[j].path))) {
+          batch_free(a);
+          return serve_error(req, 409, "Two selected items have the same name. Transfer them separately.");
+        }
+      }
+    }
     json_buf_t b = {0};
     int found = 0;
     rc = batch_conflicts(a, &b, &found);
@@ -213,6 +246,7 @@ transfer_batch_request(const http_request_t *req, const char *initial_data,
       batch_free(a);
       if(!rc) return serve_owned(req, 409, b.data, b.len);
       free(b.data);
+      if(rc == -EAGAIN) return serve_error(req, 409, "The destination changed. Check the folder before retrying.");
       return serve_error(req, net_http_status(rc), net_error_text(rc));
     }
     free(b.data);

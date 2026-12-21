@@ -1192,11 +1192,13 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
 
 struct copy_walk_context {
   const char *destination;
+  const struct stat *selected;
   struct remote_manifest *move;
 };
 static int copy_entry(const char *src, const char *relative,
                        const struct stat *st, void *context) {
   struct copy_walk_context *copy = context;
+  if(!*relative && !remote_identity(copy->selected, st, 1)) return -EAGAIN;
   if(copy->move) {
     int rc = remote_record_add(copy->move, relative, st);
     if(rc) return rc;
@@ -1245,8 +1247,8 @@ static int copy_entry(const char *src, const char *relative,
   return 0;
 }
 static int copy_recursive(const char *src, const char *dst, dev_t root_dev,
-                          struct remote_manifest *move) {
-  struct copy_walk_context copy = {dst, move};
+                          struct remote_manifest *move, const struct stat *selected) {
+  struct copy_walk_context copy = {dst, selected, move};
   int rc = bfpilot_tree_walk(src, root_dev, copy_entry, walk_job_cancelled, &copy);
   if(rc != 0) errno = -rc;
   return rc == 0 ? 0 : -1;
@@ -1431,10 +1433,14 @@ validate_staged_merge(const char *staged, const char *destination,
 }
 
 
+static int publish_local(const char *stage, const char *target, const struct stat *st,
+                         struct remote_manifest *move, size_t root_length);
+
 /* Move a fully-written staging tree into an existing directory. */
 static int
 merge_staged_tree_inner(const char *staged, const char *destination,
-                        dev_t destination_dev, unsigned depth, const struct remote_manifest *before) {
+                        dev_t destination_dev, unsigned depth, const struct remote_manifest *before,
+                        struct remote_manifest *move, size_t root_length) {
   if(depth > BFPILOT_FS_MAX_DEPTH) {
     errno = ELOOP;
     return -1;
@@ -1451,7 +1457,7 @@ merge_staged_tree_inner(const char *staged, const char *destination,
   }
   if(destination_state(destination, &destination_st, before) != 0) {
     if(errno != ENOENT) return -1;
-    return rename(staged, destination);
+    return publish_local(staged, destination, &staged_st, move, root_length);
   }
   if(destination_st.st_dev != destination_dev) {
     errno = EXDEV;
@@ -1463,7 +1469,7 @@ merge_staged_tree_inner(const char *staged, const char *destination,
       errno = EISDIR;
       return -1;
     }
-    return rename(staged, destination);
+    return publish_local(staged, destination, &staged_st, move, root_length);
   }
   if(!S_ISDIR(destination_st.st_mode)) {
     errno = ENOTDIR;
@@ -1492,7 +1498,7 @@ merge_staged_tree_inner(const char *staged, const char *destination,
        join_path_checked(destination_child, sizeof(destination_child),
                          destination, entry->d_name) != 0 ||
        merge_staged_tree_inner(staged_child, destination_child,
-                               destination_dev, depth + 1, before) != 0) {
+                               destination_dev, depth + 1, before, move, root_length) != 0) {
       saved_errno = errno;
       rc = -1;
       break;
@@ -1513,8 +1519,8 @@ merge_staged_tree_inner(const char *staged, const char *destination,
 
 static int
 merge_staged_tree(const char *staged, const char *destination,
-                  dev_t destination_dev, const struct remote_manifest *before) {
-  return merge_staged_tree_inner(staged, destination, destination_dev, 0, before);
+                  dev_t destination_dev, const struct remote_manifest *before, struct remote_manifest *move) {
+  return merge_staged_tree_inner(staged, destination, destination_dev, 0, before, move, strlen(destination));
 }
 
 
@@ -1522,7 +1528,7 @@ struct copy_arg {
   char src[1024];
   char dst[1024];
   char revision[17];
-  char expected[ENTRY_STAMP];
+  char expected[ENTRY_STAMP], approved[ENTRY_STAMP];
   int  ftp_publish;
   int  is_move;
   int  overwrite;
@@ -1535,6 +1541,7 @@ static int dav_revision_valid(const char *revision) {
 
 #include "write_pipe.inc"
 #include "copy_plan.inc"
+static int approval_stamp(const char *, const struct stat *, char [ENTRY_STAMP]);
 #include "remote_jobs.inc"
 #include "copy_resume.inc"
 
@@ -1544,7 +1551,56 @@ static int snapshot_destination(const char *path, const char *relative,
   return remote_record_add(opaque, path, st);
 }
 
-/* A rename changes ctime. Remember staged identities before publishing. */
+/* Editing a file does not change the parent directory timestamp. Bind
+ * folder approval to the same bounded, sorted metadata used for merging. */
+static void merge_stamp(char out[ENTRY_STAMP], const struct remote_manifest *tree) {
+  CSha256 digest;
+  unsigned char sum[SHA256_DIGEST_SIZE];
+  Sha256_Init(&digest);
+  for(size_t i = 0; i < tree->count; ++i) {
+    const struct remote_record *r = &tree->records[i];
+    char stamp[ENTRY_STAMP];
+    entry_stamp(stamp, &r->st);
+    Sha256_Update(&digest, (const Byte *)r->relative, strlen(r->relative) + 1);
+    Sha256_Update(&digest, (const Byte *)stamp, strlen(stamp) + 1);
+  }
+  Sha256_Final(&digest, sum);
+  for(size_t i = 0; i < sizeof(sum); ++i) snprintf(out + 2*i, 3, "%02x", sum[i]);
+}
+
+static int approval_stamp(const char *path, const struct stat *st, char out[ENTRY_STAMP]) {
+  if(!S_ISDIR(st->st_mode)) { entry_stamp(out, st); return 0; }
+  struct remote_manifest tree = {0};
+  int rc = bfpilot_tree_walk(path, st->st_dev, snapshot_destination, NULL, &tree);
+  if(!rc) {
+    qsort(tree.records, tree.count, sizeof(*tree.records), remote_record_compare);
+    merge_stamp(out, &tree);
+  }
+  remote_manifest_free(&tree);
+  return rc;
+}
+
+/* Renaming a directory leaves its children's change times intact. Only
+ * refresh the change time of a file we actually renamed ourselves. */
+static int publish_local(const char *stage, const char *target, const struct stat *st,
+                         struct remote_manifest *move, size_t root_length) {
+  if(!move || S_ISDIR(st->st_mode)) return rename(stage, target);
+  const char *rel = target + root_length;
+  struct remote_record key = {.relative = (char *)(*rel ? rel + 1 : rel)};
+  struct remote_record *entry = bsearch(&key, move->records, move->count,
+                                         sizeof(*entry), remote_record_compare);
+  if(!entry) { errno = EAGAIN; return -1; }
+  if(rename(stage, target)) return -1;
+  struct stat now;
+  if(lstat(target, &now)) return -1;
+  if(now.st_dev != entry->published.device || now.st_ino != entry->published.inode) {
+    errno = EAGAIN;
+    return -1;
+  }
+  entry->published.changed = now.st_ctim;
+  return 0;
+}
+
 static int remember_output(struct remote_manifest *move, const char *stage) {
   for(size_t i = 0; i < move->count; i++) {
     if(job_cancelled()) return -ECANCELED;
@@ -1558,6 +1614,7 @@ static int remember_output(struct remote_manifest *move, const char *stage) {
     entry->published.device = st.st_dev;
     entry->published.inode = st.st_ino;
     entry->published.modified = st.st_mtim;
+    entry->published.changed = st.st_ctim;
   }
   return 0;
 }
@@ -1572,14 +1629,16 @@ static int published_matches(const struct remote_manifest *move, const char *dst
   return S_ISREG(st.st_mode) && st.st_dev == entry->published.device &&
     st.st_ino == entry->published.inode && st.st_size == entry->st.st_size &&
     st.st_mtim.tv_sec == entry->published.modified.tv_sec &&
-    st.st_mtim.tv_nsec == entry->published.modified.tv_nsec;
+    st.st_mtim.tv_nsec == entry->published.modified.tv_nsec &&
+    st.st_ctim.tv_sec == entry->published.changed.tv_sec &&
+    st.st_ctim.tv_nsec == entry->published.changed.tv_nsec;
 }
 
 /* First check the whole source without deleting anything. Recheck each
  * entry at removal too, in case a writer raced the verification walk. */
 static int finish_local_move(const char *src, const char *dst, dev_t dev, struct remote_manifest *move) {
   if(!move->count) return -EAGAIN;
-  qsort(move->records, move->count, sizeof(*move->records), remote_record_compare);
+  if(!dst) qsort(move->records, move->count, sizeof(*move->records), remote_record_compare);
   struct remote_copy verify = {.manifest = *move};
   job_set_current("Checking source before cleanup");
   int rc = bfpilot_tree_walk(src, dev, remote_verify_source, walk_job_cancelled, &verify);
@@ -1772,8 +1831,12 @@ static void *finish_local_job(void *request, int error, const char *message) {
 static int try_local_move(const struct copy_arg *a, const char *target,
                           const struct stat *source, const struct stat *parent) {
   if(job_cancelled()) return ECANCELED;
+  struct stat check;
+  if(lstat(a->src, &check)) return errno;
+  if(!remote_identity(source, &check, 1)) return EAGAIN;
+  if(*a->approved && (lstat(target, &check) || !stamp_matches(a->approved, &check))) return EAGAIN;
   if(!rename(a->src, target)) return 0;
-  if(errno != ENOENT) return errno;
+  if(errno != ENOENT || *a->approved) return errno;
   usleep(200000);
   struct stat current;
   if(lstat(a->src, &current)) return errno;
@@ -1851,6 +1914,8 @@ copy_worker(void *arg) {
     job_set_error("destination: %s", strerror(error));
     return finish_local_job(a, error, NULL);
   }
+  if(*a->approved && (!final_exists || (!S_ISDIR(final_st.st_mode) && !stamp_matches(a->approved, &final_st))))
+    return finish_local_job(a, EAGAIN, "The destination changed. Check the folder before retrying.");
   if(final_exists) {
     if(!a->overwrite) return finish_local_job(a, EEXIST, "destination already exists");
     if((src_st.st_mode & S_IFMT) != (final_st.st_mode & S_IFMT))
@@ -1913,6 +1978,14 @@ copy_worker(void *arg) {
       return finish_local_job(a, -scan, "Cannot verify merge destination");
     }
     qsort(before.records, before.count, sizeof(*before.records), remote_record_compare);
+    if(*a->approved) {
+      char actual[ENTRY_STAMP];
+      merge_stamp(actual, &before);
+      if(strcmp(actual, a->approved)) {
+        remote_manifest_free(&before);
+        return finish_local_job(a, EAGAIN, "The destination changed. Check the folder before retrying.");
+      }
+    }
   }
   struct copy_plan plan;
   copy_plan_start(&plan, a->src, &src_st, a->dst);
@@ -1924,11 +1997,12 @@ copy_worker(void *arg) {
     copy_errno = rc ? -rc : copy_partial_file(a, staging_dst, &src_st, dst_st.st_dev, &verified);
     rc = copy_errno ? -1 : 0;
   } else {
-    rc = copy_recursive(a->src, staging_dst, src_st.st_dev, a->is_move ? &moved : NULL);
+    rc = copy_recursive(a->src, staging_dst, src_st.st_dev, a->is_move ? &moved : NULL, &src_st);
     copy_errno = rc ? (errno ? errno : EIO) : 0;
   }
   copy_plan_finish(&plan);
   if(!rc && a->is_move) {
+    qsort(moved.records, moved.count, sizeof(*moved.records), remote_record_compare);
     rc = remember_output(&moved, staging_dst);
     if(rc) copy_errno = -rc;
   }
@@ -1962,10 +2036,10 @@ copy_worker(void *arg) {
                                         (dev_t)dst_st.st_dev, &before);
     if(finalize_rc == 0) {
       finalize_rc = merge_staged_tree(staging_dst, final_dst,
-                                      (dev_t)dst_st.st_dev, &before);
+                                      (dev_t)dst_st.st_dev, &before, a->is_move ? &moved : NULL);
     }
   } else {
-    finalize_rc = rename(staging_dst, final_dst);
+    finalize_rc = publish_local(staging_dst, final_dst, &src_st, a->is_move ? &moved : NULL, strlen(final_dst));
   }
   int finalize_error = errno;
   remote_manifest_free(&before);
@@ -3131,7 +3205,7 @@ update_shortcut_request(const http_request_t *req, enum shortcut_action action) 
 static int
 spawn_copy_or_move_values(const http_request_t *req, int is_move,
                           const char *src, const char *dst, int overwrite,
-                          const char *revision, int ftp_publish, int resume, const char *expected) {
+                          const char *revision, int ftp_publish, int resume, const char *expected, const char *approved) {
   int source_ok = path_is_safe(src);
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   int ntfs_source = bfpilot_ntfs_path(src);
@@ -3178,8 +3252,21 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   if(!overwrite && lstat(final_dst, &final_st) == 0)
 #endif
   {
+    if(!bfpilot_io_virtual_path(dst)) {
+      char stamp[ENTRY_STAMP], reply[320];
+      if(approval_stamp(final_dst, &final_st, stamp))
+        return serve_error(req, 409, "Cannot verify merge destination");
+      snprintf(reply, sizeof(reply), "{\"ok\":false,\"error\":\"destination already exists\",\"stamps\":[\"%s\"]}", stamp);
+      return websrv_send_text(req->fd, 409, "application/json", reply);
+    }
     return serve_error(req, 409, "destination already exists");
   }
+  if(overwrite && expected && *expected && (!approved || !*approved) && !bfpilot_io_virtual_path(dst))
+    return serve_error(req, 409, "The destination changed. Check the folder before retrying.");
+  char actual[ENTRY_STAMP];
+  if(approved && *approved && (!overwrite || lstat(final_dst, &final_st) ||
+      approval_stamp(final_dst, &final_st, actual) || strcmp(actual, approved)))
+    return serve_error(req, 409, "The destination changed. Check the folder before retrying.");
 
   if(!job_begin(is_move ? "move" : "copy")) {
     return serve_error(req, 409, "another file-manager job is already running");
@@ -3195,6 +3282,7 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   }
   snprintf(a->src, sizeof(a->src), "%s", src);
   snprintf(a->dst, sizeof(a->dst), "%s", dst);
+  if(approved) snprintf(a->approved, sizeof(a->approved), "%s", approved);
   if(expected) snprintf(a->expected, sizeof(a->expected), "%s", expected);
   a->is_move = is_move;
   a->resume = resume;
@@ -3250,7 +3338,7 @@ spawn_copy_or_move(const http_request_t *req, int is_move) {
   errno = 0;
   if(!websrv_get_query_arg(req, "revision", revision, sizeof(revision)) && errno)
     return serve_error(req, 400, "invalid WebDAV replacement revision");
-  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision, 0, 0, NULL);
+  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision, 0, 0, NULL, NULL);
 }
 
 
@@ -4902,14 +4990,15 @@ transfer_action_post_request(const http_request_t *req, const char *url,
       free(body);
       return serve_error(req, 400, "Invalid resume choice");
     }
-    char expected[ENTRY_STAMP] = "";
-    if(!optional_form_arg(body, "expected", expected, sizeof(expected))) {
+    char expected[ENTRY_STAMP] = "", approved[ENTRY_STAMP] = "";
+    if(!optional_form_arg(body, "approved", approved, sizeof(approved)) ||
+       !optional_form_arg(body, "expected", expected, sizeof(expected))) {
       free(body);
       return serve_error(req, 400, "Invalid selection");
     }
     rc = spawn_copy_or_move_values(req, !strcmp(url, "/api/fs/move"),
                                    src, dst, overwrite, revision, *ftp_publish != 0,
-                                   *resume == '1' ? 1 : *resume == '0' ? -1 : 0, expected);
+                                   *resume == '1' ? 1 : *resume == '0' ? -1 : 0, expected, approved);
   } else if(!strcmp(url, "/api/fs/delete")) {
     char path[1024], recursive_text[16];
     if(!form_get_arg(body, "path", path, sizeof(path))) {

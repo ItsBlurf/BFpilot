@@ -46,7 +46,8 @@ def fixture_mode(**mode):
     # Verified against the fixture's CA; the address has no hostname.
     ctx = ssl.create_default_context(cafile=FIXTURE_CA)
     ctx.check_hostname = False
-    urllib.request.urlopen("https://127.0.0.1:18443/_mode?" + urllib.parse.urlencode(mode), context=ctx, timeout=10).read()
+    port = int(os.environ.get("BFPILOT_FIXTURE_PORT", "18443"))
+    urllib.request.urlopen(f"https://127.0.0.1:{port}/_mode?" + urllib.parse.urlencode(mode), context=ctx, timeout=10).read()
 
 
 CARDS = """() => [...document.querySelectorAll('.sx-rows > .sx-row[data-tag]')].map(c => {
