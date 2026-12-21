@@ -113,17 +113,21 @@ int main(void) {
         list_request(&req) == 0 && response_status == 500 &&
         strstr(response, strerror(ESTALE)) && !strstr(response, "entries"));
 
+  struct remote_manifest before = {0};
+  if(bfpilot_tree_walk(final, st.st_dev, snapshot_destination, NULL, &before)) return 2;
+  qsort(before.records, before.count, sizeof(*before.records), remote_record_compare);
   fault = CANCEL;
   entries_read = 0;
   check("cancelling merge validation stops reading further entries",
-        validate_staged_merge(staged, final, st.st_dev) != 0 &&
+        validate_staged_merge(staged, final, st.st_dev, &before) != 0 &&
         errno == ECANCELED && entries_read == 1);
   fault = NO_FAULT;
   atomic_store(&g_job.cancel, 0);
   check("retry validates the same stage without modifying either tree",
-        validate_staged_merge(staged, final, st.st_dev) == 0 &&
+        validate_staged_merge(staged, final, st.st_dev, &before) == 0 &&
         make_file(final, "second") == 0);
 
+  remote_manifest_free(&before);
   unsigned char octal[8], large[12];
   const unsigned char expected_large[12] = {0x80, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0};
   check("archive header keeps the exact fixed-width octal field",

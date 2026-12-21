@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
   int n = snprintf(path, sizeof(path), "/net/%s%s", record.id, argv[5]);
   assert(n > 0 && (size_t)n < sizeof(path));
   http_request_t request = {.fd = -1};
-  assert(!delete_handler_values(&request, path, atoi(argv[6])));
+  assert(!delete_handler_values(&request, path, atoi(argv[6]), ""));
   assert(response_status > 0);
   if (response_status == 200) {
     for (unsigned i = 0; i < 2000 && atomic_load(&g_job.busy); i++) {

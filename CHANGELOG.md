@@ -6,6 +6,26 @@
   `0000`. Keep Apply and Cancel reachable in short windows. Check each
   file and folder after a recursive change and report verified and skipped
   counts. Restore access to locked items when the filesystem allows it.
+  Show current permissions in Search and keep special bits when toggling
+  individual checkboxes.
+- Check local selections again before copying, moving, deleting or changing
+  permissions. Process a selected folder and its contents only once.
+  Reject slashes in new names and warn before a folder merge replaces files.
+- Recheck nested destinations during local merges and verify moved files
+  before removing their originals. Preserve file permissions and modification
+  times where supported. Handle hard links during source cleanup.
+- Match transfer results and cancellations to the active copy, move or delete.
+  Keep skipped moves on the clipboard without clearing a newer selection.
+  Check queued uploads against the file approved for replacement.
+- Keep focus inside the editor. Preserve mixed line endings on unchanged
+  saves, fit long names on smaller screens and explain image load errors.
+- Prevent duplicate launches and stale GitHub or catalog actions. Protect the
+  built-in catalog and let users cancel a name conflict. Wait for autoload
+  saves before running the list and report incomplete replies.
+- Ignore old package scans and process filters, allow retry after a lost
+  scan reply and treat equivalent scan paths as one folder. Make Add folder
+  reachable with arrow keys. Keep storage lists, tabs and saved settings
+  in sync when switching views.
 - Keep recovery available after **Start over**. Check for changes to the
   destination before replacing a local file at the end of an upload.
 - Keep typed paths on resize, ignore late search results after Clear and

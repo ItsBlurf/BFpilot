@@ -2,6 +2,13 @@
 (function () {
     "use strict";
     const I18N = {
+      "Keep both files?": {"de":"Beide Dateien behalten?","fr":"Garder les deux fichiers ?","it":"Tenere entrambi i file?","ar":"هل تريد الاحتفاظ بالملفين؟"},
+      "Save the list first": {"de":"Zuerst die Liste speichern","fr":"Enregistrez d’abord la liste","it":"Salva prima l’elenco","ar":"احفظ القائمة أولًا"},
+      "Transfer status changed. Check the destination.": {"de":"Übertragungsstatus geändert. Ziel prüfen.","fr":"Le transfert a changé. Vérifiez la destination.","it":"Trasferimento cambiato. Controlla la destinazione.","ar":"تغيرت حالة النقل. تحقق من الوجهة."},
+      "Selection changed. Refresh and try again.": {"de":"Auswahl geändert. Aktualisieren und erneut versuchen.","fr":"La sélection a changé. Actualisez et réessayez.","it":"Selezione cambiata. Aggiorna e riprova.","ar":"تغير التحديد. حدّث وحاول مجددًا."},
+      "Destination changed. Refresh and try again.": {"de":"Ziel geändert. Aktualisieren und erneut versuchen.","fr":"La destination a changé. Actualisez et réessayez.","it":"Destinazione cambiata. Aggiorna e riprova.","ar":"تغيرت الوجهة. حدّث وحاول مجددًا."},
+      "Could not open this image": {"de":"Bild konnte nicht geöffnet werden","fr":"Impossible d’ouvrir cette image","it":"Impossibile aprire questa immagine","ar":"تعذر فتح هذه الصورة"},
+      "Invalid response": {"de":"Ungültige Antwort","fr":"Réponse invalide","it":"Risposta non valida","ar":"استجابة غير صالحة"},
       "Verified {count} · Skipped {skipped}": {"de":"Geprüft {count} · Übersprungen {skipped}","fr":"Vérifiés {count} · Ignorés {skipped}","it":"Verificati {count} · Saltati {skipped}","ar":"تم التحقق من {count} · تم تخطي {skipped}"},
       "Refresh and check permissions": {"de":"Aktualisiere die Ansicht und prüfe die Rechte","fr":"Actualisez et vérifiez les autorisations","it":"Aggiorna e controlla i permessi","ar":"حدّث الصفحة وتحقق من الأذونات"},
       "This item does not support these permissions": {"de":"Diese Rechte werden hier nicht unterstützt","fr":"Ces autorisations ne sont pas prises en charge ici","it":"Questi permessi non sono supportati qui","ar":"هذا العنصر لا يدعم هذه الأذونات"},
@@ -506,7 +513,7 @@
       "Wait until the upload has finished": {"de":"Ende des Uploads abwarten","fr":"Attendez la fin de l’envoi","it":"Attendi la fine del caricamento","ar":"انتظر حتى يكتمل الرفع"},
       "Could not open this section: ": {"de":"Bereich konnte nicht geöffnet werden: ","fr":"Impossible d’ouvrir cette rubrique : ","it":"Impossibile aprire questa sezione: ","ar":"تعذّر فتح هذا القسم: "},
       "Select one local .elf / .bin / .js payload": {"de":"Lokalen Payload wählen (.elf / .bin / .js)","fr":"Sélectionnez un payload local .elf / .bin / .js","it":"Scegli un payload locale .elf / .bin / .js","ar":"حدّد حمولة محلية واحدة بصيغة ‎.elf أو ‎.bin أو ‎.js"},
-      "A payload named \"{name}\" is already in Payloads. Replace it? Choose Cancel to keep both.": {"de":"„{name}“ ist bereits in Payloads. Ersetzen? Abbrechen behält beide.","fr":"« {name} » est déjà dans Payloads. Remplacer ? Annulez pour garder les deux.","it":"«{name}» è già in Payload. Sostituirlo? Scegli Annulla per tenerli entrambi.","ar":"توجد حمولة باسم «{name}» في الحمولات. هل تريد استبدالها؟ اختر «إلغاء» للاحتفاظ بالنسختين."},
+      "A payload named \"{name}\" is already in Payloads. Replace it?": {"de":"„{name}“ ist bereits in Payloads. Ersetzen?","fr":"« {name} » est déjà dans Payloads. Remplacer ?","it":"«{name}» è già in Payload. Sostituirlo?","ar":"توجد حمولة باسم «{name}» في الحمولات. هل تريد استبدالها؟"},
       "Added to Payloads: ": {"de":"Zu Payloads hinzugefügt: ","fr":"Ajouté aux payloads : ","it":"Aggiunto a Payload: ","ar":"تمت الإضافة إلى الحمولات: "},
       "Could not add to Payloads: ": {"de":"Hinzufügen zu Payloads fehlgeschlagen: ","fr":"Impossible d’ajouter aux payloads : ","it":"Impossibile aggiungere a Payload: ","ar":"تعذّرت الإضافة إلى الحمولات: "},
       "Show Shortcuts / Network": {"de":"Orte / Netzwerk anzeigen","fr":"Afficher les raccourcis et le réseau","it":"Mostra collegamenti e rete","ar":"إظهار الاختصارات / الشبكة"},
@@ -522,7 +529,7 @@
       "Downloading {name}": {"de":"Lade {name} herunter","fr":"Téléchargement de {name}","it":"Download di {name}","ar":"جارٍ تنزيل {name}"},
       "Download progress": {"de":"Downloadfortschritt","fr":"Progression du téléchargement","it":"Avanzamento del download","ar":"تقدّم التنزيل"},
       "Download started": {"de":"Download gestartet","fr":"Téléchargement lancé","it":"Download avviato","ar":"بدأ التنزيل"},
-      "A payload with this name is already in the library. Replace it? Choose Cancel to keep both.": {"de":"Gleichnamiger Payload bereits vorhanden. Ersetzen? Abbrechen behält beide.","fr":"Un payload porte déjà ce nom. Remplacer ? Annulez pour garder les deux.","it":"Esiste già un payload con questo nome. Sostituirlo? Scegli Annulla per tenerli entrambi.","ar":"توجد حمولة بهذا الاسم في المكتبة. هل تريد استبدالها؟ اختر «إلغاء» للاحتفاظ بالنسختين."},
+      "A payload with this name is already in the library. Replace it?": {"de":"Gleichnamiger Payload bereits vorhanden. Ersetzen?","fr":"Un payload porte déjà ce nom. Remplacer ?","it":"Esiste già un payload con questo nome. Sostituirlo?","ar":"توجد حمولة بهذا الاسم في المكتبة. هل تريد استبدالها؟"},
       "That catalog is no longer in your list": {"de":"Katalog nicht mehr in der Liste","fr":"Ce catalogue ne figure plus dans votre liste","it":"Questo catalogo non è più nell’elenco","ar":"لم يعد هذا الدليل في قائمتك"},
       "Check for updates": {"de":"Nach Updates suchen","fr":"Vérifier les mises à jour","it":"Cerca aggiornamenti","ar":"البحث عن تحديثات"},
       "{n} update(s) available": {"de":"Verfügbare Updates: {n}","fr":"Mises à jour disponibles : {n}","it":"Aggiornamenti disponibili: {n}","ar":"التحديثات المتاحة: {n}"},

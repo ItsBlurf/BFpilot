@@ -85,10 +85,10 @@ check(all(read("in/" + n) == read("out/" + n) for n in names[:-1]) and read("out
 put("in/f0", b"new0")
 put("in/f1", b"new1")
 before = read("out/f1")
+put("in/new", b"n")
 s, j = batch("copy", [V + "in/f0", V + "in/f1", V + "in/new"], V + "out")
 check(s == 409 and j["conflicts"] == [0, 1], f"taken names are listed {s} {j}")
 check(read("out/f1") == before, "nothing is replaced without approval")
-put("in/new", b"n")
 s, j = batch("copy", [V + "in/f0", V + "in/new"], V + "out", replace=(0,))
 j, _ = idle()
 check(not j["error"] and read("out/f0") == b"new0" and has("out/new") and read("out/f1") == before,
@@ -103,17 +103,18 @@ j, _ = idle()
 check(not j["error"] and has("moved/dir/a/b") and not has("in/f3") and not has("in/dir"), f"move {j['error']}")
 
 s, j = batch("delete", [V + "moved/f0", V + "moved/gone", V + "moved/f1"])
-j, _ = idle()
-check(j["error"] and not has("moved/f0") and has("moved/f1") and j["batchIndex"] == 2,
-      f"the first failure stops the list: {j['error']}")
-s, j = batch("delete", [V + "moved/" + n for n in names[1:]])
+check(s == 409 and j.get("error") and has("moved/f0") and has("moved/f1"),
+      "a missing source stops the batch before any deletion")
+s, j = batch("delete", [V + "moved/" + n for n in names])
 j, _ = idle()
 check(not j["error"] and os.listdir(os.path.join(ROOT, "moved")) == [], "delete removes every item")
 
 for n in range(60):
     put(f"big/f{n}", b"z" * 4000000)
-batch("copy", [V + f"big/f{n}" for n in range(60)], V + "cancelled")
-s, _ = call("/api/fs/job/cancel")
+s, receipt = batch("copy", [V + f"big/f{n}" for n in range(60)], V + "cancelled")
+s, _ = call("/api/fs/job/cancel?jobId=" + str(receipt["jobId"] - 1))
+check(s == 409, "a late cancel cannot stop the next transfer")
+s, _ = call("/api/fs/job/cancel?jobId=" + str(receipt["jobId"]))
 check(s == 200, "cancel is accepted")
 j, _ = idle()
 count = len([n for n in os.listdir(os.path.join(ROOT, "cancelled"))

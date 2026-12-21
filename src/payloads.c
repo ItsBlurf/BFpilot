@@ -1120,6 +1120,14 @@ static int sources_save(int count) {
   return rc;
 }
 
+/* Source order can change while a catalog is open in a different browser. */
+static int catalog_matches(const http_request_t *req, const char *url) {
+  char key[32], current[32];
+  if(!ex_arg(req, "catalogKey", key, sizeof(key))) return 1;
+  snprintf(current, sizeof(current), "%016llx", (unsigned long long)fnv1a(url));
+  return !strcmp(current, key);
+}
+
 static int sources_request(const http_request_t *req) {
   pthread_mutex_lock(&cfg_lock);
   int count = 0, rc = sources_load(&count), status = 200;
@@ -1146,7 +1154,9 @@ static int sources_request(const http_request_t *req) {
       ex_arg(req, "index", index, sizeof(index));
       int i = atoi(index);
       if(!index[0] || i < 0 || i >= count) { status = 404; snprintf(msg, sizeof(msg), "Not in the list"); }
-      else {
+      else if(!strcmp(catalog_list[i].url, DEFAULT_CATALOG_URL) || !catalog_matches(req, catalog_list[i].url)) {
+        status = 409; snprintf(msg, sizeof(msg), "Selection changed. Refresh and try again.");
+      } else {
         memmove(&catalog_list[i], &catalog_list[i + 1], sizeof(catalog_list[0]) * (size_t)(count - i - 1));
         count--;
         if(sources_save(count)) { status = 500; snprintf(msg, sizeof(msg), "Could not save the list"); }
@@ -1166,6 +1176,7 @@ static int sources_request(const http_request_t *req) {
       jw_str(&b, catalog_list[i].name);
       jw_raw(&b, ",\"url\":");
       jw_str(&b, catalog_list[i].url);
+      jw_fmt(&b, ",\"key\":\"%016llx\"", (unsigned long long)fnv1a(catalog_list[i].url));
       jw_fmt(&b, ",\"default\":%s}", strcmp(catalog_list[i].url, DEFAULT_CATALOG_URL) ? "false" : "true");
     }
     jw_raw(&b, "]}");
@@ -1181,6 +1192,7 @@ static int source_by_index(const http_request_t *req, catalog_source_t *out) {
   pthread_mutex_lock(&cfg_lock);
   int count = 0, rc = sources_load(&count), i = atoi(index);
   if(!rc && (!index[0] || i < 0 || i >= count)) rc = -ENOENT;
+  if(!rc && !catalog_matches(req, catalog_list[i].url)) rc = -ESTALE;
   if(!rc) *out = catalog_list[i];
   pthread_mutex_unlock(&cfg_lock);
   return rc;

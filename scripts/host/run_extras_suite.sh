@@ -45,6 +45,7 @@ python3 "$repo/scripts/host/test_permission_api.py" "$work/fix" || rc=1
 python3 "$repo/scripts/host/test_fullscreen.py" "$work/fix" "$work/fake" || rc=1
 python3 "$repo/scripts/host/test_batch.py" "$work/fix" || rc=1
 python3 "$repo/scripts/host/test_copy_plan.py" "$work/fix" || rc=1
+python3 "$repo/scripts/host/test_action_integrity.py" "$work/fix" || rc=1
 python3 "$repo/scripts/host/test_github_dns.py" "$work/dns-queries.txt" || rc=1
 kill "$server" "$loader"
 wait "$server" || [[ $? == 143 ]]

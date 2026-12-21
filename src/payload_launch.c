@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "diag.h"
@@ -346,6 +347,19 @@ bfpilot_launch_request(const http_request_t *req) {
 /* Every launch is bracketed so the Running list can say what BFpilot started. */
 int
 bfpilot_launch_payload_path(const char *path) {
+  /* Manual launches share a loader. Ignore overlap and a second confirmation
+   * of the same successful send while the first response is in flight. */
+  static pthread_mutex_t manual = PTHREAD_MUTEX_INITIALIZER;
+  static char previous[1024];
+  static long long last_ms;
+  if(!path || !*path) return -EINVAL;
+  if(pthread_mutex_trylock(&manual)) return -EBUSY;
+  struct timespec stamp;
+  if(!clock_gettime(CLOCK_MONOTONIC, &stamp) && !strcmp(path, previous) &&
+     stamp.tv_sec * 1000LL + stamp.tv_nsec / 1000000 - last_ms < 750) {
+    pthread_mutex_unlock(&manual);
+    return -EBUSY;
+  }
   bfpilot_launch_mark_t mark;
   bfpilot_proc_launch_begin(&mark);
   int rc = send_begin();
@@ -355,6 +369,11 @@ bfpilot_launch_payload_path(const char *path) {
   }
   const char *base = path ? strrchr(path, '/') : NULL;
   bfpilot_proc_launch_end(&mark, base ? base + 1 : path, 0, rc == 0);
+  if(!rc && !clock_gettime(CLOCK_MONOTONIC, &stamp)) {
+    snprintf(previous, sizeof(previous), "%s", path);
+    last_ms = stamp.tv_sec * 1000LL + stamp.tv_nsec / 1000000;
+  }
+  pthread_mutex_unlock(&manual);
   return rc;
 }
 

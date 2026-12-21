@@ -292,7 +292,8 @@ try:
     check(s == 200 and j["writable"], f"image opened for writing {s} {j}")
 
     s, j = call("/api/fs/upload/check", {"path": top_now() + "/bare.txt"})
-    check(s == 200 and j["existing"] == [{"index": 0, "file": True}], f"upload check sees the file in the image {j}")
+    check(s == 200 and j["existing"] == [{"index": 0, "file": True, "stamp": ""}],
+          f"image conflict is reported without a local filesystem stamp {j}")
     s, j = call("/api/fs/upload/check", {"path": top_now() + "/other.txt"})
     check(s == 200 and not j["existing"], "upload check: a new name is free")
     s, j = call("/api/fs/upload", b"new", path=top_now(), filename="bare.txt")

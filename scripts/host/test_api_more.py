@@ -78,7 +78,8 @@ shutil.copy(os.path.join(FIX, "data/pkg/Fixture Data Game.pkg"), os.path.join(FI
 os.symlink("/data/test/elsewhere", os.path.join(FIX, "data/test/mypkgs/link"))
 s, j = call("/api/packages/folders/add", post=True, path="/data/test/mypkgs/")
 check(s == 200 and j["folders"] == ["/data/test/mypkgs"], "folder added (trailing slash trimmed)")
-for bad, code in (("relative", 400), ("/data/test/nope", 404), ("/data/test/mypkgs", 409), ("/data/../etc", 400)):
+for bad, code in (("relative", 400), ("/data/test/nope", 404), ("/data/test/mypkgs", 409),
+                  ("/data//test/mypkgs", 409), ("/data/test/./mypkgs/", 409), ("/data/../etc", 400)):
     s, _ = call("/api/packages/folders/add", post=True, path=bad)
     check(s == code, f"folder add {bad!r} -> {code}")
 s, _ = call("/api/packages/folders/add", path="/data/test")
@@ -348,7 +349,8 @@ body = urllib.parse.urlencode([("path", "/data/keep/new one&.dat"), ("path", "/d
                                ("path", "/data/keep/folder"), ("path", "/data/none/x")]).encode()
 with urllib.request.urlopen(BASE + "/api/fs/upload/check", data=body, timeout=10) as r:
     j = json.loads(r.read())
-check(j["existing"] == [{"index": 1, "file": True}, {"index": 2, "file": False}], f"upload check lists what exists ({j})")
+check([(x["index"], x["file"]) for x in j["existing"]] == [(1, True), (2, False)] and
+      all(x["stamp"] for x in j["existing"]), f"upload check lists and identifies existing entries ({j})")
 s, _ = upload("other.dat", b"other")
 s, j = call("/api/fs/rename", src="/data/keep/other.dat", dst="/data/keep/save.dat")
 check(s == 409 and read("save.dat") == b"second" and read("other.dat") == b"other",

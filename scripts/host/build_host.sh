@@ -21,7 +21,7 @@ for a in "$repo"/assets/*; do
   python3 "$repo/scripts/pack_blob.py" page "$a" "gen/assets/$n.c" --path "$n"
 done
 cflags=(-std=gnu11 -O1 -g -Wall -Werror -Wno-unused-function -Wno-unused-result -Wno-format-truncation -Wno-stringop-truncation -Wno-misleading-indentation -D_GNU_SOURCE -DBFPILOT_HOST_BUILD=1
-  -DBFPILOT_ENABLE_NET_READ=1 -DBFPILOT_ENABLE_REMOTE_PKG=1 -DVERSION_TAG='"bfpilot-v0.5.1-dev.1220"' -DBUILD_VERSION='"v0.5.1-dev.1220-host"'
+  -DBFPILOT_ENABLE_NET_READ=1 -DBFPILOT_ENABLE_REMOTE_PKG=1 -DVERSION_TAG='"bfpilot-v0.5.1-dev.1221"' -DBUILD_VERSION='"v0.5.1-dev.1221-host"'
   '-DBFPILOT_NOTIFY_JOB_MS=bfpilot_fake_notify_ms()' -DBFPILOT_SEARCH_IDLE_S=4 -DBFPILOT_SDK_PATH='"host"' -DBFPILOT_ENABLE_HTTPS=1 -I"$tls/include" -I"$repo/scripts/host/shim" -I"$repo/src"
   -I"$repo/third_party/libsmb2/include" -I"$repo/third_party/yxml")
 srcs=(lite_main kernel_guard large_alloc packed_blob boot_marker diag websrv_lite asset fs mime notify search transfer

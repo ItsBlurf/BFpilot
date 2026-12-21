@@ -69,6 +69,23 @@ static struct {
 static pthread_mutex_t folders_lock = PTHREAD_MUTEX_INITIALIZER;
 static char folders[BFPILOT_PACKAGES_FOLDERS_MAX + 1][512];
 
+static void normalize_folder(char *path) {
+  if(path[0] != '/') return;
+  char *out = path, *in = path;
+  while(*in) {
+    while(*in == '/') in++;
+    size_t n = strcspn(in, "/");
+    if(n && !(n == 1 && *in == '.')) {
+      *out++ = '/';
+      memmove(out, in, n);
+      out += n;
+    }
+    in += n;
+  }
+  if(out == path) *out++ = '/';
+  *out = 0;
+}
+
 static int folders_load(int *count) {
   *count = 0;
   char *text = NULL;
@@ -80,7 +97,12 @@ static int folders_load(int *count) {
   rc = jl_parse(&d, text, size, 256) ? -EINVAL : 0;
   const jl_node *list = rc ? NULL : jl_get(&d, jl_root(&d), "folders");
   for(const jl_node *n = jl_first(&d, list); n && *count < BFPILOT_PACKAGES_FOLDERS_MAX; n = jl_next(&d, n))
-    if(!jl_string(&d, n, folders[*count], 512) && folders[*count][0] == '/') (*count)++;
+    if(!jl_string(&d, n, folders[*count], 512) && folders[*count][0] == '/') {
+      normalize_folder(folders[*count]);
+      int i = 0;
+      while(i < *count && strcmp(folders[i], folders[*count])) i++;
+      if(i == *count) (*count)++;
+    }
   jl_free(&d);
   free(text);
   return rc;
@@ -563,8 +585,8 @@ static int folders_request(const http_request_t *req) {
   else if(ex_is_post(req)) {
     char path[512];
     ex_arg(req, "path", path, sizeof(path));
+    normalize_folder(path);
     size_t n = strlen(path);
-    while(n > 1 && path[n - 1] == '/') path[--n] = 0;
     int found = -1;
     for(int i = 0; i < count; i++) if(!strcmp(folders[i], path)) found = i;
     struct stat st;

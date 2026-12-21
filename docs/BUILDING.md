@@ -69,10 +69,16 @@ The tests run on Linux or WSL and need no console:
 | `python3 scripts/host/test_permissions.py` | Linux walker, locked files, skipped links, depth and cancellation. Run as an ordinary user. |
 | `python scripts/host/ui_permissions_dialog.py` | All permission checkboxes, layout, translated failures and multi-selection in Chrome with simulated replies |
 | `python scripts/host/ui_pending_actions.py` | Delayed editor, path, search, log and setting actions with simulated replies |
+| `python scripts/host/ui_action_integrity.py` | Simulated delayed replies, offline scans, wrong-source actions, duplicate launches, storage and settings |
+| `python scripts/host/ui_integrity.py` | Local selections, Search permissions, keyboard focus, broken images, clipboard retries and two clients |
 | `python scripts/host/ui_permissions.py` | Real form submissions and readback of nested modes on a disposable host server |
 | `python scripts/host/ui_file_workflow.py` | Real browser folder uploads, TAR and separate downloads, clipboard, editor and deletion on the same kind of server |
 
-For the last two tests set `BFPILOT_URL` to the isolated host URL with a trailing slash.
+Run `python scripts/host/run_browser_regressions.py` for the combined file and
+action checks against an isolated, all-features host. The extras suite also
+checks concurrent writes on a second temporary filesystem.
+
+For the last three tests set `BFPILOT_URL` to the isolated host URL with a trailing slash.
 Use a fresh fixture, Clipboard mode, English and no other jobs. The permission
 API test in the extras suite also compares GET and POST with the files on disk.
 

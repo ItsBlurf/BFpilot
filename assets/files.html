@@ -1380,6 +1380,18 @@
       box-shadow: 0 0 0 3px var(--focus);
       outline: none;
     }
+      #editor-overlay > div:first-child, #image-overlay > div:first-child {
+      flex-wrap: wrap; gap: 8px; max-height: 60%; overflow: auto;
+    }
+    #editor-title, #image-title {
+      flex: 1 1 8rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #editor-title + div, #image-title + div {
+      display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; max-width: 100%;
+    }
+    #editor-textarea, #image-stage { min-height: 0; }
+    #image-error { text-align: center; padding: 1rem; }
+    #log-content:focus-visible, #editor-textarea:focus-visible { outline: 2px solid #6ec794 !important; }
   </style>
   <script type="text/javascript">BFOldStyles(document.querySelector('style')); document.addEventListener('DOMContentLoaded', function () { BFOldStyles(); });</script>
 </head>
@@ -1676,7 +1688,7 @@
       <h3 style="margin: 0; color: #fff; font-family: monospace;">Diagnostics &amp; Logs</h3>
       <div style="min-width: 0; max-width: 100%; display: flex; align-items: center; gap: calc(8px * var(--ts)); flex-wrap: wrap;">
         <input id="log-filter" type="text" placeholder="Filter logs..." style="background: #090d12; color: #fff; border: 1px solid #293645; padding: calc(6px * var(--ts)) calc(10px * var(--ts)); border-radius: 4px; font-family: monospace; font-size: calc(12px * var(--ts)); width: calc(130px * var(--ts)); outline: none;">
-        <select id="log-select" style="max-width: 100%; background: #090d12; color: #fff; border: 1px solid #293645; padding: calc(6px * var(--ts)) calc(10px * var(--ts)); border-radius: 4px; outline: none; cursor: pointer; font-family: monospace;">
+        <select id="log-select" aria-label="Logs" style="max-width: 100%; background: #090d12; color: #fff; border: 1px solid #293645; padding: calc(6px * var(--ts)) calc(10px * var(--ts)); border-radius: 4px; outline: none; cursor: pointer; font-family: monospace;">
           <option value="live" selected>Live Real-Time Logs (In-Memory Buffer)</option>
           <option value="bfpilot">BFpilot Disk Log (/data/BFpilot/log.txt)</option>
           <option value="error-history">PS5 Error History (/system_data/priv/error/history/)</option>
@@ -1690,10 +1702,10 @@
         <button id="log-close" class="button danger" style="padding: calc(6px * var(--ts)) calc(12px * var(--ts));">Close</button>
       </div>
     </div>
-    <div id="log-content" style="flex: 1; background: #090d12; color: #edf4f2; font-family: Consolas, Monaco, monospace; font-size: calc(13px * var(--ts)); padding: calc(16px * var(--ts)); overflow-y: auto; white-space: pre-wrap; border: 1px solid #293645; border-radius: 0 0 8px 8px; line-height: 1.5; outline: none;" readonly></div>
+    <div id="log-content" tabindex="0" style="flex: 1; background: #090d12; color: #edf4f2; font-family: Consolas, Monaco, monospace; font-size: calc(13px * var(--ts)); padding: calc(16px * var(--ts)); overflow-y: auto; white-space: pre-wrap; border: 1px solid #293645; border-radius: 0 0 8px 8px; line-height: 1.5; outline: none;" readonly></div>
   </div>
 
-  <div id="editor-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; padding: calc(20px * var(--ts)); box-sizing: border-box; flex-direction: column;">
+  <div id="editor-overlay" role="dialog" aria-modal="true" aria-labelledby="editor-title" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); z-index: 9998; padding: calc(20px * var(--ts)); box-sizing: border-box; flex-direction: column;">
     <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: calc(12px * var(--ts)); border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0;">
       <h3 id="editor-title" style="margin: 0; color: #fff; font-family: monospace;">Edit File</h3>
       <div>
@@ -1701,10 +1713,10 @@
         <button id="editor-close" class="button danger">Close</button>
       </div>
     </div>
-    <textarea id="editor-textarea" style="flex: 1; background: #090d12; color: #edf4f2; font-family: Consolas, Monaco, monospace; font-size: calc(14px * var(--ts)); padding: calc(12px * var(--ts)); border: 1px solid #293645; border-radius: 0 0 8px 8px; resize: none; outline: none; line-height: 1.5;" spellcheck="false"></textarea>
+    <textarea id="editor-textarea" aria-labelledby="editor-title" style="flex: 1; background: #090d12; color: #edf4f2; font-family: Consolas, Monaco, monospace; font-size: calc(14px * var(--ts)); padding: calc(12px * var(--ts)); border: 1px solid #293645; border-radius: 0 0 8px 8px; resize: none; outline: none; line-height: 1.5;" spellcheck="false"></textarea>
   </div>
 
-  <div id="image-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 9999; padding: calc(20px * var(--ts)); box-sizing: border-box; flex-direction: column;">
+  <div id="image-overlay" role="dialog" aria-modal="true" aria-labelledby="image-title" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 9999; padding: calc(20px * var(--ts)); box-sizing: border-box; flex-direction: column;">
     <div style="display: flex; justify-content: space-between; align-items: center; background: #111821; padding: calc(12px * var(--ts)); border: 1px solid #293645; border-bottom: 0; border-radius: 8px 8px 0 0;">
       <h3 id="image-title" style="margin: 0; color: #fff; font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%;">View Image</h3>
       <div style="display: flex; gap: calc(8px * var(--ts));">
@@ -1716,6 +1728,7 @@
       </div>
     </div>
     <div id="image-stage" style="flex: 1; background: #090d12; border: 1px solid #293645; border-radius: 0 0 8px 8px; display: flex; justify-content: center; align-items: center; overflow: hidden; position: relative; cursor: grab;">
+      <span id="image-error" role="status" hidden></span>
       <img id="image-img" style="max-width: 95%; max-height: 95%; object-fit: contain; transition: transform 0.15s ease-out; transform-origin: center; user-select: none; pointer-events: none;" src="" alt="">
     </div>
   </div>
@@ -2214,7 +2227,7 @@
 
     function api(url, signal) {
       return fetch(url, { cache: 'no-store', signal, headers: PAGE.headers }).then(async (response) => {
-        const body = await response.json().catch(() => ({}));
+        const body = await response.json().catch(() => ({ok:false, error:formatText('Invalid response')}));
         if (!response.ok || body.ok === false) {
           const error = new Error(body.error || ('HTTP ' + response.status));
           if (typeof body.currentPath === 'string') error.currentPath = body.currentPath;
@@ -2242,7 +2255,7 @@
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body
       }).then(async (response) => {
-        const data = await response.json().catch(() => ({}));
+        const data = await response.json().catch(() => ({ok:false, error:formatText('Invalid response')}));
         if (!response.ok || data.ok === false) {
           const error = new Error(data.error || ('HTTP ' + response.status));
           if (Number.isSafeInteger(data.verified)) error.verified = data.verified;
@@ -3205,6 +3218,16 @@
       }
     }
 
+    function independentEntries(entries) {
+      const folders = new Set(entries.filter(e => e.dir).map(entryPath));
+      return entries.filter(entry => {
+        let path = entryPath(entry);
+        for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1))
+          if (folders.has(path.slice(0, at))) return false;
+        return true;
+      });
+    }
+
     function selectedPaths() {
       return selectedEntries().map(entryPath);
     }
@@ -3366,6 +3389,7 @@
           dir: !!entry.dir,
           link: !!entry.link,
           size: entry.size,
+          stamp: entry.stamp,
           protocol: state.networkProtocol,
           path: entryPath(entry)
         }))
@@ -3543,7 +3567,7 @@
       // Build a combined regex for all terms
       const pattern = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
       const re = new RegExp('(' + pattern + ')', 'gi');
-      return escHtml(text).replace(re, '<mark>$1</mark>');
+      return text.split(re).map((part, i) => i % 2 ? '<mark>' + escHtml(part) + '</mark>' : escHtml(part)).join('');
     }
 
     function escHtml(s) {
@@ -4083,7 +4107,7 @@
         !paths.some(path => path.startsWith('/net/') || path.startsWith('/@ntfs-image/'));
     }
 
-    async function runTogether(verb, entries, target) {
+    async function runTogether(verb, entries, target, clipboard) {
       let items = entries.map(entry => ({ entry, replace: false }));
       let completed = true;
       while (items.length) {
@@ -4092,10 +4116,12 @@
         if (target) fields.set('dst', target);
         items.forEach(item => {
           fields.append('path', entryPath(item.entry));
+          if (item.entry.stamp) fields.append('expected', item.entry.stamp);
           if (item.replace) fields.append('replace', '1');
         });
+        let receipt;
         try {
-          await postForm('/api/fs/batch', fields);
+          receipt = await postForm('/api/fs/batch', fields);
         } catch (err) {
           if (!err.conflicts || !err.conflicts.length) throw err;
           const skipped = new Set();
@@ -4103,7 +4129,7 @@
             const item = items[index];
             if (confirm(formatText('{kind} conflict: "{name}" already exists in the target directory. {action}?', {
               kind: formatText(item.entry.dir ? 'Folder' : 'File'), name: item.entry.name,
-              action: formatText(item.entry.dir ? 'Merge' : 'Overwrite')
+              action: formatText(item.entry.dir ? 'Merge existing folders and replace matching files' : 'Overwrite')
             }))) item.replace = true;
             else skipped.add(item);
           });
@@ -4111,9 +4137,14 @@
           items = items.filter(item => !skipped.has(item));
           continue;
         }
-        pollJob();
-        const done = await waitJobIdle();
+        pollJob(receipt.jobId);
+        const done = await waitJobIdle(receipt.jobId);
         if (done.error) throw new Error(done.error);
+        if (verb === 'move' && clipboard && clipboard === state.clipboard && !completed) {
+          const moved = new Set(items.map(item => entryPath(item.entry)));
+          clipboard.entries = entries.filter(entry => !moved.has(entryPath(entry)));
+          updateClipboard();
+        }
         return completed;
       }
       return false;
@@ -4126,7 +4157,8 @@
     function localTransferPath(path) {
       return /^\/(data|mnt\/(usb|ext)\d+)(\/|$)/.test(path);
     }
-    async function executeTransfer(verb, entries, target) {
+    async function executeTransfer(verb, entries, target, clipboard) {
+      entries = independentEntries(entries);
       const targetRoot = currentShareRoot(target);
       const ntfsTarget = target.startsWith('/@ntfs-image/');
       const viewedTarget = cleanPath(target) === cleanPath(state.path);
@@ -4176,7 +4208,7 @@
       let completed = true;
       if (canRunTogether(entries.map(entryPath)) && canRunTogether([target, target])) {
         try {
-          completed = await runTogether(verb, entries, target);
+          completed = await runTogether(verb, entries, target, clipboard);
         } catch (err) {
           if ((err.message || '').toLowerCase().includes('job')) pollJob();
           toast(verb + ': ' + translateMessage(err.message), 'err');
@@ -4203,15 +4235,15 @@
           try { localStorage.setItem(copyKey, '1'); } catch (e) {}
         }
         try {
-          await postForm('/api/fs/' + verb, {
-            ...resume,
+          const receipt = await postForm('/api/fs/' + verb, {
+            ...resume, expected: source.startsWith('/@') ? '' : entry.stamp || '',
             src: source,
             dst: target,
             overwrite: '0',
             ...(ftp ? {ftpPublish: '1'} : {})
           });
-          pollJob();
-          const done = await waitJobIdle();
+          pollJob(receipt.jobId);
+          const done = await waitJobIdle(receipt.jobId);
           follow(done);
           if (done.error) {
             const failure = new Error(done.error);
@@ -4223,14 +4255,14 @@
             const filename = entry.name;
             const isDir = entry.dir;
             const typeStr = isDir ? formatText('Folder') : formatText('File');
-            const actionStr = isDir ? formatText('Merge') : formatText('Overwrite');
+            const actionStr = isDir ? formatText('Merge existing folders and replace matching files') : formatText('Overwrite');
             try {
               const moveProtocol = (entry.protocol === undefined ? state.networkProtocol : entry.protocol);
               if (verb === 'move' && currentShareRoot(source) !== targetRoot &&
                   (moveProtocol === 'ftp' || (moveProtocol === 'webdav' && isDir))) {
                 throw new Error('Choose an unused destination name for this move.');
               }
-              const fields = {src: source, dst: target, overwrite: '1', ...resume};
+              const fields = {src: source, dst: target, overwrite: '1', expected: entry.stamp || '', ...resume};
               if (ftp) {
                 if (isDir) throw new Error('Choose an unused destination folder name');
                 fields.ftpPublish = '1';
@@ -4247,9 +4279,9 @@
                 completed = false;
                 continue;
               }
-              await postForm('/api/fs/' + verb, fields);
-              pollJob();
-              const done = await waitJobIdle();
+              const receipt = await postForm('/api/fs/' + verb, fields);
+              pollJob(receipt.jobId);
+              const done = await waitJobIdle(receipt.jobId);
               follow(done);
               if (done.error) throw new Error(done.error);
             } catch (retryErr) {
@@ -4345,22 +4377,24 @@
       if (!confirmShadowMountWrite(target, clipboard.verb)) return;
 
       const completed = await executeTransfer(
-        clipboard.verb, clipboard.entries, target);
+        clipboard.verb, clipboard.entries, target, clipboard);
       if (completed) {
         toast((clipboard.verb === 'move' ? formatText('Moved') : formatText('Copied')) +
           formatText(' to ') + target, 'ok');
-        if (clipboard.verb === 'move') clearClipboard();
+        if (clipboard.verb === 'move' && state.clipboard === clipboard) clearClipboard();
       } else {
         toast(formatText('Some clipboard items were not pasted'), 'err');
       }
     }
 
-    async function waitJobIdle() {
+    async function waitJobIdle(jobId) {
       let missed = 0;
       for (;;) {
         try {
           const job = await api('/api/fs/job/status');
           missed = 0;
+          if (jobId && job.jobId !== jobId)
+            return {error: formatText('Transfer status changed. Check the destination.')};
           if (!job.busy) return job;
         } catch (err) {
           missed++;
@@ -4444,7 +4478,8 @@
         return;
       }
       const next = prompt(formatText('New name'), displayFsText(entries[0].name));
-      if (!next || next === entries[0].name) return;
+      if (!next || next === displayFsText(entries[0].name)) return;
+      if (/[\\/]/.test(next) || next === '.' || next === '..') return toast(formatText('Invalid name'), 'err');
       const srcPath = entryPath(entries[0]);
       const dstPath = joinPath(parentPath(srcPath), next);
       const folder = state.path;
@@ -4513,7 +4548,7 @@
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: body.toString()
         });
-        const data = await response.json().catch(() => ({}));
+        const data = await response.json().catch(() => ({ok:false, error:formatText('Invalid response')}));
         if (!response.ok || data.ok === false || !data.id) {
           throw new Error(data.error || ('HTTP ' + response.status));
         }
@@ -4654,13 +4689,13 @@
           body: body.toString()
         };
         let response = await fetch('/api/fs/pkg/install', options);
-        let data = await response.json().catch(() => ({}));
+        let data = await response.json().catch(() => ({ok:false, error:formatText('Invalid response')}));
         if (response.status === 409 && data.retryQueueId) {
           if (!confirm(formatText('A previous package submission is unconfirmed. Have you checked your PS5 notifications and confirmed it is safe to replace this queue?'))) return;
           body.append('retryAck', data.retryQueueId);
           options.body = body.toString();
           response = await fetch('/api/fs/pkg/install', options);
-          data = await response.json().catch(() => ({}));
+          data = await response.json().catch(() => ({ok:false, error:formatText('Invalid response')}));
         }
         if (!response.ok || data.ok === false) {
           throw new Error(data.error || ('HTTP ' + response.status));
@@ -5035,7 +5070,8 @@
     }
 
     async function deleteSelected() {
-      const paths = selectedPaths();
+      const entries = independentEntries(selectedEntries());
+      const paths = entries.map(entryPath);
       if (!paths.length) {
         toast(formatText('No selection'), 'err');
         return;
@@ -5047,7 +5083,7 @@
       let current = '';
       if (canRunTogether(paths)) {
         try {
-          await runTogether('delete', selectedEntries(), '');
+          await runTogether('delete', entries, '');
         } catch (err) {
           if ((err.message || '').toLowerCase().includes('job')) pollJob();
           toast('delete: ' + err.message, 'err');
@@ -5056,7 +5092,8 @@
         return;
       }
       state.pageQueue = paths.length > 1;
-      for (const path of paths) {
+      for (const entry of entries) {
+        const path = entryPath(entry);
         try {
           if (ntfs) {
             /* NTFS deletes finish in the reply and each one publishes a new
@@ -5065,9 +5102,9 @@
             current = result.currentPath;
             continue;
           }
-          await postForm('/api/fs/delete', { path, recursive: '1' });
-          pollJob();
-          const done = await waitJobIdle();
+          const receipt = await postForm('/api/fs/delete', { path, recursive: entry.dir ? '1' : '0', expected: entry.stamp || '' });
+          pollJob(receipt.jobId);
+          const done = await waitJobIdle(receipt.jobId);
           if (done.error) throw new Error(done.error);
         } catch (err) {
           if (ntfs && err.currentPath) current = err.currentPath;
@@ -5231,6 +5268,7 @@
         if (relPath) url += '&relpath=' + encodeURIComponent(relPath);
         if (unique) url += '&unique=1';
         if (overwrite) url += '&overwrite=1';
+        if (typeof overwrite === 'string') url += '&expected=' + encodeURIComponent(overwrite);
         if (ftpPublish) url += '&ftpPublish=1';
         if (revision) url += '&revision=' + encodeURIComponent(revision);
         if (uploadId) url += '&uploadId=' + uploadId;
@@ -5315,7 +5353,11 @@
         }
         const found = await postForm('/api/fs/upload/check', form);
         for (const entry of found.existing) {
-          if (entry.file) existing.push(uploads[start + entry.index]);
+          if (entry.file) {
+            const item = uploads[start + entry.index];
+            item.stamp = entry.stamp;
+            existing.push(item);
+          }
         }
       }
       if (!existing.length) return uploads;
@@ -5323,7 +5365,7 @@
         (existing.length > 5 ? '\n…' : '');
       if (confirm(formatText(existing.length === 1 ? 'This file already exists here:\n{names}\n\nReplace it?' :
         '{count} files already exist here:\n{names}\n\nReplace them?', { count: existing.length, names }))) {
-        existing.forEach(item => { item.overwrite = true; });
+        existing.forEach(item => { item.overwrite = item.stamp || true; });
         return uploads;
       }
       const fresh = uploads.filter(item => !existing.includes(item));
@@ -5517,7 +5559,8 @@
       return output;
     }
 
-    function pollJob() {
+    function pollJob(jobId) {
+      state.transferId = jobId || 0;
       const box = el('job');
       const fill = el('job-fill');
       const text = el('job-text');
@@ -5540,6 +5583,15 @@
         try {
           const job = await readTransferStatus();
           if (state.jobTimer !== timer) return;
+          if (jobId && job.jobId !== jobId) {
+            clearInterval(timer);
+            state.jobTimer = 0;
+            box.classList.remove('show');
+            return;
+          }
+          if (!jobId && ['copy', 'move', 'delete'].includes(job.verb)) {
+            state.transferId = jobId = job.jobId;
+          }
           missed = 0;
           const pct = job.totalKnown !== false && job.totalBytes > 0 ?
             Math.max(0, Math.min(100, (job.copiedBytes / job.totalBytes) * 100)) : 0;
@@ -5655,18 +5707,29 @@
 
     function openImageViewer(path) {
       el('image-title').textContent = baseName(path);
-      el('image-img').src = fileUrl(path);
+      const image = el('image-img');
+      const failure = el('image-error');
+      failure.hidden = true;
+      image.style.display = '';
+      image.onerror = () => {
+        image.style.display = 'none';
+        failure.textContent = formatText('Could not open this image');
+        failure.hidden = false;
+      };
+      image.src = fileUrl(path);
       imageScale = 1;
       imageRotate = 0;
       imgX = 0;
       imgY = 0;
       updateImageTransform();
       el('image-overlay').style.display = 'flex';
+      el('image-close').focus();
     }
 
     function closeImageViewer() {
       el('image-overlay').style.display = 'none';
-      el('image-img').src = '';
+      el('image-img').onerror = null;
+      el('image-img').removeAttribute('src');
     }
 
     function canEdit(entry) {
@@ -5679,9 +5742,12 @@
       return /\.(elf|bin|js)$/i.test(entry.name);
     }
 
+    let sendingPayload = false;
     async function launchPayloadPath(path) {
+      if (sendingPayload) return;
       const name = path.split('/').pop();
       if (!confirm(formatText('Load payload via elfldr (port 9021)?\n\n') + name)) return;
+      sendingPayload = true;
       try {
         const data = await api('/api/fs/launch?path=' + encodeURIComponent(path));
         if (data && data.ok) {
@@ -5691,7 +5757,7 @@
         }
       } catch (err) {
         toast(formatText('Launch failed: ') + translateMessage(err.message || err), 'err');
-      }
+      } finally { sendingPayload = false; }
     }
 
     function canOpenNtfs(entry) {
@@ -5703,7 +5769,7 @@
     async function ntfsVolume(query) {
       const response = await fetch('/api/fs/ntfs/volume?' + new URLSearchParams(query),
         { method: 'POST', cache: 'no-store', headers: PAGE.headers });
-      const body = await response.json().catch(() => ({}));
+      const body = await response.json().catch(() => ({ok:false, error:formatText('Invalid response')}));
       if (!response.ok || body.ok === false) throw new Error(body.error || ('HTTP ' + response.status));
       return body;
     }
@@ -5909,7 +5975,8 @@
       let u = (el('chmod-ur').checked ? 4 : 0) | (el('chmod-uw').checked ? 2 : 0) | (el('chmod-ux').checked ? 1 : 0);
       let g = (el('chmod-gr').checked ? 4 : 0) | (el('chmod-gw').checked ? 2 : 0) | (el('chmod-gx').checked ? 1 : 0);
       let o = (el('chmod-or').checked ? 4 : 0) | (el('chmod-ow').checked ? 2 : 0) | (el('chmod-ox').checked ? 1 : 0);
-      return '0' + u.toString(8) + g.toString(8) + o.toString(8);
+      const prior = el('chmod-octal').value;
+      return (/^[0-7]{4}$/.test(prior) ? prior[0] : '0') + u.toString(8) + g.toString(8) + o.toString(8);
     }
 
     function openChmodModal(entries) {
@@ -5919,8 +5986,10 @@
       }
       if (chmodActive || entries.some(entry => entry.link || entry.remote) || state.networkProtocol === 'ntfs')
         return toast(formatText('This item does not support these permissions'), 'err');
+      if (entries.length === 1 && entries[0].mode === undefined)
+        return toast(formatText('Refresh and check permissions'), 'err');
       chmodReturnFocus = document.activeElement;
-      chmodCurrentEntries = entries.map(entry => ({path:entryPath(entry), dir:entry.dir}));
+      chmodCurrentEntries = entries.map(entry => ({path:entryPath(entry), dir:entry.dir, stamp:entry.stamp}));
       el('chmod-modal-target').dir = entries.length === 1 ? 'ltr' : document.documentElement.dir;
       el('chmod-modal-target').textContent = entries.length === 1
         ? displayFsText(chmodCurrentEntries[0].path) : entries.length + formatText(' items selected');
@@ -5956,7 +6025,7 @@
       const mode = el('chmod-octal').value;
       if (!/^[0-7]{3,4}$/.test(mode)) return;
       const recursive = el('chmod-recursive').checked;
-      const entries = chmodCurrentEntries;
+      const entries = recursive ? independentEntries(chmodCurrentEntries) : chmodCurrentEntries;
       const active = {id:Date.now().toString(36) + Math.random().toString(36).slice(2), stop:false};
       chmodActive = active;
       const apply = el('chmod-modal-apply');
@@ -5987,7 +6056,8 @@
           current = entry.path;
           progress.textContent = summary(verified);
           const result = await postForm('/api/fs/chmod', {
-            path:current, mode, recursive:recursive && entry.dir ? '1' : '0', chmodId:active.id
+            path:current, mode, recursive:recursive && entry.dir ? '1' : '0', chmodId:active.id,
+            expected:entry.stamp || ''
           });
           if (!result.ok || !Number.isSafeInteger(result.verified))
             throw new Error(formatText('Refresh and check permissions'));
@@ -6015,7 +6085,22 @@
       openChmodModal(selectedEntries());
     }
 
+    // Keep browser keyboard navigation inside the active viewer.
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Tab') return;
+      const modal = ['editor-overlay','image-overlay','log-overlay'].map(el)
+        .find(node => node.style.display === 'flex');
+      if (!modal) return;
+      const fields = Array.from(modal.querySelectorAll('button,input,textarea,select,[tabindex="0"]'))
+        .filter(node => !node.disabled && node.getClientRects().length);
+      const index = fields.indexOf(document.activeElement);
+      event.preventDefault();
+      if (fields.length) fields[(index < 0 ? 0 :
+        index + (event.shiftKey ? -1 : 1) + fields.length) % fields.length].focus();
+    }, true);
+
     function openEditor(path) {
+      if (el('editor-overlay').style.display === 'flex') return;
       const readOnly = state.readOnly;
       const request = ++editorRequest;
       editorCurrentPath = path;
@@ -6030,6 +6115,7 @@
       el('editor-save').title = '';
       el('editor-title').textContent = formatText('Loading: ') + baseName(path);
       el('editor-overlay').style.display = 'flex';
+      el('editor-close').focus();
 
       api('/api/fs/text?path=' + encodeURIComponent(path))
         .then(data => {
@@ -6037,8 +6123,8 @@
           const text = data.text || '';
           const writable = data.writable === undefined ? !readOnly : data.writable;
           editorVersion = data.version || '';
-          editorOriginalContent = text;
           el('editor-textarea').value = text;
+          editorOriginalContent = el('editor-textarea').value;
           el('editor-textarea').disabled = false;
           el('editor-textarea').readOnly = !writable;
           el('editor-save').disabled = !writable;
@@ -6069,6 +6155,7 @@
     async function saveEditor() {
       if (el('editor-save').disabled || !editorCurrentPath || !editorVersion) return;
       const content = el('editor-textarea').value;
+      if (content === editorOriginalContent) return closeEditor();
       const path = editorCurrentPath;
       const request = editorRequest;
       const remote = path.startsWith('/net/');
@@ -6278,7 +6365,7 @@
     async function postFullscreen(route) {
       const response = await fetch('/api/settings/fullscreen' + route,
         { method: 'POST', cache: 'no-store', headers: { 'X-BFpilot-Action': 'extras' } });
-      const body = await response.json().catch(() => ({}));
+      const body = await response.json().catch(() => ({ok:false, error:formatText('Invalid response')}));
       if (!body.ok) throw new Error(body.error || ('HTTP ' + response.status));
     }
     async function setFullscreen(on) {
@@ -6328,6 +6415,7 @@
     function setFeature(name, on) {
       window.BFOff = window.BFOff.filter((x) => x !== name).concat(on ? [] : [name]);
       window.BFHideTabs();
+      if (!on && currentSection === name) showSection('files');
       updateSelection();
     }
     function setCopyMode(mode) {
@@ -6433,9 +6521,11 @@
       try {
         let res = await post('');
         if (res.status === 409 && res.body.conflict) {
-          if (!confirm(formatText('A payload named "{name}" is already in Payloads. Replace it? Choose Cancel to keep both.',
-            { name: entries[0].name }))) res = await post('keep');
-          else res = await post('replace');
+          if (!confirm(formatText('A payload named "{name}" is already in Payloads. Replace it?',
+            { name: entries[0].name }))) {
+            if (!confirm(formatText('Keep both files?'))) return;
+            res = await post('keep');
+          } else res = await post('replace');
         }
         featureOffReply(res.body);
         if (!res.body.ok) throw new Error(res.body.error || ('HTTP ' + res.status));
@@ -7045,7 +7135,9 @@
           setJobBox('upload', formatText('Cancelling upload...'), 0);
           return;
         }
-        fetch('/api/fs/job/cancel', PAGE).catch(() => {});
+        const suffix = state.transferId ? '?jobId=' + state.transferId : '';
+        try { await api('/api/fs/job/cancel' + suffix); }
+        catch (err) { toast(translateMessage(err.message), 'err'); }
       });
 
       el('upload-files').addEventListener('click', () => {
@@ -7294,7 +7386,7 @@
       try {
         let response = await stop(false);
         if (response.status === 409) {
-          const reason = ((await response.json().catch(() => ({}))).error) || formatText('BFpilot is busy');
+          const reason = ((await response.json().catch(() => ({ok:false, error:formatText('Invalid response')}))).error) || formatText('BFpilot is busy');
           const force = confirm(translateMessage(reason) + '\n\n' + formatText('Exit anyway? Unfinished work will stop.'));
           response = force ? await stop(true) : null;
         }

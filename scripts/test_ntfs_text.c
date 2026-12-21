@@ -130,7 +130,7 @@ static int image_has(const char *relative) {
 /* Start a copy or move job and wait for it; returns the job errno. */
 static int import(const char *src, const char *dst, int move, int overwrite, int expected) {
   http_request_t request = {.fd = -1};
-  assert(!spawn_copy_or_move_values(&request, move, src, dst, overwrite, "", 0, 0));
+  assert(!spawn_copy_or_move_values(&request, move, src, dst, overwrite, "", 0, 0, ""));
   if (response_status != expected) fprintf(stderr, "import %d %s\n", response_status, response);
   assert(response_status == expected);
   if (expected != 200) return 0;

@@ -112,7 +112,8 @@ static int copy_partial_file(const struct copy_arg *a, const char *stage,
   if(rc == 1) rc = copy_file_serial(in, &out, a->src, stage, left);
   if(rc || fsync(out)) { error = errno ? errno : EIO; goto done; }
   atomic_fetch_add(&g_job.writeback_syncs, 1);
-  apply_fchmod_0777(out);
+  error = copy_metadata(out, source);
+  if(error) goto done;
   if(fstat(out, verified)) { error = errno; goto done; }
   if(verified->st_size != source->st_size || verified->st_nlink != 1 ||
      verified->st_dev != device) { error = EAGAIN; goto done; }

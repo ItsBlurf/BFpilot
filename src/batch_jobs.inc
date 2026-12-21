@@ -4,7 +4,8 @@
 
 struct batch_item {
   char *path;
-  int   replace;
+  int   replace, covered;
+  char expected[ENTRY_STAMP];
 };
 
 struct batch_arg {
@@ -45,6 +46,9 @@ batch_parse(const char *body, struct batch_arg *a) {
       char *copy = strdup(path);
       if(!copy) return -ENOMEM;
       a->items[a->count++] = (struct batch_item){.path = copy};
+    } else if(size > 9 && !strncmp(cursor, "expected=", 9)) {
+      if(!a->count || form_component_decode(cursor + 9, size - 9,
+          a->items[a->count - 1].expected, ENTRY_STAMP)) return -EINVAL;
     } else if(size == 9 && !strncmp(cursor, "replace=1", 9)) {
       if(!a->count) return -EINVAL;
       a->items[a->count - 1].replace = 1;
@@ -69,7 +73,7 @@ batch_worker(void *context) {
   size_t done = 0;
   long batch_start_ms = monotonic_ms();
   for(; done < a->count; done++) {
-    if(done) job_reset(a->verb);
+    if(done) job_reset(a->verb, 0);
     atomic_store(&g_job.batch_index, (int)done + 1);
     if(job_cancelled()) {
       errno = ECANCELED;
@@ -79,11 +83,13 @@ batch_worker(void *context) {
     if(is_delete) {
       struct delete_arg *item = calloc(1, sizeof(*item));
       if(!item) { errno = ENOMEM; job_end(-1, "alloc"); break; }
+      memcpy(item->expected, a->items[done].expected, ENTRY_STAMP);
       snprintf(item->path, sizeof(item->path), "%s", a->items[done].path);
       delete_worker(item);
     } else {
       struct copy_arg *item = calloc(1, sizeof(*item));
       if(!item) { errno = ENOMEM; job_end(-1, "alloc"); break; }
+      memcpy(item->expected, a->items[done].expected, ENTRY_STAMP);
       snprintf(item->src, sizeof(item->src), "%s", a->items[done].path);
       snprintf(item->dst, sizeof(item->dst), "%s", a->dst);
       item->is_move = !strcmp(a->verb, "move");
@@ -173,6 +179,32 @@ transfer_batch_request(const http_request_t *req, const char *initial_data,
     batch_free(a);
     return serve_error(req, 400, "these items cannot be handled together");
   }
+  /* A recursive parent already includes each selected child. Keep the
+   * first of any duplicate paths and retain the order of independent roots. */
+  for(size_t i = 0; i < a->count; i++) {
+    struct batch_item *item = &a->items[i];
+    for(size_t j = 0; j < a->count; j++) {
+      if(j != i && path_is_same_or_child(a->items[j].path, item->path) &&
+         (j < i || strcmp(item->path, a->items[j].path))) {
+        item->covered = 1;
+        break;
+      }
+    }
+    if(!bfpilot_io_virtual_path(item->path)) {
+      struct stat st;
+      if(lstat(item->path, &st) || !stamp_matches(item->expected, &st)) {
+        batch_free(a);
+        return serve_error(req, 409, "Selection changed. Refresh and try again.");
+      }
+      entry_stamp(item->expected, &st);
+    }
+  }
+  size_t kept = 0;
+  for(size_t i = 0; i < a->count; i++) {
+    if(a->items[i].covered) free(a->items[i].path);
+    else a->items[kept++] = a->items[i];
+  }
+  a->count = kept;
   if(!is_delete) {
     json_buf_t b = {0};
     int found = 0;
@@ -189,6 +221,7 @@ transfer_batch_request(const http_request_t *req, const char *initial_data,
     batch_free(a);
     return serve_error(req, 409, "another file-manager job is already running");
   }
+  unsigned long sequence = atomic_load(&job_sequence);
   size_t count = a->count;
   atomic_store(&g_job.batch_total, (int)count);
   atomic_store(&g_job.batch_running, 1);
@@ -208,8 +241,8 @@ transfer_batch_request(const http_request_t *req, const char *initial_data,
     job_end(-1, "could not start job");
     return serve_error(req, 500, "could not start job");
   }
-  char response[64];
-  int length = snprintf(response, sizeof(response), "{\"ok\":true,\"count\":%lu}",
+  char response[112];
+  int length = snprintf(response, sizeof(response), "{\"ok\":true,\"jobId\":%lu,\"count\":%lu}", sequence,
                         (unsigned long)count);
   return websrv_send(req->fd, 200, "application/json", response, (size_t)length);
 }

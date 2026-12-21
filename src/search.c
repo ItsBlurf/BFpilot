@@ -1,4 +1,5 @@
 #include "fs_at.h"
+#include "entry_stamp.h"
 #include "fs_errors.h"
 /*
  * BFpilot - indexed filename/path search.
@@ -1451,7 +1452,7 @@ append_status_json(json_buf_t *b) {
   }
   if(running && started_at > 0) {
     long now = search_monotonic_ms();
-    if(now > elapsed_ms) elapsed_ms = now - elapsed_ms;
+    elapsed_ms = now > elapsed_ms ? now - elapsed_ms : 0;
   }
   pthread_mutex_unlock(&g_search.lock);
 
@@ -1744,6 +1745,24 @@ query_request(const http_request_t *req) {
       break;
     }
 
+    /* Refresh just the displayed page. An external rename need not set
+     * the index's stale flag. Never advertise the old type or access bits. */
+    struct stat current;
+    if(lstat(entry->path, &current)) {
+      if(errno == ENOENT || errno == ENOTDIR || errno == EACCES || errno == EPERM) {
+        matched--;
+        continue;
+      }
+      search_index_release(idx);
+      free(b.data);
+      return serve_error(req, 500, "Could not verify search results");
+    }
+    if(S_ISLNK(current.st_mode) || !!S_ISDIR(current.st_mode) != !!entry->dir) {
+      matched--;
+      continue;
+    }
+    char stamp[ENTRY_STAMP];
+    entry_stamp(stamp, &current);
     int json_ok = 1;
     if(!first && json_append(&b, ",") != 0) json_ok = 0;
     first = 0;
@@ -1753,9 +1772,9 @@ query_request(const http_request_t *req) {
        json_string(&b, entry->path) != 0 ||
        json_append(&b, ",\"name\":") != 0 ||
        json_string(&b, name) != 0 ||
-       json_appendf(&b, ",\"dir\":%s,\"size\":%llu,\"mtime\":%ld}",
-                    entry->dir ? "true" : "false", entry->size,
-                    entry->mtime) != 0) {
+       json_appendf(&b, ",\"stamp\":\"%s\",\"mode\":%u,\"dir\":%s,\"size\":%llu,\"mtime\":%ld}",
+                    stamp, (unsigned)(current.st_mode & 07777), entry->dir ? "true" : "false",
+                    (unsigned long long)current.st_size, (long)current.st_mtime) != 0) {
       search_index_release(idx);
       free(b.data);
       return -1;

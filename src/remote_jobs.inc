@@ -6,7 +6,10 @@ struct remote_record {
   char *relative;
   struct stat st;
   int staged;
-  unsigned char digest[SHA256_DIGEST_SIZE];
+  union {
+    unsigned char digest[SHA256_DIGEST_SIZE];
+    struct { dev_t device; ino_t inode; struct timespec modified; } published;
+  };
 };
 struct remote_manifest {
   struct remote_record *records;

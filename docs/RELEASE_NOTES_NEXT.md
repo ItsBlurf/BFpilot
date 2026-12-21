@@ -12,10 +12,20 @@ make the contents inaccessible. Symbolic links are skipped and the operation
 stops at a different filesystem. Cancelling stops further work. Changes
 already made remain in place.
 
-## Other fixes
+## File safety
 
-A restarted transfer can resume again after another interruption. Uploads
-check for local changes before replacing a file. The editor, search, copy
-settings and log viewer handle delayed responses more reliably.
+Search shows current permissions. Changing one checkbox keeps the other
+permission bits. BFpilot checks that local selections still match before
+acting, and handles a folder and its selected children once.
+
+Folder merges warn about matching files. Local moves check the destination
+before removing originals. Queued uploads recheck approved replacements,
+and **Start over** keeps recovery available after another interruption.
+
+## Everyday fixes
+
+Skipped moves stay on the clipboard. A second transfer can no longer make
+a cancelled one look successful. The editor keeps drafts in focus, and
+payload actions wait for the right list to load or save.
 
 [Full changelog](../CHANGELOG.md)

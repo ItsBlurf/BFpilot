@@ -50,7 +50,8 @@
     const init = { method: 'POST', cache: 'no-store', headers: { 'X-BFpilot-Action': 'extras' } };
     if (json !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(json); }
     const r = await fetch(url + q, init);
-    const body = await r.json().catch(() => ({}));
+    const body = await r.json().catch(() => null);
+    if (!body || typeof body.ok !== 'boolean') throw new Error(t('Invalid response'));
     if (!r.ok || body.ok === false) {
       const e = new Error(body.error || ('HTTP ' + r.status));
       e.status = r.status;
@@ -348,6 +349,7 @@
     const job = jobBox();
     async function openView() {
       stopTimers();
+      put(f.pane, empty(t('Loading…')));
       every(700, job.tick);
       const alive = viewAlive();
       const fn = { library: payLibrary, github: payGithub, catalog: payCatalog, running: payRunning, autoload: payAutoload }[pay.view];
@@ -415,7 +417,8 @@
       BF.toast(t('Download started'));
     } catch (err) {
       if (err.status === 409 && err.body && err.body.conflict) {
-        const replace = confirm(t('A payload with this name is already in the library. Replace it? Choose Cancel to keep both.'));
+        const replace = confirm(t('A payload with this name is already in the library. Replace it?'));
+        if (!replace && !confirm(t('Keep both files?'))) return;
         try { await post(url, Object.assign({}, params, { mode: replace ? 'replace' : 'keep' })); startedAt = Date.now(); BF.toast(t('Download started')); }
         catch (e) { fail(e); }
       } else fail(err);
@@ -430,7 +433,7 @@
       const s = await get('/api/payloads/catalogs');
       const index = s.sources.findIndex(x => x.url === up.catalog_url);
       if (index < 0) { BF.toast(t('That catalog is no longer in your list'), 'err'); return; }
-      return startDownload('/api/payloads/catalog/download', { source: index, id: up.catalog_id, mode: 'update', target: up.name });
+      return startDownload('/api/payloads/catalog/download', { source: index, catalogKey: s.sources[index].key || '', id: up.catalog_id, mode: 'update', target: up.name });
     } catch (e) { fail(e); }
   }
 
@@ -463,9 +466,13 @@
         const pic = p.icon ? img('/api/payloads/icon?' + new URLSearchParams({ name: p.name, v: p.mtime }), ext(p.name)) : tile(ext(p.name));
         return card(pic, [p.favorite ? '★ ' : '', p.name, up ? badge(t('Update: {v}', { v: up.latest }), 'warn') : null],
           [from, size(p.size)],
-          [button(t('Launch'), async () => {
+          [button(t('Launch'), async event => {
+            const trigger = event.currentTarget;
+            if (trigger.disabled) return;
             if (!confirm(t('Send {name} to the payload loader?', { name: p.name }))) return;
+            trigger.disabled = true;
             try { BF.toast((await post('/api/payloads/launch', { name: p.name })).message); refreshPayCounts(); } catch (e) { fail(e); }
+            finally { trigger.disabled = false; }
           }, 'primary'),
           up ? button(t('Update'), () => updatePayload(up)) : null,
           button(p.favorite ? t('Unfavorite') : t('Favorite'), async () => {
@@ -485,6 +492,8 @@
     const r = await get('/api/payloads/github/repos');
     if (!alive()) return;
     if (!pay.repo || !r.repos.includes(pay.repo)) pay.repo = r.repos[0] || '';
+    const repo = pay.repo;
+    let releaseRequest = 0;
     const input = h('input', { type: 'text', placeholder: 'owner/repo', 'aria-label': t('Add a repository') });
     const add = button(t('Add'), async () => {
       try { const res = await post('/api/payloads/github/repos/add', { repo: input.value }); pay.repo = res.repos[res.repos.length - 1]; reopen(); }
@@ -524,7 +533,7 @@
           const all = withPs4.has(rel.tag) || !ps5.length;
           const files = (all ? ps5.concat(ps4) : ps5).map(a =>
             button(`${a.name} (${size(a.size)})`, () => startDownload('/api/payloads/github/download',
-              { repo: pay.repo, tag: rel.tag, asset: a.name }), 'primary',
+              { repo, tag: rel.tag, asset: a.name }), 'primary',
               { title: a.checksum ? t('Checked against GitHub\'s SHA-256 after download') : t('GitHub published no checksum for this file') }));
           if (!all && ps4.length) files.push(button(t('Show PS4 files ({n})', { n: ps4.length }), () => { withPs4.add(rel.tag); draw(rel.tag); }));
           if (!rel.assets.length) files.push(h('span', { class: 'sx-note', text: t('No payload files') }));
@@ -542,12 +551,15 @@
       if (first) first.focus();
     }
     async function loadReleases(force) {
+      const mine = ++releaseRequest;
       if (!pay.repo) { put(list, empty(t('Add a repository to start.'))); return; }
       put(list, empty(t('Loading releases…')));
       try {
-        last = await get('/api/payloads/github/releases?' + new URLSearchParams({ repo: pay.repo, refresh: force ? 1 : 2 }));
+        const answer = await get('/api/payloads/github/releases?' + new URLSearchParams({ repo, refresh: force ? 1 : 2 }));
+        if (!alive() || mine !== releaseRequest) return;
+        last = answer;
         draw();
-      } catch (e) { put(list, warn(msg(e.message))); }
+      } catch (e) { if (alive() && mine === releaseRequest) put(list, warn(msg(e.message))); }
     }
     loadReleases(0);
   }
@@ -557,6 +569,9 @@
     const s = await get('/api/payloads/catalogs');
     if (!alive()) return;
     if (pay.source >= s.sources.length) pay.source = 0;
+    const source = pay.source, catalog = s.sources[source];
+    const binding = catalog && catalog.key ? {catalogKey: catalog.key} : {};
+    let catalogRequest = 0;
     const url = h('input', { type: 'url', placeholder: 'https://…/payloads_v2.json', 'aria-label': t('Catalog link') });
     const addRow = h('div', { class: 'sx-form', hidden: true }, url, button(t('Add catalog'), async () => {
       try { const r = await post('/api/payloads/catalogs/add', { url: url.value }); pay.source = r.sources.length - 1; reopen(); }
@@ -564,7 +579,7 @@
     }));
     const remove = s.sources[pay.source] && !s.sources[pay.source].default ? button(t('Remove this catalog'), async () => {
       if (!confirm(t('Remove this catalog from the list?'))) return;
-      try { await post('/api/payloads/catalogs/remove', { index: pay.source }); pay.source = 0; reopen(); } catch (e) { fail(e); }
+      try { await post('/api/payloads/catalogs/remove', { index: source, ...binding }); pay.source = 0; reopen(); } catch (e) { fail(e); }
     }) : null;
     const search = h('input', { type: 'text', placeholder: t('Search'), 'aria-label': t('Filter payloads'), value: pay.filter });
     const cats = h('div');
@@ -598,21 +613,26 @@
           [[p.version, p.category, p.author, p.installed && p.installed !== p.filename ? p.installed : ''].filter(Boolean).join(' · '),
             p.description ? h('div', { class: 'sx-sub clamp', text: p.description }) : null],
           [button(p.installed ? (p.update ? t('Update') : t('Download again')) : t('Download'),
-            () => startDownload('/api/payloads/catalog/download', { source: pay.source, id: p.id, mode: p.installed ? 'update' : '', target: p.installed }), 'primary')]);
+            () => startDownload('/api/payloads/catalog/download', { source, ...binding, id: p.id, mode: p.installed ? 'update' : '', target: p.installed }), 'primary')]);
       }) : [empty(t('Nothing matches.'))]));
     }
     search.addEventListener('input', draw);
     async function load(force) {
+      const mine = ++catalogRequest;
+      data = null;
+      put(cats);
       put(grid, empty(t('Loading catalog…')));
       try {
-        data = await get('/api/payloads/catalog?' + new URLSearchParams({ source: pay.source, refresh: force ? 1 : 2 }));
+        const reply = await get('/api/payloads/catalog?' + new URLSearchParams({ source, ...binding, refresh: force ? 1 : 2 }));
+        if (!alive() || mine !== catalogRequest) return;
+        data = reply;
         if (pay.category && !data.payloads.some(p => p.category === pay.category)) pay.category = '';
         drawCats();
         draw();
         if (data.has_icons) {
-          fetch('/api/payloads/catalog/icons?source=' + pay.source).then(r => r.json()).then(j => { icons = j.icons || {}; draw(); }).catch(() => {});
+          fetch('/api/payloads/catalog/icons?' + new URLSearchParams({source, ...binding})).then(r => r.json()).then(j => { if (!alive() || mine !== catalogRequest) return; icons = j.icons || {}; draw(); }).catch(() => {});
         }
-      } catch (e) { put(grid, warn(msg(e.message))); }
+      } catch (e) { if (alive() && mine === catalogRequest) put(grid, warn(msg(e.message))); }
     }
     load(0);
   }
@@ -625,10 +645,12 @@
     const scroll = paneParts(pane, [h('h3', { text: t('Running') }), button(t('Refresh'), () => load()),
       h('label', { for: 'sx-system' }, toggle, t('Show system processes'))]);
     put(scroll, note(t('Every payload is named payload.elf by the loader; BFpilot labels the ones it started.')), list);
+    let processRequest = 0;
     async function load() {
+      const mine = ++processRequest;
       let d;
-      try { d = await get('/api/system/processes' + (pay.showSystem ? '?system=1' : '')); } catch (e) { put(list, warn(msg(e.message))); return; }
-      if (!alive()) return;
+      try { d = await get('/api/system/processes' + (pay.showSystem ? '?system=1' : '')); } catch (e) { if (alive() && mine === processRequest) put(list, warn(msg(e.message))); return; }
+      if (!alive() || mine !== processRequest) return;
       const focused = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.pid;
       put(list, ...d.processes.map(p => row([p.label || p.name, badge(kinds[p.kind] || p.kind, p.kind === 'started' ? 'ok' : '')],
         [`PID ${p.pid}` + (p.rss ? ` · ${size(p.rss)}` : '')],
@@ -652,8 +674,10 @@
     if (alive()) every(3000, load);
   }
 
+  let savingAutoload;
   async function payAutoload(pane) {
     const alive = viewAlive();
+    if (savingAutoload) await savingAutoload.catch(() => {});
     const [a, lib] = await Promise.all([get('/api/payloads/autoload'), get('/api/payloads/library')]);
     if (!alive()) return;
     const cfg = JSON.parse(JSON.stringify(a.config));
@@ -674,15 +698,30 @@
           button(t('Remove'), () => { cfg.entries.splice(i, 1); draw(); })])) : [empty(t('The list is empty.'))]));
     }
     draw();
-    const scroll = paneParts(pane, [h('h3', { text: t('Autoload') }),
-      button(t('Save'), async () => {
-        try {
-          await post('/api/payloads/autoload/save', null, { enabled: cfg.enabled, wait_ms: Math.round(Number(wait.value) * 1000), entries: cfg.entries.map(e => ({ name: e.name, delay_ms: e.delay_ms, enabled: e.enabled !== false })) });
-          BF.toast(t('Saved'));
-          refreshPayCounts();
-        } catch (e) { fail(e); }
-      }, 'primary'),
-      button(t('Run now'), async () => { try { BF.toast((await post('/api/payloads/autoload/run')).message); } catch (e) { fail(e); } })]);
+    const config = () => ({ enabled: cfg.enabled, wait_ms: Math.round(Number(wait.value) * 1000),
+      entries: cfg.entries.map(e => ({ name: e.name, delay_ms: e.delay_ms, enabled: e.enabled !== false })) });
+    let saved = JSON.stringify(config());
+    const run = button(t('Run now'), async () => {
+      if (savingAutoload || JSON.stringify(config()) !== saved) return BF.toast(t('Save the list first'), 'err');
+      run.disabled = true;
+      try { BF.toast((await post('/api/payloads/autoload/run')).message); }
+      catch (e) { fail(e); }
+      finally { run.disabled = false; }
+    });
+    const save = button(t('Save'), async () => {
+      if (savingAutoload) return;
+      const snapshot = config();
+      run.disabled = save.disabled = true;
+      try {
+        savingAutoload = post('/api/payloads/autoload/save', null, snapshot);
+        await savingAutoload;
+        saved = JSON.stringify(snapshot);
+        BF.toast(t('Saved'));
+        refreshPayCounts();
+      } catch (e) { fail(e); }
+      finally { savingAutoload = null; run.disabled = save.disabled = false; }
+    }, 'primary');
+    const scroll = paneParts(pane, [h('h3', { text: t('Autoload') }), save, run]);
     put(scroll, h('div', { class: 'sx-panel' },
       h('label', { for: 'sx-al-on' }, enabled, t('Run this list when BFpilot starts')),
       h('div', { class: 'sx-form', style: 'margin:calc(10px * var(--ts)) 0' }, h('label', { for: 'sx-al-wait' }, t('Wait before starting'), wait, t('seconds'))),
@@ -744,7 +783,14 @@
         scan, network, info]);
       put(scroll, grid);
       draw();
-      function draw() {
+      function draw(failed) {
+        if (failed) {
+          scan.disabled = network.disabled = false;
+          scan.textContent = t('Scan again');
+          info.textContent = '';
+          put(grid, warn(t('Invalid response')));
+          return;
+        }
         if (!data) { put(grid, empty(t('Looking for packages…'))); return; }
         network.disabled = data.scanning;
         if (!data.scanning) scan.disabled = false;
@@ -770,7 +816,7 @@
       }
       drawPackages = draw;
     }
-    let drawPackages = () => {};
+    let scanRequest = 0, drawPackages = () => {};
     async function openFolders() {
       const folderInput = h('input', { type: 'text', placeholder: '/data/my-packages', 'aria-label': t('Folder to scan') });
       const list = h('div', { class: 'sx-rows' });
@@ -779,6 +825,15 @@
         try { await post('/api/packages/folders/add', { path: folderInput.value }); folderInput.value = ''; drawFolders(); load(1); } catch (e) { fail(e); }
       }, 'primary')), list,
       note(t('Always scanned: the top of each USB and M.2 drive and its pkg folder, /data/pkg, and packages found by Index All in Files. Scan network looks at the top of each saved connection and in its pkg folder.')));
+      folderInput.addEventListener('keydown', e => {
+        if (e.isComposing) return;
+        const next = folderInput.nextElementSibling;
+        if (e.key === 'Enter' || (e.key === 'ArrowRight' && folderInput.selectionStart === folderInput.value.length)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.key === 'Enter') next.click(); else next.focus();
+        }
+      });
       async function drawFolders() {
         try {
           const d = await get('/api/packages/folders');
@@ -793,15 +848,22 @@
       try { await post('/api/packages/scan-network'); load(0); } catch (e) { fail(e); }
     }
     async function load(force) {
+      const mine = ++scanRequest;
       const alive = viewAlive();
       try {
         const fresh = await get('/api/packages/list' + (force ? '?refresh=1' : ''));
-        if (!alive()) return;
+        if (!alive() || mine !== scanRequest) return;
         data = fresh;
         counts();
         drawPackages();
-        if (data.scanning) later(800, () => load(0));
-      } catch (e) { BF.toast(e.message, 'err'); }
+        if (data.scanning) later(800, () => { if (mine === scanRequest) load(0); });
+      } catch (e) {
+        if (!alive() || mine !== scanRequest) return;
+        data = null;
+        counts();
+        drawPackages(true);
+        BF.toast(e.message, 'err');
+      }
     }
     open();
     load(0);
@@ -936,7 +998,8 @@
         if (!roots.some(([v]) => v === st.root)) st.root = '/';
         const drawRoots = () => put(rootChips, chips(t('Drive'), roots, st.root, (k) => { st.root = k; drawRoots(); load(); }));
         drawRoots();
-      }).catch(() => {});
+        load();
+      }).catch(() => { st.root = '/'; load(); });
       let asked = 0;
       async function load() {
         const mine = ++asked; // an older answer never replaces a newer choice
@@ -949,7 +1012,6 @@
           put(list, indexWarning(d), bigRows(d.results, kind));
         } catch (e) { if (mine === asked) { info.textContent = ''; put(list, indexProblem(e)); } }
       }
-      load();
     }
 
     async function openTitles() {
@@ -959,7 +1021,7 @@
       const scroll = paneParts(f.pane, [h('h3', { text: t('Games and apps') }), search]);
       put(scroll, kindChips, note(t('Uninstalling asks the console to remove the title, the same way the home screen does. Saved data is kept.')), grid);
       let list = [];
-      try { list = await titlesReady; } catch (e) { put(grid, warn(msg(e.message))); return; }
+      try { await titlesReady; list = titles; } catch (e) { put(grid, warn(msg(e.message))); return; }
       const order = { app: 0, patch: 1, addcont: 2 };
       function drawKinds() {
         const by = { app: 0, patch: 0, addcont: 0 };
@@ -997,8 +1059,9 @@
             const e = await get('/api/storage/exists?' + new URLSearchParams({ kind: x.kind, id: x.id, label: x.label || '' }));
             if (!e.exists) {
               BF.toast(t('Removed {name}', { name: x.name }));
-              list = list.filter(y => y !== x);
-              titles = list;
+              const index = titles.indexOf(x);
+              if (index >= 0) titles.splice(index, 1);
+              list = titles;
               f.count('titles', list.length);
               drawKinds();
               draw();
@@ -1028,13 +1091,17 @@
     box.addEventListener('change', async () => {
       const on = box.checked;
       box.disabled = true;
-      try { if (await save(on) === false) box.checked = !on; } catch (e) { box.checked = !on; fail(e); }
+      const request = Promise.resolve().then(() => save(on));
+      pendingSettings.add(request);
+      try { if (await request === false) box.checked = !on; } catch (e) { box.checked = !on; fail(e); }
+      finally { pendingSettings.delete(request); }
       box.disabled = false;
       if (document.activeElement === document.body) box.focus({ preventScroll: true });
     });
     return box;
   }
 
+  const pendingSettings = new Set();
   let pendingCopyMode = null;
   async function renderSettings(root) {
     const f = frame(t('Settings'), null);
@@ -1043,6 +1110,7 @@
     const scroll = paneParts(f.pane, null);
     // A quick return to Settings must read the result of the previous save.
     if (pendingCopyMode) await pendingCopyMode.catch(() => {});
+    await Promise.all([...pendingSettings].map(p => p.catch(() => {})));
     if (!alive()) return;
     const [prefs, first, about] = await Promise.all(['prefs', 'system', 'console'].map(x => get('/api/settings/' + x).catch(() => null)));
     if (!alive()) return;

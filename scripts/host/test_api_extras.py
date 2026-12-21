@@ -156,6 +156,8 @@ check(s == 400, "overlong basename rejected before import")
 before = len(received())
 s, j = call("/api/payloads/launch", post=True, name="receipt.elf")
 check(s == 200, "launch sends the payload")
+s, _ = call("/api/payloads/launch", post=True, name="receipt.elf")
+check(s >= 400 and len(received()) == before + 1, "immediate duplicate launch blocked")
 rec = received()
 check(len(rec) == before + 1 and rec[-1].split()[2] == src_sha, "loader received the exact bytes")
 s, j = call("/api/system/processes")
@@ -570,6 +572,10 @@ check(s == 200 and not j["updates"] and j["failed"] == 1 and j["checked"] == 1, 
 meta["sha256"] = SHA["hello.elf"]
 json.dump(meta, open(details, "w"))
 fixture_mode()
+for index in (0, 1):
+    args = {"catalogKey": "outdated"} if index else {}
+    s, _ = call("/api/payloads/catalogs/remove", post=True, index=index, **args)
+    check(s == 409, "built-in and stale catalog removals blocked")
 s, j = call("/api/payloads/catalogs/remove", post=True, index=1)
 check(s == 200 and len(j["sources"]) == 1, "custom catalog removed")
 s, j = call("/api/payloads/catalogs/reset", post=True)

@@ -347,6 +347,9 @@ config_value_safe(const char *value, int allow_empty) {
 }
 
 
+#include "entry_stamp.h"
+static atomic_ulong job_sequence;
+
 struct job_state {
   pthread_mutex_t lock;
   atomic_int      busy;
@@ -506,7 +509,7 @@ job_cancelled(void) {
 }
 
 
-static void job_reset(const char *verb);
+static void job_reset(const char *verb, int first);
 
 static int
 job_begin(const char *verb) {
@@ -519,10 +522,7 @@ job_begin(const char *verb) {
     return 0;
   }
   atomic_store(&g_du_cancel, 1);
-  atomic_store(&g_job.cancel, 0);
-  atomic_store(&g_job.batch_index, 0);
-  atomic_store(&g_job.batch_total, 0);
-  job_reset(verb);
+  job_reset(verb, 1);
   return 1;
 }
 
@@ -530,8 +530,14 @@ job_begin(const char *verb) {
 /* Clears the counters for a new job or the next item of a batch. A cancel
  * request stays. */
 static void
-job_reset(const char *verb) {
+job_reset(const char *verb, int first) {
   pthread_mutex_lock(&g_job.lock);
+  if(first) {
+    atomic_store(&g_job.cancel, 0);
+    atomic_store(&g_job.batch_index, 0);
+    atomic_store(&g_job.batch_total, 0);
+    atomic_fetch_add(&job_sequence, 1);
+  }
   /* A status request can arrive before the copy worker inspects its source. */
   atomic_store(&g_job.total_known, strcmp(verb, "copy") != 0 && strcmp(verb, "move") != 0);
   /* The status snapshot shares this lock. Reset only per-item measurements,
@@ -1043,6 +1049,16 @@ static int reserve_internal_output(int fd, unsigned long long size) {
 
 /* Share the bounded source records used for network moves. Only fallback
  * moves allocate records. Ordinary copies and same-device renames stay cheap. */
+/* Some USB filesystems have fixed modes or dates. Propagate I/O errors. */
+static int copy_metadata(int fd, const struct stat *source) {
+  struct timespec times[2] = {source->st_atim, source->st_mtim};
+  if(fchmod(fd, source->st_mode & 0777) && errno != ENOTSUP &&
+     errno != EINVAL && errno != EPERM && errno != ENOSYS) return errno;
+  if(futimens(fd, times) && errno != ENOTSUP && errno != EINVAL &&
+     errno != EPERM && errno != ENOSYS) return errno;
+  return 0;
+}
+
 struct remote_manifest;
 static int remote_identity(const struct stat *, const struct stat *, int);
 static int remote_record_add(struct remote_manifest *, const char *, const struct stat *);
@@ -1077,7 +1093,7 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
     errno = saved_errno;
     return -1;
   }
-  apply_fchmod_0777(out);
+
 
 #ifdef F_RDAHEAD
   (void)fcntl(in, F_RDAHEAD, 1);
@@ -1149,6 +1165,7 @@ copy_file(const char *src, const char *dst, const struct stat *expected) {
 #ifdef POSIX_FADV_DONTNEED
   (void)posix_fadvise(in, 0, 0, POSIX_FADV_DONTNEED);
 #endif
+  if(!rc && (saved_errno = copy_metadata(out, expected)) != 0) rc = -1;
   if(close(in) != 0 && rc == 0) {
     saved_errno = errno;
     job_set_error("close(%s): %s", src, strerror(errno));
@@ -1229,7 +1246,9 @@ static int copy_recursive(const char *src, const char *dst, dev_t root_dev,
   return rc == 0 ? 0 : -1;
 }
 
+static int published_matches(const struct remote_manifest *, const char *, const char *);
 struct delete_context {
+  const char *destination;
   int progress;
   const struct remote_manifest *move;
 };
@@ -1244,11 +1263,18 @@ static int delete_entry(const char *path, const char *relative,
     const struct stat *original = remote_record_find(remove->move, relative);
     /* Removing children changes directory times. Require its identity and
      * rely on rmdir to refuse any newly arrived child. */
-    if(!original || !remote_identity(original, &current, S_ISREG(current.st_mode))) {
+    /* Unlinking an earlier name of the same file changes its ctime. */
+    if(!original || (!remote_identity(original, &current, S_ISREG(current.st_mode)) &&
+       !(S_ISREG(current.st_mode) && current.st_nlink < original->st_nlink &&
+         remote_identity(original, &current, 0) && original->st_size == current.st_size &&
+         original->st_mtim.tv_sec == current.st_mtim.tv_sec &&
+         original->st_mtim.tv_nsec == current.st_mtim.tv_nsec))) {
       job_set_error("Source changed during move. Kept %s", path);
       return -EAGAIN;
     }
   }
+  if(remove->destination && !published_matches(remove->move, remove->destination, relative))
+    return -EAGAIN;
   if(remove->progress) job_set_current(path);
   if((S_ISDIR(st->st_mode) ? rmdir(path) : unlink(path)) != 0) return -errno;
   if(remove->progress) {
@@ -1305,6 +1331,21 @@ void transfer_recover_stale_stages(void) {
   pthread_attr_destroy(&attr);
 }
 
+/* Check each nested target both in preflight and just before publishing. */
+static int destination_state(const char *path, struct stat *now,
+                             const struct remote_manifest *before) {
+  const struct stat *old = remote_record_find(before, path);
+  if(lstat(path, now)) {
+    if(errno == ENOENT && old) errno = EAGAIN;
+    return -1;
+  }
+  if(!old || !remote_identity(old, now, 1) || S_ISLNK(now->st_mode)) {
+    errno = EAGAIN;
+    return -1;
+  }
+  return 0;
+}
+
 /*
  * Validate an existing-directory merge before changing the destination. Both
  * trees must remain on the destination filesystem and directory/file type
@@ -1312,7 +1353,7 @@ void transfer_recover_stale_stages(void) {
  */
 static int
 validate_staged_merge_inner(const char *staged, const char *destination,
-                            dev_t destination_dev, unsigned depth) {
+                            dev_t destination_dev, unsigned depth, const struct remote_manifest *before) {
   if(job_cancelled()) {
     errno = ECANCELED;
     return -1;
@@ -1327,7 +1368,7 @@ validate_staged_merge_inner(const char *staged, const char *destination,
     errno = EXDEV;
     return -1;
   }
-  if(lstat(destination, &destination_st) != 0) {
+  if(destination_state(destination, &destination_st, before) != 0) {
     return errno == ENOENT ? 0 : -1;
   }
   if(destination_st.st_dev != destination_dev) {
@@ -1362,7 +1403,7 @@ validate_staged_merge_inner(const char *staged, const char *destination,
        join_path_checked(destination_child, sizeof(destination_child),
                          destination, entry->d_name) != 0 ||
        validate_staged_merge_inner(staged_child, destination_child,
-                                   destination_dev, depth + 1) != 0) {
+                                   destination_dev, depth + 1, before) != 0) {
       saved_errno = errno;
       rc = -1;
       break;
@@ -1379,15 +1420,15 @@ validate_staged_merge_inner(const char *staged, const char *destination,
 
 static int
 validate_staged_merge(const char *staged, const char *destination,
-                      dev_t destination_dev) {
-  return validate_staged_merge_inner(staged, destination, destination_dev, 0);
+                      dev_t destination_dev, const struct remote_manifest *before) {
+  return validate_staged_merge_inner(staged, destination, destination_dev, 0, before);
 }
 
 
 /* Move a fully-written staging tree into an existing directory. */
 static int
 merge_staged_tree_inner(const char *staged, const char *destination,
-                        dev_t destination_dev, unsigned depth) {
+                        dev_t destination_dev, unsigned depth, const struct remote_manifest *before) {
   if(depth > BFPILOT_FS_MAX_DEPTH) {
     errno = ELOOP;
     return -1;
@@ -1402,7 +1443,7 @@ merge_staged_tree_inner(const char *staged, const char *destination,
     errno = EXDEV;
     return -1;
   }
-  if(lstat(destination, &destination_st) != 0) {
+  if(destination_state(destination, &destination_st, before) != 0) {
     if(errno != ENOENT) return -1;
     return rename(staged, destination);
   }
@@ -1445,7 +1486,7 @@ merge_staged_tree_inner(const char *staged, const char *destination,
        join_path_checked(destination_child, sizeof(destination_child),
                          destination, entry->d_name) != 0 ||
        merge_staged_tree_inner(staged_child, destination_child,
-                               destination_dev, depth + 1) != 0) {
+                               destination_dev, depth + 1, before) != 0) {
       saved_errno = errno;
       rc = -1;
       break;
@@ -1466,8 +1507,8 @@ merge_staged_tree_inner(const char *staged, const char *destination,
 
 static int
 merge_staged_tree(const char *staged, const char *destination,
-                  dev_t destination_dev) {
-  return merge_staged_tree_inner(staged, destination, destination_dev, 0);
+                  dev_t destination_dev, const struct remote_manifest *before) {
+  return merge_staged_tree_inner(staged, destination, destination_dev, 0, before);
 }
 
 
@@ -1475,6 +1516,7 @@ struct copy_arg {
   char src[1024];
   char dst[1024];
   char revision[17];
+  char expected[ENTRY_STAMP];
   int  ftp_publish;
   int  is_move;
   int  overwrite;
@@ -1490,9 +1532,46 @@ static int dav_revision_valid(const char *revision) {
 #include "remote_jobs.inc"
 #include "copy_resume.inc"
 
+static int snapshot_destination(const char *path, const char *relative,
+                                const struct stat *st, void *opaque) {
+  (void)relative;
+  return remote_record_add(opaque, path, st);
+}
+
+/* A rename changes ctime. Remember staged identities before publishing. */
+static int remember_output(struct remote_manifest *move, const char *stage) {
+  for(size_t i = 0; i < move->count; i++) {
+    if(job_cancelled()) return -ECANCELED;
+    struct remote_record *entry = &move->records[i];
+    if(S_ISDIR(entry->st.st_mode)) continue;
+    char path[1024];
+    if(*entry->relative && join_path_checked(path, sizeof(path), stage, entry->relative)) return -errno;
+    struct stat st;
+    if(lstat(*entry->relative ? path : stage, &st)) return -errno;
+    if(!S_ISREG(st.st_mode) || st.st_size != entry->st.st_size) return -EAGAIN;
+    entry->published.device = st.st_dev;
+    entry->published.inode = st.st_ino;
+    entry->published.modified = st.st_mtim;
+  }
+  return 0;
+}
+
+static int published_matches(const struct remote_manifest *move, const char *dst, const char *relative) {
+  const struct remote_record *entry = remote_record_lookup(move, relative);
+  char path[1024];
+  if(!entry || (*relative && join_path_checked(path, sizeof(path), dst, relative))) return 0;
+  struct stat st;
+  if(lstat(*relative ? path : dst, &st)) return 0;
+  if(S_ISDIR(entry->st.st_mode)) return S_ISDIR(st.st_mode);
+  return S_ISREG(st.st_mode) && st.st_dev == entry->published.device &&
+    st.st_ino == entry->published.inode && st.st_size == entry->st.st_size &&
+    st.st_mtim.tv_sec == entry->published.modified.tv_sec &&
+    st.st_mtim.tv_nsec == entry->published.modified.tv_nsec;
+}
+
 /* First check the whole source without deleting anything. Recheck each
  * entry at removal too, in case a writer raced the verification walk. */
-static int finish_local_move(const char *src, dev_t dev, struct remote_manifest *move) {
+static int finish_local_move(const char *src, const char *dst, dev_t dev, struct remote_manifest *move) {
   if(!move->count) return -EAGAIN;
   qsort(move->records, move->count, sizeof(*move->records), remote_record_compare);
   struct remote_copy verify = {.manifest = *move};
@@ -1500,7 +1579,11 @@ static int finish_local_move(const char *src, dev_t dev, struct remote_manifest 
   int rc = bfpilot_tree_walk(src, dev, remote_verify_source, walk_job_cancelled, &verify);
   if(rc) return rc;
   if(verify.verified_count != move->count) return -EAGAIN;
-  struct delete_context remove = {.move = move};
+  for(size_t i = 0; i < move->count; i++) {
+    if(job_cancelled()) return -ECANCELED;
+    if(dst && !published_matches(move, dst, move->records[i].relative)) return -EAGAIN;
+  }
+  struct delete_context remove = {.move = move, .destination = dst};
   return bfpilot_tree_walk_post(src, dev, delete_entry, walk_job_cancelled, &remove);
 }
 
@@ -1639,7 +1722,7 @@ ntfs_import_worker(struct copy_arg *a) {
   /* A move removes the local source only after every entry was written. */
   if(!rc && a->is_move) {
     job_set_current(a->src);
-    rc = finish_local_move(a->src, src_st.st_dev, &moved);
+    rc = finish_local_move(a->src, NULL, src_st.st_dev, &moved);
     if(rc) message = "Copied into the NTFS image. Check the source before removing anything.";
   }
   remote_manifest_free(&moved);
@@ -1716,6 +1799,10 @@ copy_worker(void *arg) {
   bfpilot_log("transfer worker start verb=%s src=%s dst=%s",
               a->is_move ? "move" : "copy", a->src, a->dst);
   if(lstat(a->src, &src_st)) return finish_local_job(a, errno, "source not found");
+  if(!stamp_matches(a->expected, &src_st))
+    return finish_local_job(a, EAGAIN, "Selection changed. Refresh and try again.");
+  if(S_ISDIR(src_st.st_mode) && path_is_same_or_child(a->src, a->dst))
+    return finish_local_job(a, EINVAL, "refusing to place a folder inside itself");
   if(!S_ISREG(src_st.st_mode) && !S_ISDIR(src_st.st_mode))
     return finish_local_job(a, EOPNOTSUPP, "source type is not supported");
   pthread_mutex_lock(&g_job.lock);
@@ -1812,6 +1899,15 @@ copy_worker(void *arg) {
     }
     snprintf(staging_dst, sizeof(staging_dst), "%s", partial);
   }
+  struct remote_manifest before = {0};
+  if(merge_existing_dir) {
+    int scan = bfpilot_tree_walk(final_dst, dst_st.st_dev, snapshot_destination, walk_job_cancelled, &before);
+    if(scan) {
+      remote_manifest_free(&before);
+      return finish_local_job(a, -scan, "Cannot verify merge destination");
+    }
+    qsort(before.records, before.count, sizeof(*before.records), remote_record_compare);
+  }
   struct copy_plan plan;
   copy_plan_start(&plan, a->src, &src_st, a->dst);
   struct remote_manifest moved = {0};
@@ -1826,7 +1922,12 @@ copy_worker(void *arg) {
     copy_errno = rc ? (errno ? errno : EIO) : 0;
   }
   copy_plan_finish(&plan);
+  if(!rc && a->is_move) {
+    rc = remember_output(&moved, staging_dst);
+    if(rc) copy_errno = -rc;
+  }
   if(rc || job_cancelled()) {
+    remote_manifest_free(&before);
     int error = copy_errno ? copy_errno : ECANCELED;
     remote_manifest_free(&moved);
     if(resume) {
@@ -1852,16 +1953,18 @@ copy_worker(void *arg) {
     job_set_error("Destination changed during copy. Kept %s", final_dst);
   } else if(merge_existing_dir) {
     finalize_rc = validate_staged_merge(staging_dst, final_dst,
-                                        (dev_t)dst_st.st_dev);
+                                        (dev_t)dst_st.st_dev, &before);
     if(finalize_rc == 0) {
       finalize_rc = merge_staged_tree(staging_dst, final_dst,
-                                      (dev_t)dst_st.st_dev);
+                                      (dev_t)dst_st.st_dev, &before);
     }
   } else {
     finalize_rc = rename(staging_dst, final_dst);
   }
+  int finalize_error = errno;
+  remote_manifest_free(&before);
   if(finalize_rc) {
-    int error = errno ? errno : EIO;
+    int error = finalize_error ? finalize_error : EIO;
     remote_manifest_free(&moved);
     if(!resume) (void)delete_recursive_force(staging_dst);
     job_set_error("finalize: %s", strerror(error));
@@ -1877,7 +1980,7 @@ copy_worker(void *arg) {
     remote_manifest_free(&moved);
     return finish_local_job(a, EAGAIN, "Destination changed. Original kept.");
   }
-  rc = finish_local_move(a->src, src_st.st_dev, &moved);
+  rc = finish_local_move(a->src, final_dst, src_st.st_dev, &moved);
   remote_manifest_free(&moved);
   if(rc)
     job_set_error("Copied. Check remaining source files: %s",
@@ -1889,6 +1992,7 @@ copy_worker(void *arg) {
 
 
 struct delete_arg {
+  char expected[ENTRY_STAMP];
   char path[1024];
 #ifdef BFPILOT_ENABLE_NET_READ
   bfpilot_io_t *network;
@@ -1941,6 +2045,7 @@ delete_worker(void *arg) {
   long items = 0, bytes = 0;
   struct stat root_st;
   if(lstat(a->path, &root_st)) return finish_local_job(a, errno, "source not found");
+  if(!stamp_matches(a->expected, &root_st)) return finish_local_job(a, EAGAIN, "Selection changed. Refresh and try again.");
   job_set_current("Scanning folder");
   if(size_walker(a->path, root_st.st_dev, &items, &bytes, 1)) {
     int error = errno;
@@ -1950,6 +2055,9 @@ delete_worker(void *arg) {
   atomic_store(&g_job.total_files, (int)(items > 0 ? items : 1));
   atomic_store(&g_job.total_bytes, bytes);
 
+  struct stat check_root;
+  if(lstat(a->path, &check_root) || !remote_identity(&root_st, &check_root, 1))
+    return finish_local_job(a, EAGAIN, "Selection changed. Refresh and try again.");
   int error = delete_recursive(a->path, root_st.st_dev, 1) ? errno : 0;
   if(error) job_set_error("delete: %s", job_cancelled() ? "cancelled" : strerror(error));
   if(!error || atomic_load(&g_job.done_files)) bfpilot_search_mark_stale("delete");
@@ -1970,7 +2078,7 @@ chmod_cancelled(void *context) {
  * mode checks, cancellation, readback, and partial failure reporting. */
 static int
 chmod_values(const http_request_t *req, const char *path,
-             const char *digits, const char *flag, const char *id) {
+             const char *digits, const char *flag, const char *id, const char *expected) {
   mode_t mode;
   if(strlen(digits) < 3 || bfpilot_parse_mode_octal(digits, &mode))
     return serve_error(req, 400, "bad mode (use octal like 444 or 755)");
@@ -1979,6 +2087,11 @@ chmod_values(const http_request_t *req, const char *path,
     return serve_error(req, 400, "invalid recursive flag");
   if(!bfpilot_path_is_safe(path) || bfpilot_io_virtual_path(path))
     return serve_error(req, 400, "invalid path");
+  if(*expected) {
+    struct stat st;
+    if(lstat(path, &st) || !stamp_matches(expected, &st))
+      return serve_error(req, 409, "Selection changed. Refresh and try again.");
+  }
   if(!job_begin("chmod")) return serve_error(req, 409, "another file-manager job is running");
   job_set_current(path);
   pthread_mutex_lock(&g_job.lock);
@@ -2027,7 +2140,7 @@ chmod_request(const http_request_t *req) {
      !websrv_get_query_arg(req, "mode", mode, sizeof(mode)))
     return serve_error(req, 400, "missing path or mode");
   websrv_get_query_arg(req, "recursive", recursive, sizeof(recursive));
-  return chmod_values(req, path, mode, recursive, "");
+  return chmod_values(req, path, mode, recursive, "", "");
 }
 
 static int
@@ -2366,10 +2479,12 @@ list_request(const http_request_t *req) {
       error = errno;
       break;
     }
+    char stamp[ENTRY_STAMP];
+    entry_stamp(stamp, &st);
     if((!first && json_append(&b, ",") != 0) ||
        json_append(&b, "{\"name\":") != 0 ||
        json_string(&b, ent->d_name) != 0 ||
-       json_appendf(&b, ",\"dir\":%s,\"mode\":%u",
+       json_appendf(&b, ",\"stamp\":\"%s\",\"dir\":%s,\"mode\":%u", stamp,
                     S_ISDIR(st.st_mode) ? "true" : "false",
                     (unsigned)(st.st_mode & 07777)) != 0 ||
        (!fast_mode &&
@@ -2469,17 +2584,18 @@ stat_request(const http_request_t *req) {
   } else if(lstat(path, &st) != 0) return serve_error(req, 404, strerror(errno));
 
   json_buf_t b = {0};
-  if(!remote)fs_totals(path, &fs);
+  char stamp[ENTRY_STAMP] = "";
+  if(!remote) { fs_totals(path, &fs); entry_stamp(stamp, &st); }
   if(json_append(&b, "{\"ok\":true,\"path\":") != 0 ||
      json_string(&b, path) != 0 ||
      json_appendf(&b,
-                  ",\"remote\":%s,\"dir\":%s,\"mode\":%u,\"size\":%ld,\"mtime\":%ld,\"dev\":%lu,"
+                  ",\"stamp\":\"%s\",\"remote\":%s,\"dir\":%s,\"mode\":%u,\"size\":%ld,\"mtime\":%ld,\"dev\":%lu,"
                   "\"statvfs\":%s,\"totalBytes\":%llu,\"freeBytes\":%llu,"
                   "\"availableBytes\":%llu,\"reservedBytes\":%llu,"
                   "\"usedBytes\":%llu,\"usedPercent\":%.2f,"
                   "\"usableTotalBytes\":%llu,\"usableUsedBytes\":%llu,"
                   "\"usableUsedPercent\":%.2f}",
-                  remote?"true":"false",S_ISDIR(st.st_mode) ? "true" : "false",
+                  stamp,remote?"true":"false",S_ISDIR(st.st_mode) ? "true" : "false",
                   remote?0:(unsigned)(st.st_mode & 07777),
                   (long)st.st_size, (long)st.st_mtime,
                   remote?0:(unsigned long)st.st_dev, fs.ok ? "true" : "false",
@@ -3009,7 +3125,7 @@ update_shortcut_request(const http_request_t *req, enum shortcut_action action) 
 static int
 spawn_copy_or_move_values(const http_request_t *req, int is_move,
                           const char *src, const char *dst, int overwrite,
-                          const char *revision, int ftp_publish, int resume) {
+                          const char *revision, int ftp_publish, int resume, const char *expected) {
   int source_ok = path_is_safe(src);
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   int ntfs_source = bfpilot_ntfs_path(src);
@@ -3062,6 +3178,7 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   if(!job_begin(is_move ? "move" : "copy")) {
     return serve_error(req, 409, "another file-manager job is already running");
   }
+  unsigned long sequence = atomic_load(&job_sequence);
   bfpilot_log("transfer job begin verb=%s src=%s dst=%s",
               is_move ? "move" : "copy", src, dst);
 
@@ -3072,6 +3189,7 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   }
   snprintf(a->src, sizeof(a->src), "%s", src);
   snprintf(a->dst, sizeof(a->dst), "%s", dst);
+  if(expected) snprintf(a->expected, sizeof(a->expected), "%s", expected);
   a->is_move = is_move;
   a->resume = resume;
   a->overwrite = overwrite;
@@ -3099,7 +3217,7 @@ spawn_copy_or_move_values(const http_request_t *req, int is_move,
   }
 
   json_buf_t b = {0};
-  if(json_appendf(&b, "{\"ok\":true,\"verb\":\"%s\",\"src\":",
+  if(json_appendf(&b, "{\"ok\":true,\"jobId\":%lu,\"verb\":\"%s\",\"src\":", sequence,
                   is_move ? "move" : "copy") != 0 ||
      json_string(&b, src) != 0 ||
      json_append(&b, ",\"dst\":") != 0 ||
@@ -3126,7 +3244,7 @@ spawn_copy_or_move(const http_request_t *req, int is_move) {
   errno = 0;
   if(!websrv_get_query_arg(req, "revision", revision, sizeof(revision)) && errno)
     return serve_error(req, 400, "invalid WebDAV replacement revision");
-  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision, 0, 0);
+  return spawn_copy_or_move_values(req, is_move, src, dst, overwrite, revision, 0, 0, NULL);
 }
 
 
@@ -3152,7 +3270,7 @@ delete_path_protected(const char *path) {
 
 static int
 delete_handler_values(const http_request_t *req, const char *path,
-                      int recursive) {
+                      int recursive, const char *expected) {
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   if(bfpilot_ntfs_path(path)) {
     int rc = bfpilot_ntfs_delete_request(req, path, recursive);
@@ -3187,11 +3305,14 @@ delete_handler_values(const http_request_t *req, const char *path,
     bfpilot_io_end(network);
     return serve_error(req, 400, "directory delete needs recursive=1");
   }
+  if(!network && !stamp_matches(expected, &st))
+    return serve_error(req, 409, "Selection changed. Refresh and try again.");
   if(!job_begin("delete")) {
     bfpilot_io_end(network);
     return serve_error(req, 409, "another file-manager job is already running");
   }
 
+  unsigned long sequence = atomic_load(&job_sequence);
   struct delete_arg *a = calloc(1, sizeof(*a));
   if(!a) {
     bfpilot_io_end(network);
@@ -3199,6 +3320,7 @@ delete_handler_values(const http_request_t *req, const char *path,
     return serve_error(req, 500, "alloc");
   }
   snprintf(a->path, sizeof(a->path), "%s", path);
+  if(!network) entry_stamp(a->expected, &st);
 #ifdef BFPILOT_ENABLE_NET_READ
   a->network = network;
   a->network_entry = st;
@@ -3227,7 +3349,7 @@ delete_handler_values(const http_request_t *req, const char *path,
   }
 
   json_buf_t b = {0};
-  if(json_append(&b, "{\"ok\":true,\"verb\":\"delete\",\"path\":") != 0 ||
+  if(json_appendf(&b, "{\"ok\":true,\"jobId\":%lu,\"verb\":\"delete\",\"path\":", sequence) != 0 ||
      json_string(&b, path) != 0 ||
      json_append(&b, "}") != 0) {
     free(b.data);
@@ -3319,6 +3441,10 @@ rename_handler(const http_request_t *req) {
       return serve_error(req,409,"This FTP server has no safe rename without overwriting");
     if(rc)return serve_error(req,rc==-EEXIST?409:500,strerror(-rc));
   } else {
+    const char *name = path_basename(src);
+    size_t parent = (size_t)(name - src);
+    if((size_t)(path_basename(dst) - dst) != parent || strncmp(src, dst, parent))
+      return serve_error(req, 400, "Invalid name");
     int taken = rename_target_taken(src, dst);
     if(taken == -EEXIST) return serve_error(req, 409, "destination already exists");
     if(taken) return serve_error(req, 500, strerror(-taken));
@@ -3344,6 +3470,7 @@ status_handler(const http_request_t *req) {
   (void)download_expire_pending();
   /* Do not mix the previous item's counts and speed with a new item's path. */
   pthread_mutex_lock(&g_job.lock);
+  unsigned long sequence = atomic_load(&job_sequence);
   int busy = atomic_load(&g_job.busy);
   long tb = atomic_load(&g_job.total_bytes);
   long cb = atomic_load(&g_job.copied_bytes);
@@ -3443,7 +3570,7 @@ status_handler(const http_request_t *req) {
      json_append(&b, ",\"destination\":") != 0 ||
      json_string(&b, destination) != 0 ||
      json_appendf(&b,
-      ",\"downloadId\":%lu,\"totalBytes\":%ld,\"copiedBytes\":%ld,"
+      ",\"jobId\":%lu,\"downloadId\":%lu,\"totalBytes\":%ld,\"copiedBytes\":%ld,"
       "\"totalKnown\":%s,\"totalFiles\":%d,\"doneFiles\":%d,\"failedFiles\":%d,"
       "\"startedAt\":%ld,\"endedAt\":%ld,"
       "\"elapsedSeconds\":%ld,\"elapsedMs\":%ld,"
@@ -3454,7 +3581,7 @@ status_handler(const http_request_t *req) {
       "\"speedBytesPerSec\":%ld,\"averageMBps\":%.2f,"
       "\"instantSpeedBytesPerSec\":%ld,\"instantMBps\":%.2f,"
       "\"etaSeconds\":%ld}",
-      download_id, tb, cb, known ? "true" : "false", tf, df, ff, (long)started_at, (long)ended_at,
+      sequence, download_id, tb, cb, known ? "true" : "false", tf, df, ff, (long)started_at, (long)ended_at,
       elapsed, elapsed_ms, read_bytes, written_bytes,
       batch_index, batch_total, pipeline_files,
       serial_files, writeback_syncs, (unsigned int)COPY_BUF_SIZE, source_dev,
@@ -4767,9 +4894,14 @@ transfer_action_post_request(const http_request_t *req, const char *url,
       free(body);
       return serve_error(req, 400, "Invalid resume choice");
     }
+    char expected[ENTRY_STAMP] = "";
+    if(!optional_form_arg(body, "expected", expected, sizeof(expected))) {
+      free(body);
+      return serve_error(req, 400, "Invalid selection");
+    }
     rc = spawn_copy_or_move_values(req, !strcmp(url, "/api/fs/move"),
                                    src, dst, overwrite, revision, *ftp_publish != 0,
-                                   *resume == '1' ? 1 : *resume == '0' ? -1 : 0);
+                                   *resume == '1' ? 1 : *resume == '0' ? -1 : 0, expected);
   } else if(!strcmp(url, "/api/fs/delete")) {
     char path[1024], recursive_text[16];
     if(!form_get_arg(body, "path", path, sizeof(path))) {
@@ -4779,7 +4911,10 @@ transfer_action_post_request(const http_request_t *req, const char *url,
     int recursive = form_get_arg(body, "recursive", recursive_text,
                                  sizeof(recursive_text)) &&
                     strcmp(recursive_text, "0");
-    rc = delete_handler_values(req, path, recursive);
+    char expected[ENTRY_STAMP] = "";
+    rc = !optional_form_arg(body, "expected", expected, sizeof(expected))
+       ? serve_error(req, 400, "Invalid selection")
+       : delete_handler_values(req, path, recursive, expected);
   } else if(!strcmp(url, "/api/fs/chmod")) {
     char path[1024], mode_s[16], recursive_text[16];
     if(!form_get_arg(body, "path", path, sizeof(path)) ||
@@ -4791,7 +4926,10 @@ transfer_action_post_request(const http_request_t *req, const char *url,
     form_get_arg(body, "recursive", recursive_text, sizeof(recursive_text));
     char id[sizeof(chmod_id)] = "";
     form_get_arg(body, "chmodId", id, sizeof(id));
-    rc = chmod_values(req, path, mode_s, recursive_text, id);
+    char expected[ENTRY_STAMP] = "";
+    rc = !optional_form_arg(body, "expected", expected, sizeof(expected))
+       ? serve_error(req, 400, "invalid selection")
+       : chmod_values(req, path, mode_s, recursive_text, id, expected);
     free(body);
     return rc;
   } else if(!strcmp(url, "/api/fs/launch") ||
@@ -5485,7 +5623,7 @@ delete_handler(const http_request_t *req) {
   int recursive = websrv_get_query_arg(req, "recursive", recursive_text,
                                        sizeof(recursive_text)) &&
                   strcmp(recursive_text, "0");
-  return delete_handler_values(req, path, recursive);
+  return delete_handler_values(req, path, recursive, NULL);
 }
 
 
@@ -6233,6 +6371,16 @@ fail:
 
 static int
 cancel_handler(const http_request_t *req) {
+  char expected[32], current[32];
+  if(websrv_get_query_arg(req, "jobId", expected, sizeof(expected))) {
+    pthread_mutex_lock(&g_job.lock);
+    snprintf(current, sizeof(current), "%lu", atomic_load(&job_sequence));
+    int match = !strcmp(expected, current);
+    if(match && atomic_load(&g_job.busy)) atomic_store(&g_job.cancel, 1);
+    pthread_mutex_unlock(&g_job.lock);
+    if(!match) return serve_error(req, 409, "Selection changed. Refresh and try again.");
+    return status_handler(req);
+  }
   char id[sizeof(chmod_id)] = "";
   if(websrv_get_query_arg(req, "chmodId", id, sizeof(id))) {
     pthread_mutex_lock(&g_job.lock);
@@ -6637,8 +6785,12 @@ transfer_upload_check_request(const http_request_t *req, const char *initial_dat
       free(body);
       return serve_error(req, net_http_status(rc), net_error_text(rc));
     }
-    if(!rc) failed = json_appendf(&b, "%s{\"index\":%lu,\"file\":%s}", found++ ? "," : "",
-                                  (unsigned long)index, S_ISREG(st.st_mode) ? "true" : "false") != 0;
+    if(!rc) {
+      char stamp[ENTRY_STAMP] = "";
+      if(decoded && !remote) entry_stamp(stamp, &st);
+      failed = json_appendf(&b, "%s{\"index\":%lu,\"file\":%s,\"stamp\":\"%s\"}", found++ ? "," : "",
+                            (unsigned long)index, S_ISREG(st.st_mode) ? "true" : "false", stamp) != 0;
+    }
     index++;
     cursor = end ? end + 1 : NULL;
   }
@@ -6811,13 +6963,17 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
                                   initial_size, content_size, unique_ftp, named_ftp, revision, overwrite);
   struct stat original_target;
   int target_rc = upload_target_check(final_path, overwrite, &original_target);
+  char expected[ENTRY_STAMP] = "";
+  if(!target_rc && websrv_get_query_arg(req, "expected", expected, sizeof(expected)) &&
+     (!original_target.st_mode || !stamp_matches(expected, &original_target))) target_rc = -EAGAIN;
   if(target_rc) {
-    const char *message = target_rc == -EEXIST ? "destination already exists" : strerror(-target_rc);
+    const char *message = target_rc == -EAGAIN ? "Destination changed. Refresh and try again." :
+                          target_rc == -EEXIST ? "destination already exists" : strerror(-target_rc);
     upload_receipt_finish(upload_id, UPLOAD_FAILED, message);
     /* Reading a large refused body would keep the sender busy for nothing. */
     if(content_size > 1024 * 1024) websrv_conn_set_keep_alive(0);
     else drain_body(req->fd, initial_size, content_size);
-    return serve_error(req, target_rc == -EEXIST ? 409 : 500, message);
+    return serve_error(req, target_rc == -EEXIST || target_rc == -EAGAIN ? 409 : 500, message);
   }
   if(!job_begin("upload")) {
     upload_receipt_finish(upload_id, UPLOAD_FAILED, "another file-manager job is running");
