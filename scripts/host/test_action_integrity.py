@@ -134,10 +134,10 @@ for mode in (0o444, 0o600, 0o640, 0o700):
         item = src / (verb + str(mode))
         item.write_bytes(b"x")
         item.chmod(mode)
-        os.utime(item, (1535922356, 1535922356))
+        os.utime(item, ns=(1535922356123456000, 1535922356654321000))
         assert not transfer(item, verb)["error"]
         output = (dst / item.name).stat()
-        assert output.st_mode & 0o777 == mode and output.st_mtime == 1535922356
+        assert output.st_mode & 0o777 == mode and output.st_mtime_ns == 1535922356654321000
 links = src / "links"
 links.mkdir()
 (links / "a").write_bytes(b"linked")

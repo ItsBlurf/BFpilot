@@ -23,6 +23,7 @@
 #include <sys/mman.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1051,10 +1052,15 @@ static int reserve_internal_output(int fd, unsigned long long size) {
  * moves allocate records. Ordinary copies and same-device renames stay cheap. */
 /* Some USB filesystems have fixed modes or dates. Propagate I/O errors. */
 static int copy_metadata(int fd, const struct stat *source) {
-  struct timespec times[2] = {source->st_atim, source->st_mtim};
+  /* Use the platform's futimes export. The SDK futimens fallback can
+   * return a raw error without updating errno on console. */
+  struct timeval times[2] = {
+    {source->st_atim.tv_sec, source->st_atim.tv_nsec / 1000},
+    {source->st_mtim.tv_sec, source->st_mtim.tv_nsec / 1000}
+  };
   if(fchmod(fd, source->st_mode & 0777) && errno != ENOTSUP &&
      errno != EINVAL && errno != EPERM && errno != ENOSYS) return errno;
-  if(futimens(fd, times) && errno != ENOTSUP && errno != EINVAL &&
+  if(futimes(fd, times) && errno != ENOTSUP && errno != EINVAL &&
      errno != EPERM && errno != ENOSYS) return errno;
   return 0;
 }
