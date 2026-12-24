@@ -198,6 +198,8 @@ static int connect_record(const char *id,const char *share,bfpilot_smb_session_t
  rc=smb2_connect_share(s,record.server,share,NULL);
  if(!rc)smb2_set_timeout(s,10);
  if(rc==-EIO)rc=-EHOSTUNREACH;
+ /* The library reports a wrong password like a closed port. */
+ if(rc==-ECONNREFUSED&&(uint32_t)smb2_get_nterror(s)==SMB2_STATUS_LOGON_FAILURE)rc=-EACCES;
  if(!rc){scrub(&record,sizeof(record));*out=session;return 0;}
  pthread_mutex_lock(&context_lock);smb2_destroy_context(s);context_count--;pthread_mutex_unlock(&context_lock);
  session->smb=NULL;

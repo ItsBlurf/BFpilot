@@ -53,6 +53,7 @@ wait "$loader" || [[ $? == 143 ]]
 python3 "$repo/scripts/host/test_autoload.py" "$bin" "$work/fix" "$work/fake" "$repo" || rc=1
 python3 "$repo/scripts/host/test_features.py" "$bin" "$work/fix" "$work/fake" "$repo" || rc=1
 python3 "$repo/scripts/host/test_shutdown.py" "$bin" "$work/fix" "$repo" || rc=1
+python3 "$repo/scripts/host/test_webdav_login.py" "$bin" "$repo" || rc=1
 umount "$work/fix/data/pkg/Other Drive.pkg" "$work/fix/data/plan-small"
 echo "suite rc=$rc (logs in $work)"
 exit $rc
