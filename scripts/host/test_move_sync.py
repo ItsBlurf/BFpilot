@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A move to another drive keeps the original when that drive reports an error.
+"""A move to another drive keeps the original when that drive reports an error or is gone.
 
-A small preloaded library makes fsync fail for folders on the destination drive only.
+A small preloaded library makes fsync fail, or detaches the drive, for folders on it only.
 Usage (root, own network and mount namespace, WSL): test_move_sync.py BIN REPO
 """
 import json
@@ -23,6 +23,7 @@ SHIM = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 int fsync(int fd) {
@@ -34,7 +35,9 @@ int fsync(int fd) {
     snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
     if(readlink(link, path, sizeof(path) - 1) > 0 && strstr(path, "/data/other") &&
        !strstr(path, "/data/other/keep-out")) {
-      errno = atoi(getenv("BF_FAIL_SYNC"));
+      int error = atoi(getenv("BF_FAIL_SYNC"));
+      if(error == 1000) return umount2("/data/other", MNT_DETACH); /* unplugged */
+      errno = error;
       return -1;
     }
   }
@@ -68,7 +71,8 @@ content = {"eboot.bin": os.urandom(3_000_000), "sub/a.txt": b"hi"}
 # name, errno (0: the drive is fine), existing folder to merge with, original is kept
 cases = [("healthy drive", 0, False, False), ("EIO", 5, False, True), ("drive gone", 6, False, True),
          ("drive full", 28, False, True), ("folder sync not supported", 22, False, False),
-         ("EIO while merging", 5, True, True), ("healthy merge", 0, True, False)]
+         ("EIO while merging", 5, True, True), ("healthy merge", 0, True, False),
+         ("unplugged", 1000, False, True), ("unplugged while merging", 1000, True, True)]
 for name, error, merge, kept in cases:
     work = tempfile.mkdtemp(dir=root)
     fix = os.path.join(work, "fix")
@@ -103,6 +107,7 @@ for name, error, merge, kept in cases:
             time.sleep(0.1)
         message = job.get("error") or ""
         copied = files(other + "/Game")
+        # The server has its own mounts, so an unplugged drive still shows here.
         check(all(copied.get(p) == d for p, d in content.items()), f"{name}: the copy is complete")
         check((files(source) == content) if kept else not os.path.exists(source),
               f"{name}: the original is {'kept' if kept else 'removed after the move'}")
@@ -112,7 +117,7 @@ for name, error, merge, kept in cases:
     finally:
         server.terminate()
         server.wait(timeout=10)
-        subprocess.run(["umount", other], check=True)
+        subprocess.run(["umount", other], check=error != 1000, stderr=subprocess.DEVNULL)
 shutil.rmtree(root)
 print(f"Move sync test failures={len(failures)}")
 sys.exit(bool(failures))

@@ -353,6 +353,22 @@ int main(void) {
   fprintf(out, "%s an exposed package queue is kept aside once no process holds it\n", exposed ? "PASS" : "FAIL");
   failures += !exposed;
 
+  /* The same change while packages were being submitted, without a restart. */
+  fchmodat(g_pkg_directory, "current.bin", 0777, 0);
+  fchmodat(g_pkg_directory, ".owner", 0777, 0);
+  chmod(store, 0777);
+  g_pkg_store_error = -EACCES;
+  atomic_store(&calls, 0);
+  int during = !bfpilot_pkg_install_start(paths, 2, NULL, &admission, error, sizeof(error));
+  for(int wait = 0; wait < 10000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
+  char held_again[400];
+  snprintf(held_again, sizeof(held_again), "%s/pkg-queue-held-%ld-1", test_root, (long)getpid());
+  snprintf(old_journal, sizeof(old_journal), "%s/pkg-queue/current.bin", held_again);
+  during = during && atomic_load(&calls) == 2 && !stat(old_journal, &mode) &&
+      !stat(store, &mode) && (mode.st_mode & 0777) == 0700;
+  fprintf(out, "%s a queue exposed during installation recovers without a restart\n", during ? "PASS" : "FAIL");
+  failures += !during;
+
   const char *running_states[] = {"queued", "starting", "submitting"};
   for(size_t i = 0; i < sizeof(running_states) / sizeof(running_states[0]); i++) {
     int count_before = atomic_load(&calls);
@@ -385,8 +401,11 @@ int main(void) {
   for(size_t i = 0; i < 4; i++) {
     snprintf(old_journal, sizeof(old_journal), "%s/pkg-queue/%s", held, old_files[i]);
     remove(old_journal);
+    snprintf(old_journal, sizeof(old_journal), "%s/pkg-queue/%s", held_again, old_files[i]);
+    remove(old_journal);
   }
   rmdir(held);
+  rmdir(held_again);
   if(g_pkg_directory >= 0) {
     unlinkat(g_pkg_directory, "current.bin", 0);
     unlinkat(g_pkg_directory, "damaged.bin", 0);

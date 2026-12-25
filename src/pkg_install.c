@@ -250,7 +250,12 @@ open_queue(void) {
   if(g_pkg_directory >= 0) {
     /* Once the worker has ended, a full drive or a read error may be over. */
     if(!g_pkg_store_error || bfpilot_pkg_is_busy()) return g_pkg_store_error;
-    return load_queue();
+    if(g_pkg_store_error != -EACCES) return load_queue();
+    /* The records became public during the last run. Open the store again,
+     * which keeps them aside. */
+    close(g_pkg_owner);
+    close(g_pkg_directory);
+    g_pkg_owner = g_pkg_directory = -1;
   }
   if(mkdir(BFPILOT_DATA_DIR, 0755) && errno != EEXIST) return -errno;
   char directory[sizeof(BFPILOT_DATA_DIR) + 10];

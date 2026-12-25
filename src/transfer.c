@@ -1637,9 +1637,13 @@ static int published_matches(const struct remote_manifest *move, const char *dst
 
 /* Not every drive format supports this, so most failures only go to the log.
  * A drive that is failing, gone or full may not have kept the new name. */
-static int sync_folder(const char *path) {
+static int sync_folder(const char *path, dev_t device) {
+  struct stat st;
   int fd = open(path, O_RDONLY | O_DIRECTORY);
-  int error = fd < 0 || fsync(fd) ? errno : 0;
+  int error = fd < 0 || fstat(fd, &st) ? errno : 0;
+  /* Unplugged: the folder is missing or belongs to another drive now. */
+  if(error == ENOENT || error == ENOTDIR || (!error && st.st_dev != device)) error = ENXIO;
+  if(!error && fsync(fd)) error = errno;
   if(fd >= 0) (void)close(fd);
   if(error) bfpilot_log("folder sync errno=%d path=%s", error, path);
   return bfpilot_fs_fatal(error) || error == ENXIO || error == ENODEV ||
@@ -2073,8 +2077,9 @@ copy_worker(void *arg) {
     return finish_local_job(a, EAGAIN, "Destination changed. Original kept.");
   }
   /* The source goes next, so the new name has to survive a power loss. */
-  int sync_error = merge_existing_dir ? sync_folder(final_dst) : 0;
-  if(!sync_error) sync_error = sync_folder(a->dst);
+  int sync_error = merge_existing_dir ? sync_folder(final_dst, dst_st.st_dev) : 0;
+  if(!sync_error) sync_error = sync_folder(a->dst, dst_st.st_dev);
+  if(!sync_error && (lstat(final_dst, &current) || current.st_dev != dst_st.st_dev)) sync_error = ENXIO;
   if(sync_error) {
     remote_manifest_free(&moved);
     job_set_error("Original kept. The destination drive reported an error: %s", strerror(sync_error));
