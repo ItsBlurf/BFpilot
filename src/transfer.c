@@ -1,5 +1,6 @@
 #include "url_codec.h"
 #include "fs_at.h"
+#include "fs_errors.h"
 /*
  * BFpilot - file-manager copy/move/delete primitives and API.
  */
@@ -1634,12 +1635,15 @@ static int published_matches(const struct remote_manifest *move, const char *dst
     st.st_ctim.tv_nsec == entry->published.changed.tv_nsec;
 }
 
-/* Not every drive format supports this, so a failure only goes to the log. */
-static void sync_folder(const char *path) {
+/* Not every drive format supports this, so most failures only go to the log.
+ * A drive that is failing, gone or full may not have kept the new name. */
+static int sync_folder(const char *path) {
   int fd = open(path, O_RDONLY | O_DIRECTORY);
   int error = fd < 0 || fsync(fd) ? errno : 0;
   if(fd >= 0) (void)close(fd);
   if(error) bfpilot_log("folder sync errno=%d path=%s", error, path);
+  return bfpilot_fs_fatal(error) || error == ENXIO || error == ENODEV ||
+         error == ENOSPC || error == EDQUOT || error == EROFS ? error : 0;
 }
 
 /* First check the whole source without deleting anything. Recheck each
@@ -2069,8 +2073,13 @@ copy_worker(void *arg) {
     return finish_local_job(a, EAGAIN, "Destination changed. Original kept.");
   }
   /* The source goes next, so the new name has to survive a power loss. */
-  if(merge_existing_dir) sync_folder(final_dst);
-  sync_folder(a->dst);
+  int sync_error = merge_existing_dir ? sync_folder(final_dst) : 0;
+  if(!sync_error) sync_error = sync_folder(a->dst);
+  if(sync_error) {
+    remote_manifest_free(&moved);
+    job_set_error("Original kept. The destination drive reported an error: %s", strerror(sync_error));
+    return finish_local_job(a, sync_error, NULL);
+  }
 
   rc = finish_local_move(a->src, final_dst, src_st.st_dev, &moved);
   remote_manifest_free(&moved);
