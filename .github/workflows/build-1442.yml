@@ -48,18 +48,37 @@ jobs:
           bash "$RUNNER_TEMP/sdk-src/libcxx.sh"
           test -f /opt/ps5-payload-sdk/target/include/c++/v1/cerrno
 
-      - name: Install Rust nightly-2026-12-18 with rust-src
+      - name: Install Rust nightly-2026-12-18 with rust-src and freebsd target
         run: |
           rustup toolchain install nightly-2026-12-18 --profile minimal --component rust-src
-          rustc +nightly-2026-12-18 --version
+          rustup target add x86_64-unknown-freebsd --toolchain nightly-2026-12-18
+          rustup default nightly-2026-12-18
+          rustc --version
 
-      - name: Build BFpilot
+      - name: Download curl 8.23.0 and Mbed TLS 3.6.8 archives
+        run: |
+          set -euo pipefail
+          curl -fsSL https://curl.se/download/curl-8.23.0.tar.xz -o "$RUNNER_TEMP/curl-8.23.0.tar.xz"
+          curl -fsSL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2 -o "$RUNNER_TEMP/mbedtls-3.6.8.tar.bz2"
+          ls -l "$RUNNER_TEMP/curl-8.23.0.tar.xz" "$RUNNER_TEMP/mbedtls-3.6.8.tar.bz2"
+
+      - name: Build curl + Mbed TLS for PS5 (FTP/WebDAV/HTTPS)
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/llvm-18/bin:/opt/ps5-payload-sdk/bin:$PATH"
+          export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+          rm -rf "$RUNNER_TEMP/bfpilot-curl-ps5"
+          bash scripts/build_net_curl.sh ps5 "$RUNNER_TEMP/curl-8.23.0.tar.xz" "$RUNNER_TEMP/bfpilot-curl-ps5" --tls "$RUNNER_TEMP/mbedtls-3.6.8.tar.bz2"
+
+      - name: Build BFpilot (full release: network + NTFS)
         env:
           BFPILOT_RUST: nightly-2026-12-18
         run: |
           set -euo pipefail
           export PATH="/usr/lib/llvm-18/bin:/opt/ps5-payload-sdk/bin:$PATH"
-          make -j"$(nproc)" all
+          make -j"$(nproc)" release \
+            BFPILOT_NET_CURL_PREFIX="$RUNNER_TEMP/bfpilot-curl-ps5/install" \
+            BFPILOT_NTFS_IMAGE=1
           ls -l bfpilot.elf
           file bfpilot.elf || true
           sha256sum bfpilot.elf
