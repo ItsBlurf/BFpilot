@@ -29,7 +29,7 @@
 #include <sys/prctl.h>
 #endif
 
-#define WFM_HELPER_VERSION "BF7Z/1 26.03-2-bf5"
+#define WFM_HELPER_VERSION "BF7Z/1 26.06-bf6"
 #define WFM_HELPER_PROCESS_NAME "bfpilot-7zip"
 
 #ifdef WFM_PLATFORM_PS5

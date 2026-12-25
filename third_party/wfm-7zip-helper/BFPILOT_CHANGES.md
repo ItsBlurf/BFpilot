@@ -7,7 +7,7 @@ the corresponding helper source/build scripts and applicable notices.
 
 The helper is built separately and embedded in BFpilot's single distributed ELF.
 It starts on demand with a BFpilot-owned process, lock, Unix socket and framed
-protocol identity (BF7Z/1 26.03-2-bf5). It never kills or replaces another daemon.
+protocol identity (BF7Z/1 26.06-bf6). It never kills or replaces another daemon.
 PS5 filesystem at-calls use BFpilot's checked syscall adapter. The build enables
 C++ exceptions explicitly and uses the workspace SDK wrappers and response-file
 linking. Source dependencies are tracked. TAR.ZST/TZST compound expansion is
@@ -24,6 +24,17 @@ routing, failures, cancellation and coordinator restart during finalization.
 Extraction fails when a handler reports damaged headers or an unexpected end.
 Those handlers list only the members before the damage and return success. A TAR
 without its two closing blocks is still accepted when nothing else is missing.
+
+On 25 December 2026 BFpilot merged the official 7-Zip changes from 26.03 to
+26.06 (upstream commits 9128b80, b88c6bc and d3296e3), which fix a heap write in
+the CAB reader (CVE-2026-125742) and other problems. Only files already in this
+tree were updated. The UnRAR code that WFM's helper added in 26.04 is not included.
+
+On the same day the Unix compress reader (ZHandler.cpp) was added to the build.
+Files ending in .Z were offered for extraction but no reader was linked.
+TAR archives inside .Z, .taz, .tpz and .lzma files now unpack in one step.
+A compressed TAR that was renamed after it was made opens under its new name.
+Bytes after the end of a complete .tar.gz no longer make it fail.
 
 The source-only reference and unchanged-engine controls remain available outside
 the product tree for fair comparison. Do not label local modifications as an
