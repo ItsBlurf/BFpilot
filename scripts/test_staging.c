@@ -85,24 +85,30 @@ int main(void) {
   check("stage owner parses exact name",bfpilot_stage_owner("copy-120-67164-573230223-20","copy")==120);
   check("stage owner rejects truncated pid",bfpilot_stage_owner("copy-4294967297-1-2-3","copy")<0);
   check("stage owner rejects other kind and suffix",bfpilot_stage_owner("upload-120-1-2-3","copy")<0 && bfpilot_stage_owner("copy-120-1-2-3x","copy")<0 && bfpilot_stage_owner("copy-120-1-2","copy")<0 && bfpilot_stage_owner("copy-0-1-2-3","copy")<0);
+  long began=bfpilot_stage_seconds();
   char sweep[512],p1[700],p2[700],p3[700],p4[700],p5[700],p6[700],link[700];
   snprintf(sweep,sizeof(sweep),"%s/sweep",root);mkdir(sweep,0700);
   snprintf(p1,sizeof(p1),"%s/copy-99991-1-2-3",sweep);mkdir(p1,0700);
   snprintf(p2,sizeof(p2),"%s/copy-99991-1-2-3/inner",sweep);mkdir(p2,0700);
   snprintf(p3,sizeof(p3),"%s/copy-424242-1-2-3",sweep);mkdir(p3,0700);
   snprintf(p4,sizeof(p4),"%s/upload-99991-1-2-3",sweep);put(p4);
-  snprintf(p5,sizeof(p5),"%s/copy-%ld-1-2-3",sweep,(long)getpid());mkdir(p5,0700);
+  snprintf(p5,sizeof(p5),"%s/copy-%ld-%ld-2-3",sweep,(long)getpid(),began);mkdir(p5,0700);
   snprintf(p6,sizeof(p6),"%s/copy-99992-1-2-4",sweep);put(p6);
   snprintf(link,sizeof(link),"%s/copy-99993-1-2-5",sweep);symlink(tree,link);
-  check("sweep aborts on first fatal removal",bfpilot_stage_sweep_base(sweep,"copy",fail_remove,test_alive)==-EIO && removed_count==1);
+  check("sweep aborts on first fatal removal",bfpilot_stage_sweep_base(sweep,"copy",fail_remove,test_alive,began)==-EIO && removed_count==1);
   removed_count=0;
-  check("sweep goes on after a protected entry",bfpilot_stage_sweep_base(sweep,"copy",deny_remove,test_alive)==-EACCES && removed_count==2);
+  check("sweep goes on after a protected entry",bfpilot_stage_sweep_base(sweep,"copy",deny_remove,test_alive,began)==-EACCES && removed_count==2);
   removed_count=0;
-  int n=bfpilot_stage_sweep_base(sweep,"copy",test_remove,test_alive);
+  /* From before a restart: the number of a running process, and our own. */
+  char f1[700],f2[700],own[700];
+  snprintf(f1,sizeof(f1),"%s/copy-424242-%ld-2-6",sweep,began+100000);mkdir(f1,0700);
+  snprintf(f2,sizeof(f2),"%s/copy-%ld-%ld-2-7",sweep,(long)getpid(),began+100000);mkdir(f2,0700);
+  snprintf(own,sizeof(own),"%s/copy-%ld-%ld-2-8",sweep,(long)getpid(),began-1);mkdir(own,0700);
+  int n=bfpilot_stage_sweep_base(sweep,"copy",test_remove,test_alive,began);
   struct stat ls;
-  check("sweep removes exited copy stages only",n==2 && removed_count==2 && lstat(p1,&ls)!=0 && lstat(p6,&ls)!=0);
+  check("sweep removes copy stages of exited processes and earlier starts",n==5 && removed_count==5 && lstat(f1,&ls)!=0 && lstat(f2,&ls)!=0 && lstat(own,&ls)!=0 && lstat(p1,&ls)!=0 && lstat(p6,&ls)!=0);
   check("sweep keeps live, own, other kind and links",lstat(p3,&ls)==0 && lstat(p4,&ls)==0 && lstat(p5,&ls)==0 && lstat(link,&ls)==0 && lstat(file,&ls)==0);
-  check("sweep of missing base is empty",bfpilot_stage_sweep_base("/nonexistent-bfpilot-stage","copy",test_remove,test_alive)==0);
+  check("sweep of missing base is empty",bfpilot_stage_sweep_base("/nonexistent-bfpilot-stage","copy",test_remove,test_alive,began)==0);
   unlink(link);rmdir(p3);unlink(p4);rmdir(p5);
 #ifndef BFPILOT_NATIVE_TEST
   for(int i=0;i<4097;i++) {
@@ -111,7 +117,7 @@ int main(void) {
     if(fd<0)return 2;
     close(fd);
   }
-  check("rejected entries count towards sweep limit",bfpilot_stage_sweep_base(sweep,"copy",test_remove,test_alive)==-E2BIG);
+  check("rejected entries count towards sweep limit",bfpilot_stage_sweep_base(sweep,"copy",test_remove,test_alive,began)==-E2BIG);
   for(int i=0;i<4097;i++) {snprintf(p1,sizeof(p1),"%s/other-%d",sweep,i);unlink(p1);}
 #endif
   rmdir(sweep);

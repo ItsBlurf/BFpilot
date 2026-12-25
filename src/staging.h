@@ -15,13 +15,15 @@ int bfpilot_stage_path_avoiding(const char *parent, const char *kind,
 /* Owner PID encoded in a stage name of this kind, or -1 if it is not one. */
 long bfpilot_stage_owner(const char *name, const char *kind);
 int bfpilot_stage_process_alive(long pid);
+long bfpilot_stage_seconds(void); /* the clock in stage names */
 /* Remove stages of kind directly under base whose creating process has exited.
+ * began: bfpilot_stage_seconds() from before this process could create one.
  * Entries of a live process, other kinds, links and other devices are kept. */
 int bfpilot_stage_sweep_base(const char *base, const char *kind,
                              int (*remove)(const char *path),
-                             int (*alive)(long pid));
+                             int (*alive)(long pid), long began);
 /* Both sweeps return a removal count or negative errno on interrupted cleanup. */
-int bfpilot_stage_sweep(const char *kind, int (*remove)(const char *path));
+int bfpilot_stage_sweep(const char *kind, int (*remove)(const char *path), long began);
 #ifdef __cplusplus
 }
 #endif

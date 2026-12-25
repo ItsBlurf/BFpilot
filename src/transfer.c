@@ -1070,6 +1070,7 @@ struct remote_manifest;
 static int remote_identity(const struct stat *, const struct stat *, int);
 static int remote_record_add(struct remote_manifest *, const char *, const struct stat *);
 static const struct stat *remote_record_find(const struct remote_manifest *, const char *);
+static void explain_other_case(const struct remote_manifest *, const char *);
 
 static int
 copy_file(const char *src, const char *dst, const struct stat *expected) {
@@ -1319,9 +1320,8 @@ static int remove_stale_stage(const char *path) {
   return rc;
 }
 static atomic_int sweep_running;
-static void *stale_stage_thread(void *unused) {
-  (void)unused;
-  int removed = bfpilot_stage_sweep("copy", remove_stale_stage);
+static void *stale_stage_thread(void *began) {
+  int removed = bfpilot_stage_sweep("copy", remove_stale_stage, (long)(intptr_t)began);
   if(removed < 0) bfpilot_log("stale copy stage sweep stopped errno=%d", -removed);
   else bfpilot_log("stale copy stage sweep removed=%d", removed);
   atomic_store(&sweep_running, 0);
@@ -1333,7 +1333,7 @@ void transfer_recover_stale_stages(void) {
   if(pthread_attr_init(&attr) != 0) return;
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   atomic_store(&sweep_running, 1);
-  if(pthread_create(&thread, &attr, stale_stage_thread, NULL) != 0) {
+  if(pthread_create(&thread, &attr, stale_stage_thread, (void *)(intptr_t)bfpilot_stage_seconds()) != 0) {
     atomic_store(&sweep_running, 0);
     bfpilot_log("stale copy stage sweep not started");
   }
@@ -1349,6 +1349,7 @@ static int destination_state(const char *path, struct stat *now,
     return -1;
   }
   if(!old || !remote_identity(old, now, 1) || S_ISLNK(now->st_mode)) {
+    if(!old) explain_other_case(before, path);
     errno = EAGAIN;
     return -1;
   }
@@ -1545,6 +1546,15 @@ static int dav_revision_valid(const char *revision) {
 static int approval_stamp(const char *, const struct stat *, char [ENTRY_STAMP]);
 #include "remote_jobs.inc"
 #include "copy_resume.inc"
+
+/* USB drives find "SCE_SYS" for "sce_sys". Merging the two is not decided here. */
+static void explain_other_case(const struct remote_manifest *before, const char *path) {
+  for(size_t i = 0; i < before->count; i++) {
+    if(strcasecmp(before->records[i].relative, path)) continue;
+    job_set_error("The destination has the same name in other upper or lower case: %s", before->records[i].relative);
+    return;
+  }
+}
 
 static int snapshot_destination(const char *path, const char *relative,
                                 const struct stat *st, void *opaque) {
@@ -2050,7 +2060,8 @@ copy_worker(void *arg) {
     }
     (void)delete_recursive_force(staging_dst);
     if(error == ECANCELED && !rc) return finish_local_job(a, error, "cancelled");
-    job_set_error("copy: %s", job_cancelled() ? "cancelled" : strerror(error));
+    job_set_error("copy: %s", job_cancelled() ? "cancelled" : a->is_move && error == E2BIG ?
+                  "This folder has too many items to move at once. Move its subfolders one by one." : strerror(error));
     return finish_local_job(a, error, NULL);
   }
   job_set_current("Finalizing destination");

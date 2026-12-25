@@ -234,15 +234,27 @@ int bfpilot_stage_process_alive(long pid) {
 static int fatal_io(int error) {
   return error == EIO || error == ESTALE || error == EBADF || error == EFAULT;
 }
+long bfpilot_stage_seconds(void) {
+  struct timespec now;
+  return clock_gettime(CLOCK_MONOTONIC, &now) ? 0 : (long)now.tv_sec;
+}
+/* After a restart of the console the same process numbers come back, often even
+ * for BFpilot itself. The time in the name, seconds since the console started,
+ * tells such a stage apart: it lies in the future, or before BFpilot began. */
+static int left_behind(const char *name, const char *kind, long owner, long began,
+                       int (*alive)(long pid)) {
+  long created = strtol(strchr(name + strlen(kind) + 1, '-') + 1, NULL, 10);
+  if(created > bfpilot_stage_seconds()) return 1;
+  return owner == (long)getpid() ? created < began : !alive(owner);
+}
 int bfpilot_stage_sweep_base(const char *base, const char *kind,
                              int (*remove)(const char *path),
-                             int (*alive)(long pid)) {
+                             int (*alive)(long pid), long began) {
   struct stat base_st, entry_st;
   if(lstat(base, &base_st) != 0) return errno == ENOENT ? 0 : -errno;
   if(!S_ISDIR(base_st.st_mode)) return 0;
   DIR *dir = opendir(base);
   if(!dir) return -errno;
-  long self = (long)getpid();
   int removed = 0, failure = 0;
   struct dirent *entry;
   /* Count rejected names too. A foreign directory must not turn startup
@@ -253,7 +265,7 @@ int bfpilot_stage_sweep_base(const char *base, const char *kind,
     if(!entry) { if(errno) failure = errno; break; }
     if(seen >= 4096) { failure = E2BIG; break; }
     long owner = bfpilot_stage_owner(entry->d_name, kind);
-    if(owner < 0 || owner == self || alive(owner)) continue;
+    if(owner < 0 || !left_behind(entry->d_name, kind, owner, began, alive)) continue;
     char path[1024];
     int n = snprintf(path, sizeof(path), "%s/%s", base, entry->d_name);
     if(n < 0 || (size_t)n >= sizeof(path)) continue;
@@ -275,16 +287,16 @@ int bfpilot_stage_sweep_base(const char *base, const char *kind,
   if(closedir(dir) != 0 && !failure) failure = errno;
   return failure ? -failure : removed;
 }
-int bfpilot_stage_sweep(const char *kind, int (*remove)(const char *path)) {
+int bfpilot_stage_sweep(const char *kind, int (*remove)(const char *path), long began) {
   int removed = bfpilot_stage_sweep_base("/data/BFpilot/staging", kind, remove,
-                                         bfpilot_stage_process_alive);
+                                         bfpilot_stage_process_alive, began);
   int failure = removed < 0 ? removed : 0;
   if(failure) removed = 0;
   /* One full or protected drive must not leave the others uncleaned. */
   for(int i = 0; i < 16 && !fatal_io(-failure); i++) {
     char base[48];
     snprintf(base, sizeof(base), "/mnt/%s%d/.bfpilot-staging", i & 1 ? "ext" : "usb", i / 2);
-    int rc = bfpilot_stage_sweep_base(base, kind, remove, bfpilot_stage_process_alive);
+    int rc = bfpilot_stage_sweep_base(base, kind, remove, bfpilot_stage_process_alive, began);
     if(rc >= 0) removed += rc;
     else if(!failure || fatal_io(-rc)) failure = rc;
   }

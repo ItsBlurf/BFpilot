@@ -5154,7 +5154,9 @@
 
     async function recoverUpload(uploadId, size) {
       if (!uploadId) return { state: 'unconfirmed' };
-      const deadline = Date.now() + 12000;
+      // A slow drive can need minutes to store the last part of a large file.
+      const limit = Date.now() + 300000;
+      let deadline = Date.now() + 12000;
       do {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         let timer;
@@ -5170,6 +5172,8 @@
           ]);
           if (receipt && receipt.uploadId === uploadId && receipt.size === size &&
               ['complete', 'failed', 'unconfirmed'].includes(receipt.state)) return receipt;
+          if (receipt && receipt.uploadId === uploadId && receipt.state === 'pending' && !state.uploadAbort)
+            deadline = Math.min(limit, Date.now() + 12000);
         } catch (err) {
           // A reconnect can recover the next status read.
         } finally {
