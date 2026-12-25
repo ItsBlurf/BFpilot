@@ -33,6 +33,7 @@ struct bfpilot_net {
   char *user;
   char *password;
   int ftp_typed_walk, ftp_relay;
+  long login; /* the login the WebDAV server asked for, or 0 while unknown */
   time_t read_modified; /* Last-Modified of the latest WebDAV read, or 0 */
 };
 
@@ -230,7 +231,8 @@ static int prepare(bfpilot_net_t *net, const char *path, int collection) {
     SETOPT(CURLOPT_FORBID_REUSE, 1L);
   }
   if (net->protocol != BFPILOT_NET_FTP && net->user[0]) {
-    SETOPT(CURLOPT_HTTPAUTH, (long)(CURLAUTH_BASIC | CURLAUTH_DIGEST));
+    /* With one known scheme, Basic goes out with the first request. */
+    SETOPT(CURLOPT_HTTPAUTH, net->login ? net->login : (long)(CURLAUTH_BASIC | CURLAUTH_DIGEST));
     SETOPT(CURLOPT_USERNAME, net->user);
     SETOPT(CURLOPT_PASSWORD, net->password);
   }
@@ -271,6 +273,14 @@ static int perform(bfpilot_net_t *net, long *status) {
   *status = 0;
   if (curl_easy_getinfo(net->session, CURLINFO_RESPONSE_CODE, status) != CURLE_OK)
     return -EIO;
+  if (net->protocol == BFPILOT_NET_WEBDAV && net->user[0]) {
+    long used = 0;
+    if (*status == 401)
+      net->login = 0;
+    else if (curl_easy_getinfo(net->session, CURLINFO_HTTPAUTH_USED, &used) == CURLE_OK &&
+             (used == CURLAUTH_BASIC || used == CURLAUTH_DIGEST))
+      net->login = used;
+  }
   return request_error(net, curl_rc, *status);
 }
 
@@ -1865,6 +1875,25 @@ static int upload_progress(void *context, curl_off_t download_total,
   return 1;
 }
 
+/* An upload reads its source once, so it cannot be sent again after the server
+ * asks for the login. Learn the scheme from the folder first: with one known
+ * scheme curl sends Basic at once and starts Digest with an empty request. A
+ * server that lets everyone read has not asked yet, so wait for its answer. */
+static int store_login(bfpilot_net_t *net, const char *path, struct curl_slist **headers) {
+  if (net->protocol != BFPILOT_NET_WEBDAV || !net->user[0])
+    return 0;
+  if (!net->login) {
+    char parent[NET_PATH_MAX];
+    struct stat folder;
+    strcpy(parent, path);
+    *strrchr(parent, '/') = 0;
+    int rc = bfpilot_net_stat(net, parent, &folder);
+    if (rc == -EACCES || rc == -ETIMEDOUT)
+      return rc;
+  }
+  return net->login ? 0 : append_header(headers, "Expect: 100-continue");
+}
+
 static int store_request(bfpilot_net_t *net, const char *path, off_t length,
                          struct upload_source *source, struct curl_slist *headers) {
   int rc = prepare(net, path, 0);
@@ -1939,6 +1968,8 @@ int bfpilot_net_store(bfpilot_net_t *net, const char *path, off_t length,
       return -ENOTSUP;
     rc = append_header(&headers, "If-None-Match: *");
   }
+  if (!rc)
+    rc = store_login(net, path, &headers);
   if (!rc) {
     struct upload_source source = {.read = read, .cancelled = cancelled,
                                    .context = context, .remaining = length};

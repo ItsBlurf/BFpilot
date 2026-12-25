@@ -128,6 +128,8 @@ with open(big, "wb") as f:
 os.chmod(big, 0o666)
 open(os.path.join(share, "small.bin"), "wb").write(b"small")
 want = digest(big)
+subprocess.run(["smbpasswd", "-c", conf, "-a", "-s", "root"], input="only-for-this-test\n" * 2, text=True, check=True,
+               stdout=subprocess.DEVNULL)
 smbd = samba()
 server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, fix, os.path.join(root, "server.log")])
 try:
@@ -149,6 +151,14 @@ try:
                                      "replacePassword": "1"})
     s, j = call("/api/fs/list", path=f"/smb/{j['id']}/owned")
     check(s == 502 and "cannot be reached" in j["error"], f"closed server is explained: {j.get('error')}")
+    for password, status, text in (("wrong", 403, "password"), ("only-for-this-test", 200, "")):
+        s, j = call("/api/fs/smb/save", {"id": "", "label": password, "server": f"127.0.0.1:{PORT}", "user": "root",
+                                         "domain": "", "password": password, "dialect": "0", "encrypt": "0",
+                                         "allowUnsigned": "0", "replacePassword": "1"})
+        saved = j["id"]
+        s, j = call("/api/fs/list", path=f"/smb/{saved}/owned")
+        check(s == status and text in (j.get("error") or ""), f"login with the password {password!r}: {s} {j.get('error')}")
+        call("/api/fs/smb/remove", {"id": saved})
     if DELAY:
         for c in (["qdisc", "add", "dev", "lo", "root", "handle", "1:", "prio"],
                   ["qdisc", "add", "dev", "lo", "parent", "1:3", "handle", "30:", "netem", "delay", f"{DELAY}ms"],
