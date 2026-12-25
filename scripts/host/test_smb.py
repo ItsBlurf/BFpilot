@@ -150,7 +150,7 @@ int fsync(int fd) {
 }
 """)
 launcher = os.path.join(root, "run")
-open(launcher, "w").write(f'#!/bin/sh\nLD_PRELOAD="{shim}" exec "{os.path.abspath(BIN)}" "$@"\n')
+open(launcher, "w").write(f'#!/bin/sh\nexport ASAN_OPTIONS="$ASAN_OPTIONS:verify_asan_link_order=0"\nLD_PRELOAD="{shim}" exec "{os.path.abspath(BIN)}" "$@"\n')
 os.chmod(launcher, 0o755)
 smbd = samba()
 server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", launcher, fix, os.path.join(root, "server.log")])
