@@ -3,11 +3,15 @@
 Usage: python3 scripts/test_archive_names.py ENGINE
 Builds a small ZIP with the standard library and saves it as .rar, as .cbr
 and behind a program stub as .exe. Each copy must extract with all files.
+Compressed TARs are tried under a new name, with bytes after the end and cut.
 """
 import argparse
+import gzip
 import io
+import lzma
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import zipfile
 
@@ -21,16 +25,41 @@ data = io.BytesIO()
 with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
     for name, body in content.items():
         archive.writestr(name, body)
+tar = io.BytesIO()
+with tarfile.open(fileobj=tar, mode="w") as archive:
+    for name, body in content.items():
+        info = tarfile.TarInfo(name)
+        info.size = len(body)
+        archive.addfile(info, io.BytesIO(body))
+
+
+def gz(first_name, body=tar.getvalue()):
+    out = io.BytesIO()
+    with gzip.GzipFile(first_name, "wb", fileobj=out, mtime=0) as packed:
+        packed.write(body)
+    return out.getvalue()
+
+
 stub = b"MZ" + bytes(4094)  # a program part as in a self-extracting file
 
 with tempfile.TemporaryDirectory() as temp:
     temp = Path(temp)
-    for name, prefix in (("book.rar", b""), ("comic.cbr", b""), ("setup.exe", stub)):
+    half = tar.getvalue()[:tar.getvalue().index(b"Chapter/one.bin") + 2000]
+    cases = [("book.rar", data.getvalue()), ("comic.cbr", data.getvalue()), ("setup.exe", stub + data.getvalue()),
+             ("game (1).tar.gz", gz("game.tar")), ("new.tgz", gz("game.tar")), ("new.tpz", gz("game.tar")),
+             ("zeros.tar.gz", gz("zeros.tar") + bytes(512)), ("junk.tgz", gz("junk.tar") + b"junk" * 50),
+             ("old.tar.lzma", lzma.compress(tar.getvalue(), format=lzma.FORMAT_ALONE)),
+             ("cut.tar.gz", gz("cut.tar", half) + bytes(512))]
+    for name, body in cases:
         src = temp / name
-        src.write_bytes(prefix + data.getvalue())
+        src.write_bytes(body)
         out = temp / (name + ".out")
         out.mkdir()
         result = subprocess.run([args.engine, src, out], capture_output=True, timeout=60)
+        if name.startswith("cut"):
+            assert result.returncode not in (0, None), name
+            print("ok", name, "refused")
+            continue
         assert result.returncode == 0, (name, result.stdout)
         got = {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file()}
         assert got == content, (name, sorted(got))

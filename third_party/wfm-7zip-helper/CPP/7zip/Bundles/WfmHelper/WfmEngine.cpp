@@ -70,7 +70,9 @@ static bool IsCompoundTarSource(const char *source)
       EndsWithNoCase(source, ".tar.bz2") || EndsWithNoCase(source, ".tbz") ||
       EndsWithNoCase(source, ".tbz2") || EndsWithNoCase(source, ".tar.xz") ||
       EndsWithNoCase(source, ".txz") || EndsWithNoCase(source, ".tar.zst") ||
-      EndsWithNoCase(source, ".tzst");
+      EndsWithNoCase(source, ".tzst") || EndsWithNoCase(source, ".tar.z") ||
+      EndsWithNoCase(source, ".taz") || EndsWithNoCase(source, ".tar.lzma") ||
+      EndsWithNoCase(source, ".tpz");
 }
 
 static bool Utf8ToUnicode(const char *src, UString &dest)
@@ -683,10 +685,18 @@ Z7_COM7F_IMF(WfmOpenCallback::CryptoGetTextPassword(BSTR *password))
 }
 
 static HRESULT GetMemberPath(IInArchive *archive, UInt32 index,
-    const AString &defaultName, AString &path, bool &valid)
+    const AString &defaultName, bool compoundTar, AString &path, bool &valid)
 {
   NWindows::NCOM::CPropVariant prop;
   valid = false;
+  /* The TAR inside a renamed .tar.gz still carries its first name. It is only
+     a temporary file here and is opened again by the current name. */
+  if (compoundTar)
+  {
+    path = defaultName;
+    valid = true;
+    return S_OK;
+  }
   const HRESULT result = archive->GetProperty(index, kpidPath, &prop);
   if (result != S_OK) return result;
   if (prop.vt == VT_EMPTY)
@@ -766,6 +776,7 @@ public:
   bool OverwriteRequired;
   bool NoSpace;
   bool IoError;
+  bool CompoundTar;
   Int32 OperationResult;
   WfmExtractCallback(IInArchive *archive, const char *source,
       int rootFd, bool overwrite, UInt64 packSize,
@@ -776,10 +787,10 @@ public:
       _defaultName(strrchr(source, '/') ? strrchr(source, '/') + 1 : source),
       _progressDone(0), _progressTotal(packSize),
       PasswordRequested(false), UnsafePath(false), OverwriteRequired(false),
-      NoSpace(false), IoError(false),
+      NoSpace(false), IoError(false), CompoundTar(IsCompoundTarSource(source)),
       OperationResult(NArchive::NExtract::NOperationResult::kOK)
   {
-    const char *tarAliases[] = { ".tgz", ".tbz", ".tbz2", ".txz", ".tzst" };
+    const char *tarAliases[] = { ".tgz", ".tbz", ".tbz2", ".txz", ".tzst", ".taz", ".tpz" };
     bool tarAlias = false;
     for (unsigned i = 0; i < sizeof(tarAliases) / sizeof(tarAliases[0]); ++i)
     {
@@ -794,7 +805,7 @@ public:
     }
     if (!tarAlias)
     {
-      const char *extensions[] = { ".bz2", ".gzip", ".gz", ".lzma", ".xz", ".zst", ".zstd" };
+      const char *extensions[] = { ".bz2", ".gzip", ".gz", ".lzma", ".xz", ".zst", ".zstd", ".z" };
       for (unsigned i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i)
       {
         const unsigned extLength = (unsigned)strlen(extensions[i]);
@@ -864,7 +875,7 @@ Z7_COM7F_IMF(WfmExtractCallback::GetStream(UInt32 index,
 
   AString normalized;
   bool validPath;
-  RINOK(GetMemberPath(_archive, index, _defaultName, normalized, validPath))
+  RINOK(GetMemberPath(_archive, index, _defaultName, CompoundTar, normalized, validPath))
   if (!validPath)
   {
     UnsafePath = true;
@@ -941,6 +952,9 @@ Z7_COM7F_IMF(WfmExtractCallback::GetStream(UInt32 index,
 Z7_COM7F_IMF(WfmExtractCallback::PrepareOperation(Int32)) { return S_OK; }
 Z7_COM7F_IMF(WfmExtractCallback::SetOperationResult(Int32 result))
 {
+  /* Padding after a complete .tar.gz. The TAR inside is checked on its own. */
+  if (CompoundTar && result == NArchive::NExtract::NOperationResult::kDataAfterEnd)
+    result = NArchive::NExtract::NOperationResult::kOK;
   if (result == NArchive::NExtract::NOperationResult::kOK && _streamSpec)
   {
     if (!_streamSpec->Commit()) IoError = true;
@@ -961,7 +975,7 @@ Z7_COM7F_IMF(WfmExtractCallback::CryptoGetTextPassword(BSTR *password))
 }
 
 static bool InspectArchiveItems(IInArchive *archive, int rootFd,
-    const AString &defaultName, const WfmEngineCallbacks *callbacks,
+    const AString &defaultName, bool compoundTar, const WfmEngineCallbacks *callbacks,
     AString &conflicts, UInt64 &unpackSize, bool &unpackSizeDefined)
 {
   UInt32 numItems = 0;
@@ -978,7 +992,7 @@ static bool InspectArchiveItems(IInArchive *archive, int rootFd,
     if (IsCanceled(callbacks)) return false;
     AString path;
     bool validPath;
-    if (GetMemberPath(archive, i, defaultName, path, validPath) != S_OK ||
+    if (GetMemberPath(archive, i, defaultName, compoundTar, path, validPath) != S_OK ||
         !validPath || MemberIsSkippedNode(archive, i))
       continue;
     const int slash = path.Find('/');
@@ -1229,7 +1243,7 @@ int WfmEngineExtract(const char *source, const char *destination,
     UInt64 unpackSize;
     bool unpackSizeDefined;
     const bool hasConflict = InspectArchiveItems(archive, rootFd.Get(),
-        extractSpec->DefaultName(), callbacks, conflicts, unpackSize,
+        extractSpec->DefaultName(), compoundTar, callbacks, conflicts, unpackSize,
         unpackSizeDefined);
     if (IsCanceled(callbacks))
     {

@@ -11,7 +11,7 @@ ENGINE_CPP_OBJECT_NAMES := \
   MultiStream OutStreamWithCRC OutStreamWithSha1 HandlerOut ParseProperties \
   7zDecode 7zExtract 7zHandler 7zHeader 7zIn 7zProperties 7zSpecStream 7zRegister \
   ArjHandler Bz2Handler CpioHandler GzHandler LzhHandler LzmaHandler PpmdHandler SplitHandler \
-  XarHandler XzHandler ZstdHandler TarHandler TarHeader TarIn TarRegister CabBlockInStream CabHandler CabHeader CabIn CabRegister \
+  XarHandler XzHandler ZHandler ZstdHandler TarHandler TarHeader TarIn TarRegister CabBlockInStream CabHandler CabHeader CabIn CabRegister \
   ZipHandler ZipIn ZipItem ZipRegister \
   Bcj2Coder Bcj2Register BcjCoder BcjRegister BitlDecoder BranchMisc \
   BranchRegister ByteSwap BZip2Crc BZip2Decoder BZip2Register CopyCoder \
