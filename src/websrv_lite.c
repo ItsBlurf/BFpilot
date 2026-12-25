@@ -71,6 +71,9 @@
 static __thread int g_tls_keep_alive = 0;
 static __thread int g_tls_list_request;
 static __thread int g_tls_allow_gzip;
+/* Last PC the log was sent to, and whether someone chose the target. */
+static atomic_uint g_log_client;
+static atomic_int g_log_target_chosen;
 
 static int             g_websrv_srvfd = -1;
 static pthread_mutex_t g_websrv_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -725,6 +728,8 @@ diag_log_udp_request(const http_request_t *req) {
   }
 
   bfpilot_diag_set_log_udp_target(ip, port);
+  atomic_store(&g_log_client, 0);
+  atomic_store(&g_log_target_chosen, ip[0] != 0);
 
   char body[256];
   int n = snprintf(body, sizeof(body), "{\"ok\":true,\"ip\":\"%s\",\"port\":%u}", ip, port);
@@ -975,6 +980,36 @@ foreign_page_request(const char *headers) {
 }
 
 
+/* A website can point its own name at the console's address. The browser then
+ * takes it for BFpilot's page, so the name has to be an address or a name that
+ * only exists in a home network. */
+static int
+public_name_request(const char *headers) {
+  static const char *const local[] = {
+    ".localhost", ".local", ".localdomain", ".lan", ".home", ".home.arpa",
+    ".internal", ".intranet", ".private", ".ip",
+  }; /* not .fritz.box: .box is a public top-level domain, anyone can register names there */
+  char host[256], agent[512];
+  struct in_addr address;
+  if(!header_value(headers, "Host", NULL, 0)) return 0;
+  if(!header_value(headers, "Sec-Fetch-Site", NULL, 0) && !header_value(headers, "Origin", NULL, 0) &&
+     !header_value(headers, "Referer", NULL, 0) && !header_value(headers, "Accept-Language", NULL, 0) &&
+     (!header_value(headers, "User-Agent", agent, sizeof(agent)) || strncmp(agent, "Mozilla/", 8)))
+    return 0; /* not a browser */
+  if(!header_value(headers, "Host", host, sizeof(host))) return 1;
+  if(host[0] == '[') return 0; /* IPv6 address */
+  host[strcspn(host, ":")] = 0;
+  size_t size = strlen(host);
+  if(size && host[size - 1] == '.') host[--size] = 0;
+  if(!strchr(host, '.') || inet_pton(AF_INET, host, &address) == 1) return 0;
+  for(size_t i = 0; i < sizeof(local) / sizeof(local[0]); i++) {
+    size_t end = strlen(local[i]);
+    if(size > end && !strcasecmp(host + size - end, local[i])) return 0;
+  }
+  return 1;
+}
+
+
 /* Commands that also work as a plain GET, as scripts use them. */
 static int
 get_changes_something(const http_request_t *req) {
@@ -1008,6 +1043,45 @@ unproven_browser_command(const http_request_t *req, const char *headers) {
 }
 
 
+/* Content-Length is missing or one plain number, and nothing else frames the
+ * body. Otherwise the body could be read as the next request. */
+static int
+body_length_clear(const char *headers) {
+  char value[32];
+  if(header_value(headers, "Transfer-Encoding", NULL, 0)) return 0;
+  if(!header_value(headers, "Content-Length", NULL, 0)) return 1;
+  /* Two Content-Length lines: a proxy in front could take the other one. */
+  const char *second = strstr(headers, "\r\n");
+  second = second ? strstr(second + 2, "\r\n\r\n") : NULL;
+  int count = 0;
+  for(const char *line = strstr(headers, "\r\n"); line && line[2] && (!second || line < second); line = strstr(line + 2, "\r\n"))
+    if(!strncasecmp(line + 2, "Content-Length:", 15)) count++;
+  if(count > 1) return 0;
+  if(!header_value(headers, "Content-Length", value, sizeof(value))) return 0;
+  size_t digits = strspn(value, "0123456789");
+  return digits && digits < 19 && !value[digits];
+}
+
+
+/* Closing with unread data resets the connection, and the sender may never see
+ * the reply. Take what still arrives, for two seconds at most. */
+static void
+discard_rest(int fd) {
+  char rest[8192];
+  struct timespec now;
+  (void)shutdown(fd, SHUT_WR);
+  if(clock_gettime(CLOCK_MONOTONIC, &now)) return;
+  long long end = now.tv_sec * 1000LL + now.tv_nsec / 1000000 + 2000;
+  while(!clock_gettime(CLOCK_MONOTONIC, &now)) {
+    long long left = end - (now.tv_sec * 1000LL + now.tv_nsec / 1000000);
+    struct pollfd waiting = {.fd = fd, .events = POLLIN};
+    if(left <= 0 || poll(&waiting, 1, (int)left) <= 0) return;
+    ssize_t n = recv(fd, rest, sizeof(rest), 0);
+    if(n == 0 || (n < 0 && errno != EINTR)) return;
+  }
+}
+
+
 static void *
 client_thread(void *arg) {
   client_arg_t *client = arg;
@@ -1015,6 +1089,7 @@ client_thread(void *arg) {
   char *buf = malloc(HEADER_MAX + 1);
   size_t used = 0;
   int req_count = 0;
+  int body_unread = 0;
 
   free(client);
   if(!buf) {
@@ -1100,9 +1175,25 @@ client_thread(void *arg) {
       goto done;
     }
     memcpy(req.path, decoded_path, strlen(decoded_path) + 1);
-    if(!strncmp(req.path, "/api/", 5) &&
+    if(!body_length_clear(buf)) {
+      websrv_conn_set_keep_alive(0);
+      websrv_send_error_json(fd, 400, "bad request");
+      body_unread = 1;
+      goto done;
+    }
+    if(public_name_request(buf)) {
+      websrv_conn_set_keep_alive(0);
+      websrv_send_error_json(fd, 403, "Open BFpilot with the IP address of the console");
+      body_unread = 1;
+      goto done;
+    }
+    /* Any path counts for a request with a body, or the body could carry a
+     * second request that passes as BFpilot's own. */
+    int only_reads = !strcmp(req.method, "GET") || !strcmp(req.method, "HEAD");
+    if((!only_reads || !strncmp(req.path, "/api/", 5)) &&
        (foreign_page_request(buf) || unproven_browser_command(&req, buf))) {
       websrv_conn_set_keep_alive(0);
+      body_unread = 1;
       websrv_send_error_json(fd, 403, "Open BFpilot directly to use this");
       goto done;
     }
@@ -1129,6 +1220,23 @@ client_thread(void *arg) {
         body_in_buf > content_size ? content_size : body_in_buf;
     buf[header_end] = first_body_byte;
     const char *initial = buf + header_end;
+    /* Not every command reads its body, and what is left over would be taken
+     * for the next request. Uploads look after their own data. */
+    int uploads = !strcmp(req.method, "POST") && !strcmp(req.path, "/api/fs/upload");
+    if(content_size > initial_size && !uploads) {
+      if(content_size <= (size_t)(HEADER_MAX - header_end)) {
+        while(used < (size_t)header_end + content_size) {
+          ssize_t n = recv(fd, buf + used, (size_t)header_end + content_size - used, 0);
+          if(n < 0 && errno == EINTR) continue;
+          if(n <= 0) goto done;
+          used += (size_t)n;
+        }
+        initial_size = content_size;
+      } else {
+        websrv_conn_set_keep_alive(0);
+        req.keep_alive = 0;
+      }
+    }
 
     /* An Exit that is refused decides within four seconds. Wait for it, so it
        does not fail the next file of an upload. */
@@ -1170,6 +1278,7 @@ client_thread(void *arg) {
     }
 
     req_count++;
+    body_unread = content_size > initial_size && !websrv_conn_get_keep_alive();
     if(!websrv_conn_get_keep_alive() || want_close || dispatch_rc != 0) {
       break;
     }
@@ -1178,6 +1287,7 @@ client_thread(void *arg) {
 done:
   websrv_conn_set_keep_alive(0);
   free(buf);
+  if(body_unread) discard_rest(fd);
   shutdown(fd, SHUT_RDWR);
   close(fd);
   return NULL;
@@ -1311,7 +1421,10 @@ websrv_listen(unsigned short port, unsigned short last_port,
     }
 
     if(client_addr.sin_family == AF_INET && client_addr.sin_addr.s_addr != htonl(INADDR_LOOPBACK)) {
-      bfpilot_diag_set_log_udp_target(inet_ntoa(client_addr.sin_addr), 5906);
+      /* Not again for every connection, and never over a chosen target. */
+      unsigned address = client_addr.sin_addr.s_addr;
+      if(!atomic_load(&g_log_target_chosen) && atomic_exchange(&g_log_client, address) != address)
+        bfpilot_diag_set_log_udp_target(inet_ntoa(client_addr.sin_addr), 5906);
     }
 
     /*
