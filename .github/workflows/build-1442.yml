@@ -1,0 +1,58 @@
+name: Build BFpilot (14.42 SDK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, feat/14.42-build ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang-18 lld-18 llvm-18 nasm yasm unzip curl wget xz-utils \
+            python3 python3-pyelftools ca-certificates
+
+      - name: Build PS5 Payload SDK (14.42 support) from source
+        env:
+          SDK_REPO: https://github.com/ps5-payload-dev/sdk.git
+          SDK_COMMIT: dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          git clone "$SDK_REPO" "$RUNNER_TEMP/sdk-src"
+          git -C "$RUNNER_TEMP/sdk-src" checkout "$SDK_COMMIT"
+          test "$(git -C "$RUNNER_TEMP/sdk-src" rev-parse HEAD)" = "$SDK_COMMIT"
+          sudo mkdir -p /opt/ps5-payload-sdk
+          sudo chown "$USER:$USER" /opt/ps5-payload-sdk
+          make -C "$RUNNER_TEMP/sdk-src" DESTDIR=/opt/ps5-payload-sdk -j"$(nproc)" install
+          test -f /opt/ps5-payload-sdk/toolchain/prospero.mk
+          echo "PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk" >> "$GITHUB_ENV"
+
+      - name: Build BFpilot
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/llvm-18/bin:/opt/ps5-payload-sdk/bin:$PATH"
+          make -j"$(nproc)" all
+          ls -l bfpilot.elf
+          file bfpilot.elf || true
+          sha256sum bfpilot.elf
+
+      - name: Upload bfpilot.elf
+        uses: actions/upload-artifact@v4
+        with:
+          name: bfpilot-elf-1442
+          path: bfpilot.elf
+          if-no-files-found: error
+          retention-days: 30
