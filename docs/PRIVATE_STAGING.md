@@ -16,7 +16,8 @@ A completed new destination is renamed into place. An existing file stays intact
 until its replacement is ready. A folder merge checks type conflicts first,
 keeps unrelated files and replaces files one at a time. Replacements completed
 before a later error remain in place; the merge cannot undo all earlier changes.
-Cross-filesystem moves finish the copy before removing the source.
+Cross-filesystem moves finish the copy before removing the source. If the
+destination drive then reports an error, is gone or is full, the source stays.
 
 Extraction checks permissions and flushes output before placing it at the final
 path. RAR reports output bytes separately from compressed input; its final output

@@ -10,6 +10,11 @@ a controller or from a phone or computer on the same network.
 
 **0.5.1** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
 
+**0.5.2 Beta 1** adds startup support for firmware 14.23, 14.40 and 14.42, plus fixes
+for moves, archives and network logins. It was tested on a PC only, not on a PS5.
+[Download the beta](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.2-beta.1) ·
+[What changed](docs/RELEASE_NOTES_v0.5.2-beta.1.md)
+
 ![Files with the Saves folder and notes.txt selected](docs/images/files.png)
 
 <sub>Files with all four optional features enabled. Both screenshots use sample data.</sub>
@@ -28,6 +33,7 @@ over 50 MB together, that’s a small amount of RAM on a PS5.
 ## Quick start
 
 1. Download **`bfpilot.elf`** from the **Assets** of the [0.5.1 release](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.1).
+   On firmware 14.23, 14.40 or 14.42, use the [0.5.2 beta](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.2-beta.1).
    The file in the repository root is an older build from October 2026.
 2. Once BFpilot is running, open it under **Media** on your PS5 or visit
    `http://YOUR_PS5_IP:5905/` in a browser on the same network.
@@ -126,8 +132,10 @@ under **Settings → Features**. Updates keep your saved choices.
 
 ## Compatibility
 
-BFpilot is designed for multiple PS5 firmware versions. Testing was on **11.6**.
+BFpilot is designed for multiple PS5 firmware versions. Testing of 0.5.1 was on **11.6**.
 Some features depend on the system functions available on your firmware.
+0.5.1 cannot start on 14.23, 14.40 or 14.42. The 0.5.2 beta includes those versions,
+but has not been confirmed on them yet.
 
 - Copy archives from network shares or NTFS volumes to console storage before extracting.
 - Keep the PKG source connected until installation finishes. Check PS5 notifications
@@ -168,7 +176,8 @@ to rebuild it. See [NOTICE.md](NOTICE.md) for the full credits and licenses.
 
 Thanks to [ItsPLK](https://github.com/itsPLK), [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer)
 and [drakmor](https://github.com/drakmor/fan_target) for the projects that inspired the optional features,
-[strongt1me](https://github.com/strongt1me) for translations, SMB, sidebar and Exit improvements,
+[strongt1me](https://github.com/strongt1me) for translations, SMB, sidebar and Exit improvements
+and most of the fixes in 0.5.2 Beta 1, [eymenhuda](https://github.com/eymenhuda) for firmware 14.42 support,
 and [oz5hk](https://github.com/oz5hk) for work on RAR cancellation.
 
 ## Support

@@ -2,7 +2,11 @@
 
 ## Requirements
 
-- [PS5 payload SDK 0.50](https://github.com/ps5-payload-dev/sdk/releases/tag/v0.50)
+- [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) at commit
+  [`dfcd88c`](https://github.com/ps5-payload-dev/sdk/tree/dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0).
+  It adds firmware 14.23, 14.40 and 14.42 to [0.50](https://github.com/ps5-payload-dev/sdk/releases/tag/v0.50).
+  Only `crt/` differs, so you can also use the 0.50 release and replace
+  `target/lib/crt1.o` with one built from that commit. Use a path without spaces.
 - LLVM 23.1.4, GNU Make and Python 3
 - For FTP, WebDAV and HTTPS: [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0)
   and [Mbed TLS 3.6.8](https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8) source archives

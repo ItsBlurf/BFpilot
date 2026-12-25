@@ -3,6 +3,13 @@
 BFpilot ships as one `bfpilot.elf`. The file manager, archive service, package
 services and Media-tile registration are included in it.
 
+## Firmware
+
+The PS5 payload SDK looks up fixed kernel addresses for each firmware when a
+payload starts. On a version it does not know, BFpilot ends before it opens
+its page. 0.5.1 knows versions up to 14.22. Since 0.5.2 Beta 1, 14.23, 14.40 and
+14.42 are included. Your ELF loader needs to support the same firmware.
+
 ## Media tile
 
 The tile uses ID `BFPL00001`, category `65536` (Media), and opens
@@ -61,7 +68,8 @@ before retrying. Queue acceptance is separate from installation completion.
 
 ## Testing
 
-Tested on firmware 11.60. The page is also checked on a PC in current Chrome and in
+0.5.1 was tested on firmware 11.60. 0.5.2 Beta 1 was tested on a PC only and has not
+run on a PS5 yet, including firmware 14.23, 14.40 and 14.42. The page is also checked on a PC in current Chrome and in
 a WebKit version from 2020, close to the browser of older firmwares. System functions
 that some firmwares lack are optional: BFpilot starts without them and leaves out
 what needs them, such as fast file reservation or temperatures.

@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.5.2-beta.1
+
+[Release notes](docs/RELEASE_NOTES_v0.5.2-beta.1.md) · Pre-release, tested on a PC only
+
+- Build with PS5 payload SDK commit `dfcd88c`, which adds firmware 14.23,
+  14.40 and 14.42 (#34 by eymenhuda, SDK offsets by Echo Stretch).
+- Keep the original when the destination drive reports an error, is gone or
+  is full at the end of a move to another drive.
+- Keep long silent extractions running and report damaged archives that
+  were counted as extracted. Rotate two more logs and remove leftovers of
+  unfinished payload downloads (#29 by strongt1me).
+- Detect ZIP and 7z files behind RAR names and 7-Zip self-extractors by
+  content. Name a missing RAR volume and a full drive (#32 by strongt1me).
+- Set aside a damaged package queue instead of refusing every installation.
+  Avoid needless kernel writes in the package worker (#28 by strongt1me).
+- Keep package queues and network package sources working after a recursive
+  permission change exposes them. Preserve the old records separately.
+- Fix Up, Refresh, selections during search, the delete prompt, dropped
+  files and focus in Packages. Sort large folders faster (#30 by strongt1me).
+- Refuse commands hidden in the body of another request and browser requests
+  that use a public DNS name. Follow a new log client only when it changes (#31 by strongt1me).
+- Fix small uploads to WebDAV servers with a login. Name a wrong SMB
+  password (#33 by strongt1me).
+
 ## v0.5.1
 
 [Release notes](docs/RELEASE_NOTES_v0.5.1.md)

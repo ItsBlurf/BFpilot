@@ -3,7 +3,7 @@
 The [MIT license](LICENSE) covers BFpilot's own code. Bundled libraries,
 the embedded helpers and the SDK runtime keep their own terms. The MIT
 license alone does not cover redistribution of the entire compiled file.
-The combined 0.5.0 Beta 2 payload is distributed under the
+The combined payload is distributed under the
 [GNU GPL version 3](third_party/ps5-payload-sdk/LICENSE) or later, with
 corresponding source and build scripts. Individual components keep their
 original licenses and notices.
@@ -15,6 +15,15 @@ original licenses and notices.
   Thanks also for the [sidebar fix](https://github.com/ItsBlurf/BFpilot/pull/25),
   [PS5 Exit behavior](https://github.com/ItsBlurf/BFpilot/pull/26) and
   [German wording and status translations](https://github.com/ItsBlurf/BFpilot/pull/27).
+  For 0.5.2, strongt1me also wrote the changes to the
+  [package worker and queue](https://github.com/ItsBlurf/BFpilot/pull/28),
+  [extraction and transfers](https://github.com/ItsBlurf/BFpilot/pull/29),
+  [Files navigation](https://github.com/ItsBlurf/BFpilot/pull/30),
+  [request checks](https://github.com/ItsBlurf/BFpilot/pull/31),
+  [archive detection](https://github.com/ItsBlurf/BFpilot/pull/32) and
+  [network logins](https://github.com/ItsBlurf/BFpilot/pull/33).
+- **eymenhuda** contributed the move to an SDK with firmware 14.42 support and
+  the matching release check in [PR #34](https://github.com/ItsBlurf/BFpilot/pull/34).
 - **oz5hk:** RAR cancellation fix, including cancellation during output and
   clearing buffered output. [PR #15](https://github.com/ItsBlurf/BFpilot/pull/15).
 - **bitplane and rars contributors** provide the RAR reader via
@@ -25,7 +34,7 @@ original licenses and notices.
   Developers' MIT or Apache 2.0 terms.
 - **Alexander Roshal** wrote UnRAR. Thanks to [bizkut](https://github.com/bizkut/unrar-ps5)
   for the earlier PS5 port. [Historical notices](third_party/unrar-ps5/BFPILOT_SOURCE.md)
-  are retained. The 0.5.0 Beta 2 build excludes both UnRAR and the 7-Zip RAR codecs.
+  are retained. Current builds exclude both UnRAR and the 7-Zip RAR codecs.
 - **Igor Pavlov** wrote [7-Zip](https://www.7-zip.org/) and the public-domain
   [LZMA SDK](https://www.7-zip.org/sdk.html). The SDK's SHA-256 implementation
   credits Wei Dai's Crypto++.
@@ -33,7 +42,9 @@ original licenses and notices.
   and Martin Raiber** wrote [miniz](https://github.com/richgel999/miniz).
   See the [MIT notice](third_party/miniz/miniz_zip.c).
 - **John Törnblom and contributors** maintain the
-  [PS5 payload SDK 0.50](https://github.com/ps5-payload-dev/sdk/tree/v0.50).
+  [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk/tree/dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0),
+  used here at commit `dfcd88c`, six commits after 0.50. **Echo Stretch** added
+  its support for firmware 14.23, 14.40 and 14.42.
   The build links SDK startup code and runtime routines. See the
   [GPLv3](third_party/ps5-payload-sdk/LICENSE) or later and the individual
   file terms, including BSD notices for FreeBSD code. The SDK builds its C++

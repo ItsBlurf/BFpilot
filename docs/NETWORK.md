@@ -12,6 +12,9 @@ to the PS5 before extracting.
 When a server's reply is lost, open **Results** to see the source, destination or
 temporary path before you try again.
 
+In a browser, open BFpilot by its IP address or a local name such as `ps5` or
+`ps5.lan`. Other names are refused so that a website cannot reach the console through its own name.
+
 ## FTP
 
 - Servers need MLSD or a compatible LIST listing.

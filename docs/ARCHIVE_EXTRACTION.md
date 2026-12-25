@@ -14,6 +14,9 @@ after the last extraction. No separate payload is required. State and logs are u
 - TAR, gzip, bzip2, xz, zstd, Unix Compress, LZMA, PPMd, ARJ, CPIO, LZH/LHA,
   CAB and XAR/XIP, including supported compressed TAR forms and numbered splits.
 
+BFpilot checks the content as well as the name. A ZIP or 7z file saved as
+`.rar` or `.cbr` opens with the right reader, and so does a 7-Zip self-extractor.
+
 `GET /api/fs/archive/support` reports the available formats.
 
 ## Multipart archives
