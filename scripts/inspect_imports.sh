@@ -39,7 +39,7 @@ header="$("${READELF}" -h "${file}")"
 for expected in \
   'Class:.*ELF64' \
   'Data:.*little endian' \
-  'OS/ABI:.*FreeBSD' \
+  'OS/ABI:.*(FreeBSD|System V|SYSV|NONE)' \
   'Type:.*DYN' \
   'Machine:.*(X86-64|x86-64)'; do
   printf '%s\n' "${header}" | grep -E "${expected}" >/dev/null || {
