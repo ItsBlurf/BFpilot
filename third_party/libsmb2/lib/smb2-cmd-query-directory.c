@@ -59,7 +59,7 @@ smb2_decode_fileidfulldirectoryinformation(
     struct smb2_fileidfulldirectoryinformation *fs,
     struct smb2_iovec *vec)
 {
-        uint32_t name_len;
+        uint32_t name_len = 0;
         uint64_t t;
 
         /* Make sure the name fits before end of vector.
@@ -424,7 +424,7 @@ smb2_process_query_directory_fixed(struct smb2_context *smb2,
                 return -1;
         }
 
-        rep = malloc(sizeof(*rep));
+        rep = calloc(1, sizeof(*rep));
         if (rep == NULL) {
                 smb2_set_error(smb2, "Failed to allocate query dir reply");
                 return -1;
@@ -434,9 +434,11 @@ smb2_process_query_directory_fixed(struct smb2_context *smb2,
         smb2_get_uint16(iov, 2, &rep->output_buffer_offset);
         smb2_get_uint32(iov, 4, &rep->output_buffer_length);
         if (rep->output_buffer_length &&
-            (rep->output_buffer_offset + rep->output_buffer_length > smb2->spl)) {
+            ((uint64_t)rep->output_buffer_offset +
+             rep->output_buffer_length > (uint64_t)smb2->spl)) {
                 smb2_set_error(smb2, "Output buffer extends beyond end of "
                                "PDU");
+                pdu->payload = NULL;
                 free(rep);
                 return -1;
         }
@@ -449,6 +451,7 @@ smb2_process_query_directory_fixed(struct smb2_context *smb2,
             (SMB2_QUERY_INFO_REPLY_SIZE & 0xfffe)) {
                 smb2_set_error(smb2, "Output buffer overlaps with "
                                "Query Dir reply header");
+                pdu->payload = NULL;
                 free(rep);
                 return -1;
         }
@@ -492,7 +495,7 @@ smb2_process_query_directory_request_fixed(struct smb2_context *smb2,
                 return -1;
         }
 
-        req = malloc(sizeof(*req));
+        req = calloc(1, sizeof(*req));
         if (req == NULL) {
                 smb2_set_error(smb2, "Failed to allocate query dir request");
                 return -1;
@@ -508,9 +511,11 @@ smb2_process_query_directory_request_fixed(struct smb2_context *smb2,
         smb2_get_uint32(iov, 28, &req->output_buffer_length);
 
         if (req->file_name_length &&
-            (req->file_name_offset + req->file_name_length > (uint16_t)smb2->spl)) {
+            ((uint32_t)req->file_name_offset +
+             req->file_name_length > smb2->spl)) {
                 smb2_set_error(smb2, "Filename extends beyond end of "
                                "PDU");
+                pdu->payload = NULL;
                 free(req);
                 return -1;
         }
@@ -523,6 +528,7 @@ smb2_process_query_directory_request_fixed(struct smb2_context *smb2,
             (SMB2_QUERY_DIRECTORY_REQUEST_SIZE & 0xfffe)) {
                 smb2_set_error(smb2, "Name buffer overlaps with "
                                "Query Dir request header");
+                pdu->payload = NULL;
                 free(req);
                 return -1;
         }

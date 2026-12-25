@@ -24,4 +24,4 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:list(pool.map(
 archive=root/'build/internal/libsmb2.a';archive.parent.mkdir(parents=True,exist_ok=True)
 ar=shutil.which('llvm-ar') if os.name=='nt' else str(Path(os.environ['PS5_PAYLOAD_SDK'])/'bin/prospero-ar')
 subprocess.run([ar,'rcs',str(archive),*[str(build/(name[:-2]+'.o')) for name in names]],check=True)
-print(json.dumps({'library':'libsmb2','version':'6.1.0','sha256':hashlib.sha256(archive.read_bytes()).hexdigest()}))
+print(json.dumps({'library':'libsmb2','version':'6.3.0','sha256':hashlib.sha256(archive.read_bytes()).hexdigest()}))

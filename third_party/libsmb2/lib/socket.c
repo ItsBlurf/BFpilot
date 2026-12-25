@@ -351,14 +351,23 @@ read_more_data:
         }
         tmpiov = iov;
 
-        /* Skip the vectors we have already read */
+        /* Skip the vectors we have already read.
+         *
+         * The niov test is not redundant: a zero length vector, or a state
+         * where we have already read everything we asked for, makes this
+         * walk past the last populated entry and start reading iov_len out
+         * of uninitialised stack, for as long as it keeps finding zeros.
+         * Every caller below is supposed to have queued something left to
+         * read, so if there is nothing, that is a bug rather than an
+         * on-the-wire condition.
+         */
         while (niov > 0 && num_done >= tmpiov->iov_len) {
                 num_done -= tmpiov->iov_len;
                 tmpiov++;
                 niov--;
         }
         if (niov <= 0) {
-                smb2_set_error(smb2, "Read after a failed reply");
+                smb2_set_error(smb2, "No io vectors left to read into");
                 return -1;
         }
 
@@ -401,12 +410,38 @@ read_more_data:
         switch (smb2->recv_state) {
         case SMB2_RECV_SPL:
                 smb2->spl = be32toh(smb2->spl);
+                /*
+                 * The SPL is fully controlled by the peer and is used all over
+                 * this function to compute buffer sizes and remaining byte
+                 * counts. Reject anything that can not describe at least a
+                 * bare SMB2 header, or that is large enough to be a memory
+                 * exhaustion vector, before we act on it.
+                 */
+                if (smb2->spl < SMB2_HEADER_SIZE ||
+                    smb2->spl > SMB2_MAX_PDU_SIZE) {
+                        smb2_set_error(smb2, "Invalid session packet length "
+                                       "%u in PDU", smb2->spl);
+                        return -1;
+                }
                 smb2->recv_state = SMB2_RECV_HEADER;
                 smb2_add_iovector(smb2, &smb2->in, &smb2->header[0],
                                   SMB2_HEADER_SIZE, NULL);
                 goto read_more_data;
         case SMB2_RECV_HEADER:
                 if (!memcmp(smb2->in.iov[smb2->in.niov - 1].buf, smb3tfrm, 4)) {
+                        /*
+                         * We have already read SMB2_HEADER_SIZE bytes, of
+                         * which the first 52 are the transform header and the
+                         * remaining 12 are the start of the encrypted payload
+                         * that we copy into the payload buffer below. The
+                         * buffer must therefore be able to hold those 12
+                         * bytes.
+                         */
+                        if (smb2->spl < 52 + 12) {
+                                smb2_set_error(smb2, "Transform header PDU is "
+                                               "too short: %u", smb2->spl);
+                                return -1;
+                        }
                         smb2->in.iov[smb2->in.niov - 1].len = 52;
                         len = smb2->spl - 52;
                         smb2->in.total_size -= 12;
@@ -486,6 +521,40 @@ read_more_data:
                          */
                         if (!has_xfrmhdr) {
                                 len += SMB2_SPL_SIZE;
+                        }
+                        /*
+                         * A header-only interim response (an SPL of exactly
+                         * SMB2_HEADER_SIZE, which passes the SPL check
+                         * above) leaves no padding at all. Queueing a zero
+                         * length vector for it would leave num_done equal to
+                         * total_size and send the skip loop off the end of
+                         * the work array, so just finish the PDU here.
+                         */
+                        if (len < 0) {
+                                smb2_set_error(smb2, "Negative number of PAD "
+                                               "bytes in PENDING reply");
+                                return -1;
+                        }
+                        if (len == 0) {
+                                /* Nothing to skip, so this interim reply is
+                                 * already complete. Finish it here rather
+                                 * than falling through the shared tail
+                                 * below, which assumes at least two input
+                                 * vectors and would reject a decrypted
+                                 * header-only PDU, where the only vector is
+                                 * the header itself.
+                                 */
+                                if (smb2->passthrough) {
+                                        pdu = smb2_find_pdu(smb2,
+                                                        smb2->hdr.message_id);
+                                        if (pdu) {
+                                                pdu->cb(smb2, smb2->hdr.status,
+                                                        pdu->payload,
+                                                        pdu->cb_data);
+                                        }
+                                }
+                                smb2->in.num_done = 0;
+                                return 0;
                         }
                         /* Add padding before the next PDU */
                         smb2->recv_state = SMB2_RECV_PAD;

@@ -332,8 +332,14 @@ decode_dirents(struct smb2_context *smb2, struct smb2dir *dir,
                 tmp_vec.buf = &vec->buf[offset];
                 tmp_vec.len = vec->len - offset;
 
-                smb2_decode_fileidfulldirectoryinformation(smb2, &fs,
-                                                           &tmp_vec);
+                memset(&fs, 0, sizeof(fs));
+                if (smb2_decode_fileidfulldirectoryinformation(smb2, &fs,
+                                                               &tmp_vec)) {
+                        /* fs holds nothing from this entry (or stale data
+                         * from the previous one): do not let two entries
+                         * own the same name, and stop the walk here. */
+                        return -1;
+                }
                 /* steal the name */
                 ent->dirent.name = fs.name;
                 size_t bytes = sizeof(*ent) + (fs.name ? strlen(fs.name) + 1 : 0);
@@ -367,6 +373,13 @@ decode_dirents(struct smb2_context *smb2, struct smb2dir *dir,
                 ent->dirent.st.smb2_btime = fs.creation_time.tv_sec;
                 ent->dirent.st.smb2_btime_nsec = fs.creation_time.tv_usec * 1000;
 
+                /* NextEntryOffset is a uint32 from the wire: it must move
+                 * forward and stay inside the buffer, or the walk can wrap
+                 * back and allocate entries forever */
+                if (fs.next_entry_offset > vec->len - offset) {
+                        smb2_set_error(smb2, "Malformed query reply.");
+                        return -1;
+                }
                 offset += fs.next_entry_offset;
         } while (fs.next_entry_offset);
 
@@ -1885,6 +1898,13 @@ fstat_cb_1(struct smb2_context *smb2, int status,
                 free(stat_data);
                 return;
         }
+        /* A server can claim success and still send no output buffer */
+        if (fs == NULL) {
+                smb2_set_error(smb2, "Query info reply has no data");
+                stat_data->cb(smb2, -EIO, NULL, stat_data->cb_data);
+                free(stat_data);
+                return;
+        }
 
         st->smb2_type = SMB2_TYPE_FILE;
         if (fs->basic.file_attributes & SMB2_FILE_ATTRIBUTE_DIRECTORY) {
@@ -1987,6 +2007,11 @@ getinfo_cb_2(struct smb2_context *smb2, int status,
                 stat_data->status = status;
         }
         if (stat_data->status != SMB2_STATUS_SUCCESS) {
+                return;
+        }
+        /* A server can claim success and still send no output buffer */
+        if (rep->output_buffer == NULL) {
+                stat_data->status = SMB2_STATUS_DATA_ERROR;
                 return;
         }
 

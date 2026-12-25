@@ -1,4 +1,4 @@
-# BFpilot additions to libsmb2 6.1.0
+# BFpilot additions to libsmb2 6.1.0 and 6.3
 
 Original source pin and license are in BFPILOT_SOURCE.json. The complete library
 source remains available for rebuilding/relinking BFpilot. Existing `stat` and
@@ -47,3 +47,9 @@ were never used by the payload build. They are the RPM packaging script,
 the socket fault injector and the standalone copy utility. The auxiliary
 Automake files omit the corresponding targets and dependent tests.
 The complete upstream tree is available at the revision in BFPILOT_SOURCE.json.
+
+On 25 December 2026 BFpilot merged the upstream security release 6.3.0 and
+five client-side memory fixes from the libsmb2-6-branch: 65e2856 (folder
+entries that do not decode), ef1307e and 2b4e591 (security descriptors),
+ede6f68 (zeroed reply structs) and fc4f1b2 (file system names). The stricter
+signing, sealing and reply rules of 6.3.2 are not included yet.

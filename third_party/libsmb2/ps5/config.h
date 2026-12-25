@@ -1,4 +1,4 @@
-/* PS5 SDK 6.1.0 control; no host feature detection. */
+/* PS5 SDK 6.3.0 control; no host feature detection. */
 #define HAVE_ARPA_INET_H 1
 #define HAVE_DLFCN_H 1
 #define HAVE_FCNTL_H 1
@@ -26,5 +26,5 @@
 #define HAVE_SOCKADDR_STORAGE 1
 #define HAVE_LINGER 1
 #define STDC_HEADERS 1
-#define PACKAGE_VERSION "6.1.0"
-#define VERSION "6.1.0"
+#define PACKAGE_VERSION "6.3.0"
+#define VERSION "6.3.0"
