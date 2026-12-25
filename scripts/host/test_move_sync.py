@@ -33,9 +33,11 @@ int fsync(int fd) {
   if(!real) real = (int (*)(int))dlsym(RTLD_NEXT, "fsync");
   if(!fstat(fd, &st) && S_ISDIR(st.st_mode)) {
     snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
-    if(readlink(link, path, sizeof(path) - 1) > 0 && strstr(path, "/data/other") &&
-       !strstr(path, "/data/other/keep-out")) {
+    if(readlink(link, path, sizeof(path) - 1) > 0 && strstr(path, "/data/other")) {
       int error = atoi(getenv("BF_FAIL_SYNC"));
+      FILE *log = fopen(getenv("BF_SYNC_LOG"), "a");
+      if(log) { fprintf(log, "%s\n", path); fclose(log); }
+      if(!error) return real(fd);
       if(error == 1000) return umount2("/data/other", MNT_DETACH); /* unplugged */
       errno = error;
       return -1;
@@ -88,8 +90,8 @@ for name, error, merge, kept in cases:
         open(other + "/Game/old.txt", "wb").write(b"old")
     launcher = os.path.join(work, "run")
     with open(launcher, "w") as f:
-        f.write(f"#!/bin/sh\nexport BF_FAIL_SYNC={error} ASAN_OPTIONS=verify_asan_link_order=0\n" +
-                (f"export LD_PRELOAD={shim}\n" if error else "") + f'exec "{os.path.abspath(BIN)}" "$@"\n')
+        f.write(f"#!/bin/sh\nexport BF_FAIL_SYNC={error} BF_SYNC_LOG=/data/sync.log ASAN_OPTIONS=verify_asan_link_order=0\n" +
+                f"export LD_PRELOAD={shim}\n" + f'exec "{os.path.abspath(BIN)}" "$@"\n')
     os.chmod(launcher, 0o755)
     server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", launcher, fix, os.path.join(work, "log")])
     try:
@@ -112,6 +114,12 @@ for name, error, merge, kept in cases:
         check((files(source) == content) if kept else not os.path.exists(source),
               f"{name}: the original is {'kept' if kept else 'removed after the move'}")
         check(message.startswith("Original kept.") if kept else not message, f"{name}: message {message!r}")
+        if not error:
+            synced = open(fix + "/data/sync.log").read().split()
+            check({"/data/other", "/data/other/Game", "/data/other/Game/sub"} <= set(synced),
+                  f"{name}: every folder was flushed before the original went")
+        if error == 22:
+            check(len(open(fix + "/data/sync.log").read().split()) == 2, f"{name}: asked only once per move and target")
         if merge:
             check(copied.get("old.txt") == b"old", f"{name}: other files in the folder stay")
     finally:

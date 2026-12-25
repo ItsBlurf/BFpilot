@@ -1635,8 +1635,9 @@ static int published_matches(const struct remote_manifest *move, const char *dst
     st.st_ctim.tv_nsec == entry->published.changed.tv_nsec;
 }
 
-/* Not every drive format supports this, so most failures only go to the log.
- * A drive that is failing, gone or full may not have kept the new name. */
+/* Not every drive format supports this, so most failures only go to the log
+ * and return -1. A drive that is failing, gone or full may not have kept the
+ * new name: that returns the error. */
 static int sync_folder(const char *path, dev_t device) {
   struct stat st;
   int fd = open(path, O_RDONLY | O_DIRECTORY);
@@ -1647,7 +1648,20 @@ static int sync_folder(const char *path, dev_t device) {
   if(fd >= 0) (void)close(fd);
   if(error) bfpilot_log("folder sync errno=%d path=%s", error, path);
   return bfpilot_fs_fatal(error) || error == ENXIO || error == ENODEV ||
-         error == ENOSPC || error == EDQUOT || error == EROFS ? error : 0;
+         error == ENOSPC || error == EDQUOT || error == EROFS ? error : error ? -1 : 0;
+}
+
+/* Every folder of a finished move holds new names, not only the top one. */
+static int sync_moved_folders(const struct remote_manifest *move, const char *dst, dev_t device) {
+  for(size_t i = 0; i < move->count; i++) {
+    char path[1024];
+    if(!S_ISDIR(move->records[i].st.st_mode)) continue;
+    if(*move->records[i].relative &&
+       join_path_checked(path, sizeof(path), dst, move->records[i].relative)) return errno;
+    int error = sync_folder(*move->records[i].relative ? path : dst, device);
+    if(error) return error > 0 ? error : 0; /* the other folders would refuse too */
+  }
+  return 0;
 }
 
 /* First check the whole source without deleting anything. Recheck each
@@ -2076,9 +2090,9 @@ copy_worker(void *arg) {
     remote_manifest_free(&moved);
     return finish_local_job(a, EAGAIN, "Destination changed. Original kept.");
   }
-  /* The source goes next, so the new name has to survive a power loss. */
-  int sync_error = merge_existing_dir ? sync_folder(final_dst, dst_st.st_dev) : 0;
-  if(!sync_error) sync_error = sync_folder(a->dst, dst_st.st_dev);
+  /* The source goes next, so the new names have to survive a power loss. */
+  int sync_error = sync_moved_folders(&moved, final_dst, dst_st.st_dev);
+  if(!sync_error && (sync_error = sync_folder(a->dst, dst_st.st_dev)) < 0) sync_error = 0;
   if(!sync_error && (lstat(final_dst, &current) || current.st_dev != dst_st.st_dev)) sync_error = ENXIO;
   if(sync_error) {
     remote_manifest_free(&moved);
