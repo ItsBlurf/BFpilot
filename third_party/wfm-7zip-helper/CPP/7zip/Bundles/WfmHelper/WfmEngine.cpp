@@ -780,14 +780,14 @@ public:
   Int32 OperationResult;
   WfmExtractCallback(IInArchive *archive, const char *source,
       int rootFd, bool overwrite, UInt64 packSize,
-      const WfmEngineCallbacks *callbacks):
+      const WfmEngineCallbacks *callbacks, bool compoundTar):
       _archive(archive), _streamSpec(NULL),
       _rootFd(openat(rootFd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW)),
       _callbacks(callbacks), _overwrite(overwrite),
       _defaultName(strrchr(source, '/') ? strrchr(source, '/') + 1 : source),
       _progressDone(0), _progressTotal(packSize),
       PasswordRequested(false), UnsafePath(false), OverwriteRequired(false),
-      NoSpace(false), IoError(false), CompoundTar(IsCompoundTarSource(source)),
+      NoSpace(false), IoError(false), CompoundTar(compoundTar),
       OperationResult(NArchive::NExtract::NOperationResult::kOK)
   {
     const char *tarAliases[] = { ".tgz", ".tbz", ".tbz2", ".txz", ".tzst", ".taz", ".tpz" };
@@ -952,9 +952,6 @@ Z7_COM7F_IMF(WfmExtractCallback::GetStream(UInt32 index,
 Z7_COM7F_IMF(WfmExtractCallback::PrepareOperation(Int32)) { return S_OK; }
 Z7_COM7F_IMF(WfmExtractCallback::SetOperationResult(Int32 result))
 {
-  /* Padding after a complete .tar.gz. The TAR inside is checked on its own. */
-  if (CompoundTar && result == NArchive::NExtract::NOperationResult::kDataAfterEnd)
-    result = NArchive::NExtract::NOperationResult::kOK;
   if (result == NArchive::NExtract::NOperationResult::kOK && _streamSpec)
   {
     if (!_streamSpec->Commit()) IoError = true;
@@ -1037,7 +1034,8 @@ static bool InspectArchiveItems(IInArchive *archive, int rootFd,
 
 static HRESULT OpenWithRegisteredFormats(CCodecs &codecs,
     const UString &source, int preferredFormat,
-    WfmOpenCallback *openSpec, CMyComPtr<IInArchive> &archive, bool &sevenZip)
+    WfmOpenCallback *openSpec, CMyComPtr<IInArchive> &archive, bool &sevenZip,
+    bool &oneStream)
 {
   const unsigned count = codecs.Formats.Size();
   for (unsigned pass = 0; pass <= count; ++pass)
@@ -1060,7 +1058,11 @@ static HRESULT OpenWithRegisteredFormats(CCodecs &codecs,
     const HRESULT result = candidate->Open(file, &scanSize, openSpec);
     if (result == S_OK)
     {
-      sevenZip = codecs.Formats[(unsigned)formatIndex].Name.IsEqualTo_NoCase(L"7z");
+      const UString &format = codecs.Formats[(unsigned)formatIndex].Name;
+      sevenZip = format.IsEqualTo_NoCase(L"7z");
+      oneStream = format.IsEqualTo_NoCase(L"gzip") || format.IsEqualTo_NoCase(L"bzip2") ||
+          format.IsEqualTo_NoCase(L"xz") || format.IsEqualTo_NoCase(L"zstd") ||
+          format.IsEqualTo_NoCase(L"Z") || format.IsEqualTo_NoCase(L"lzma");
       archive = candidate;
       return S_OK;
     }
@@ -1157,9 +1159,9 @@ int WfmEngineExtract(const char *source, const char *destination,
       else
         openSpec->SourceDirectory = "./";
     }
-    bool sevenZip = false;
+    bool sevenZip = false, oneStream = false;
     HRESULT result = OpenWithRegisteredFormats(codecs, sourceU,
-        preferredFormat, openSpec, archive, sevenZip);
+        preferredFormat, openSpec, archive, sevenZip, oneStream);
     if (result != S_OK)
     {
       if (IsCanceled(callbacks)) return WFM_ENGINE_CANCELED;
@@ -1221,7 +1223,8 @@ int WfmEngineExtract(const char *source, const char *destination,
       return unsafeRoot ? WFM_ENGINE_UNSAFE_PATH : WFM_ENGINE_IO_ERROR;
     }
 
-    const bool compoundTar = IsCompoundTarSource(source);
+    /* A plain TAR or ZIP that is only called .tgz extracts as what it is. */
+    const bool compoundTar = oneStream && IsCompoundTarSource(source);
     const bool recursiveContainer = compoundTar || splitContainer;
     WfmEngineCallbacks stageCallbacks;
     const WfmEngineCallbacks *extractCallbacks = callbacks;
@@ -1236,7 +1239,7 @@ int WfmEngineExtract(const char *source, const char *destination,
     const UInt64 packSize = stat(source, &sourceStat) == 0 &&
         sourceStat.st_size > 0 ? (UInt64)sourceStat.st_size : 0;
     WfmExtractCallback *extractSpec = new WfmExtractCallback(archive,
-        source, rootFd.Get(), overwrite, packSize, extractCallbacks);
+        source, rootFd.Get(), overwrite, packSize, extractCallbacks, compoundTar);
     CMyComPtr<IArchiveExtractCallback> extractCallback = extractSpec;
     extractSpec->Password = passwordU;
     AString conflicts;

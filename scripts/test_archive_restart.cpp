@@ -27,10 +27,11 @@ int main(int, char **argv) {
   int dir = bfab_store_open(batch.c_str());
   assert(dir >= 0 && !bfab_store_publish(dir, &job) && !bfab_store_append(dir, &job, &begin) && !close(dir));
   g_status.source = item.source; g_status.destination = item.destination; g_status.stage = stage;
-  if(state != "manifest" && state != "events") assert(!SaveActiveFullArchive(4711));
+  if(state != "manifest" && state != "events" && state != "both") assert(!SaveActiveFullArchive(4711));
   if(state == "published") assert(!rename(stage, "/data/out/a"));
   if(state == "other-device") { assert(!rename(stage, "/data/BFpilot/staging/x") && !mkdir(stage, 0700)); }
   if(state == "manifest") put(batch + "/manifest.bin", std::string(300, '\0'));
+  if(state == "both") { put(batch + "/manifest.bin", std::string(300, '\0')); put(BFPILOT_ARCHIVE_STATUS, std::string(200, '\0')); }
   if(state == "events") assert(!unlink((batch + "/b1.events").c_str()));
   if(state == "helper") { /* alive, but not answering */
     int fd = open("/system_tmp/bfpilot-7zip.lock", O_RDWR | O_CREAT, 0600);
@@ -47,7 +48,7 @@ int main(int, char **argv) {
   if(state == "reboot") ok = ok && !there(stage);              /* the user asked for that cleanup */
   if(state == "published") ok = ok && there("/data/out/a/half"); /* never deleted */
   if(state == "other-device") ok = ok && there(stage) && there(BFPILOT_FULL_ACTIVE ".held");
-  if(state == "manifest" || state == "events") ok = ok && there(batch + "/damaged.bin") && !there(batch + "/manifest.bin");
+  if(state == "manifest" || state == "events" || state == "both") ok = ok && there(batch + "/damaged.bin") && !there(batch + "/manifest.bin");
   if(state != "helper") { /* and the next queue starts */
     strcpy(job.id, "b2"); job.state = BFAB_PREPARED; job.revision = 1; job.next = 0; item.state = BFAB_PENDING;
     ok = ok && !bfpilot_archive_batch_start(&job);

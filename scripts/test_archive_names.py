@@ -3,7 +3,7 @@
 Usage: python3 scripts/test_archive_names.py ENGINE
 Builds a small ZIP with the standard library and saves it as .rar, as .cbr
 and behind a program stub as .exe. Each copy must extract with all files.
-Compressed TARs are tried under a new name, with bytes after the end and cut.
+Compressed TARs are tried under a new name, joined, cut and with a damaged part.
 """
 import argparse
 import gzip
@@ -44,12 +44,17 @@ stub = b"MZ" + bytes(4094)  # a program part as in a self-extracting file
 
 with tempfile.TemporaryDirectory() as temp:
     temp = Path(temp)
+    member = tar.getvalue().index(b"Chapter/one.bin")
     half = tar.getvalue()[:tar.getvalue().index(b"Chapter/one.bin") + 2000]
     cases = [("book.rar", data.getvalue()), ("comic.cbr", data.getvalue()), ("setup.exe", stub + data.getvalue()),
              ("game (1).tar.gz", gz("game.tar")), ("new.tgz", gz("game.tar")), ("new.tpz", gz("game.tar")),
-             ("zeros.tar.gz", gz("zeros.tar") + bytes(512)), ("junk.tgz", gz("junk.tar") + b"junk" * 50),
+             ("plain.tar.gz", tar.getvalue()), ("zip.tgz", data.getvalue()),
              ("old.tar.lzma", lzma.compress(tar.getvalue(), format=lzma.FORMAT_ALONE)),
-             ("cut.tar.gz", gz("cut.tar", half) + bytes(512))]
+             ("cut.tar.gz", gz("cut.tar", half)),
+             # The second part of a joined archive is damaged: never report that as complete.
+             ("cut-parts.tar.gz", gz("a", tar.getvalue()[:member]) + b"\x1f\x8c" + gz("b", tar.getvalue()[member:])[2:]),
+             ("cut-zeros.tar.gz", gz("a", tar.getvalue()[:member]) + bytes(4096)),
+             ("parts.tar.gz", gz("a", tar.getvalue()[:member]) + gz("b", tar.getvalue()[member:]))]
     for name, body in cases:
         src = temp / name
         src.write_bytes(body)

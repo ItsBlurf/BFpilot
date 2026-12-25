@@ -1661,10 +1661,20 @@ static int sync_folder(const char *path, dev_t device) {
          error == ENOSPC || error == EDQUOT || error == EROFS ? error : error ? -1 : 0;
 }
 
+/* The console shows its storage as /data and as /user/data, with a device
+ * number for each. Without this, a folder could be moved onto itself. */
+static const char *storage_name(const char *path) {
+  struct stat data, user;
+  if(strncmp(path, "/user/data", 10) || (path[10] && path[10] != '/') ||
+     stat("/data", &data) || stat("/user/data", &user) || data.st_ino != user.st_ino) return path;
+  return path + 5;
+}
+
 /* Every folder of a finished move holds new names, not only the top one. */
 static int sync_moved_folders(const struct remote_manifest *move, const char *dst, dev_t device) {
   for(size_t i = 0; i < move->count; i++) {
     char path[1024];
+    if(job_cancelled()) return ECANCELED;
     if(!S_ISDIR(move->records[i].st.st_mode)) continue;
     if(*move->records[i].relative &&
        join_path_checked(path, sizeof(path), dst, move->records[i].relative)) return errno;
@@ -1910,7 +1920,7 @@ copy_worker(void *arg) {
   if(lstat(a->src, &src_st)) return finish_local_job(a, errno, "source not found");
   if(!stamp_matches(a->expected, &src_st))
     return finish_local_job(a, EAGAIN, "Selection changed. Refresh and try again.");
-  if(S_ISDIR(src_st.st_mode) && path_is_same_or_child(a->src, a->dst))
+  if(S_ISDIR(src_st.st_mode) && path_is_same_or_child(storage_name(a->src), storage_name(a->dst)))
     return finish_local_job(a, EINVAL, "refusing to place a folder inside itself");
   if(!S_ISREG(src_st.st_mode) && !S_ISDIR(src_st.st_mode))
     return finish_local_job(a, EOPNOTSUPP, "source type is not supported");
@@ -1964,10 +1974,10 @@ copy_worker(void *arg) {
       return finish_local_job(a, EEXIST, "source and destination types conflict");
     merge_existing_dir = S_ISDIR(final_st.st_mode);
   }
-  if(!strcmp(a->src, final_dst) || (final_exists && src_st.st_ino &&
+  if(!strcmp(storage_name(a->src), storage_name(final_dst)) || (final_exists && src_st.st_ino &&
                                     remote_identity(&src_st, &final_st, 0)))
     return finish_local_job(a, EINVAL, "source and destination are the same");
-  if(S_ISDIR(src_st.st_mode) && path_is_same_or_child(a->src, final_dst))
+  if(S_ISDIR(src_st.st_mode) && path_is_same_or_child(storage_name(a->src), storage_name(final_dst)))
     return finish_local_job(a, EINVAL, "refusing to place a folder inside itself");
 
   if(a->is_move && !merge_existing_dir) {
@@ -2109,6 +2119,7 @@ copy_worker(void *arg) {
   if(!sync_error && (lstat(final_dst, &current) || current.st_dev != dst_st.st_dev)) sync_error = ENXIO;
   if(sync_error) {
     remote_manifest_free(&moved);
+    if(sync_error == ECANCELED) return finish_local_job(a, sync_error, "cancelled");
     job_set_error("Original kept. The destination drive reported an error: %s", strerror(sync_error));
     return finish_local_job(a, sync_error, NULL);
   }

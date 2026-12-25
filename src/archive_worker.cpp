@@ -2554,9 +2554,13 @@ ArchiveDaemonMain(void *arg) {
   BatchInitialize();
   const bool recovered=RecoverActiveFullArchive();
   std::string startup_status;
-  if(!recovered && ReadSmallFile(BFPILOT_ARCHIVE_STATUS, startup_status, 32768) &&
-     StatusLooksInterrupted(startup_status)) {
-    MarkInterruptedArchiveStatus(startup_status);
+  struct stat status_info;
+  if(!recovered && !lstat(BFPILOT_ARCHIVE_STATUS, &status_info)) {
+    // A power cut can also damage the status. Without the record of an active
+    // helper nothing is running, so it only means an interrupted job.
+    const bool readable = ReadSmallFile(BFPILOT_ARCHIVE_STATUS, startup_status, 32768) &&
+                          startup_status.find("\"state\":\"") != std::string::npos;
+    if(!readable || StatusLooksInterrupted(startup_status)) MarkInterruptedArchiveStatus(startup_status);
   }
   BatchReplaceDamaged();
   g_batch_safe_to_release.store(g_status.helper_quiescent && !g_full_marker_pending ? 1 : 0);

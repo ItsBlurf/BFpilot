@@ -53,12 +53,13 @@ original licenses and notices.
   library under [MIT or Apache 2.0](https://www.rust-lang.org/policies/licenses).
 - **owendswang / WFM 7-Zip Helper:** the separately built helper source under
   `third_party/wfm-7zip-helper` is based on commit
-  `131ef9d75ded2f1c3b3f886a6c06dde4d5cda82f` and 7-Zip 26.03. Most code is
+  `131ef9d75ded2f1c3b3f886a6c06dde4d5cda82f`, updated here to 7-Zip 26.06. Most code is
   LGPL-2.1-or-later, with the per-file BSD, public-domain and unRAR terms in
   its `DOC/License.txt` and `CPP/7zip/Bundles/WfmHelper/THIRD_PARTY_NOTICES.md`.
   BFpilot's MIT license does not replace those component licenses.
 - **Ronnie Sahlberg and libsmb2 contributors:** `third_party/libsmb2` is pinned
-  to 6.1.0, commit `d67e213a5c4e7e4969fd81f0b95e4ca5831fbba1`, under
+  to 6.3.0, commit `2bcb014b23a8c8cccf534eea8bda2fe5df453cfd`, plus five later memory fixes
+  listed in its `BFPILOT_SOURCE.json`, under
   LGPL-2.1-or-later and its bundled per-file terms. Keep the corresponding
   library source, local changes and complete build/relink inputs available.
   The BFpilot SMB adapter is independently authored under BFpilot's MIT license.

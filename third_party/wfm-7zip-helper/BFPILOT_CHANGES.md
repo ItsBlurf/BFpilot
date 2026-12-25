@@ -34,7 +34,7 @@ On the same day the Unix compress reader (ZHandler.cpp) was added to the build.
 Files ending in .Z were offered for extraction but no reader was linked.
 TAR archives inside .Z, .taz, .tpz and .lzma files now unpack in one step.
 A compressed TAR that was renamed after it was made opens under its new name.
-Bytes after the end of a complete .tar.gz no longer make it fail.
+A plain TAR or ZIP that is only named .tar.gz extracts as what it is.
 
 The source-only reference and unchanged-engine controls remain available outside
 the product tree for fair comparison. Do not label local modifications as an

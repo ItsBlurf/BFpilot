@@ -59,6 +59,7 @@ python3 "$repo/scripts/host/test_drive_guard.py" "$bin" "$repo" || rc=1
 python3 "$repo/scripts/host/test_delete_drive.py" "$bin" "$repo" || rc=1
 python3 "$repo/scripts/host/test_upload_receipts.py" "$bin" "$repo" || rc=1
 python3 "$repo/scripts/host/test_silent_sender.py" "$bin" "$repo" || rc=1
+python3 "$repo/scripts/host/test_same_storage.py" "$bin" "$repo" || rc=1
 umount "$work/fix/data/pkg/Other Drive.pkg" "$work/fix/data/plan-small"
 echo "suite rc=$rc (logs in $work)"
 exit $rc

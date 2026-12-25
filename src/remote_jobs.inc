@@ -1597,6 +1597,7 @@ static int remote_sync_moved_folders(const struct remote_copy *copy, const char 
   if (lstat(parent, &drive)) return -errno;
   for (size_t i = 0; i < copy->manifest.count; ++i) {
     const struct remote_record *record = &copy->manifest.records[i];
+    if (job_cancelled()) return -ECANCELED;
     if (!S_ISDIR(record->st.st_mode)) continue;
     char child[1024];
     if (*record->relative && join_path_checked(child, sizeof(child), copy->final, record->relative)) return -errno;
@@ -1957,7 +1958,7 @@ static int remote_copy_run(struct copy_arg *arg) {
       job_set_error("Could not verify the destination. The source was left in place.");
     if (!rc && !bfpilot_io_remote(copy.destination)) {
       rc = remote_sync_moved_folders(&copy, arg->dst);
-      if (rc)
+      if (rc && rc != -ECANCELED)
         job_set_error("Original kept. The destination drive reported an error: %s", strerror(-rc));
     }
     if (!rc)

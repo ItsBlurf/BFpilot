@@ -16,7 +16,7 @@ g++ -std=c++11 "${flags[@]}" scripts/test_archive_restart.cpp "$t"/*.o -pthread 
 cat > "$t/run" <<'I'
 set -e
 mkdir -p /data /system_tmp
-for state in helper reboot other-device published manifest events; do
+for state in helper reboot other-device published manifest events both; do
   mount -t tmpfs none /data; mount -t tmpfs none /system_tmp
   "$1" $state 2>/dev/null
   umount /data /system_tmp

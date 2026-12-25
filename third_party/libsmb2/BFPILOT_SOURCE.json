@@ -1,7 +1,8 @@
 {
   "source": "https://github.com/sahlberg/libsmb2",
-  "revision": "d67e213a5c4e7e4969fd81f0b95e4ca5831fbba1",
-  "version": "6.3.0 (merged from 6.1.0) and five later memory fixes, see BFPILOT_CHANGES.md",
+  "revision": "2bcb014b23a8c8cccf534eea8bda2fe5df453cfd",
+  "version": "6.3.0",
+  "picked": ["65e2856", "ef1307e", "2b4e591", "ede6f68", "fc4f1b2"],
   "license": "LGPL-2.1-or-later; retain corresponding source and relinkable build inputs",
   "state": "Library source and build inputs included. Excludes three standalone GPL tools unrelated to the client library."
 }
