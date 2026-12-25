@@ -6,14 +6,14 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 cases = [
-    ('appinst_direct.c', 'int\nbfpilot_appinst_firmware_major(void)', 'static uint64_t', 'bfpilot_appinst_firmware_major'),
-    ('pkg_worker_main.c', 'static int\nfirmware_major(void)', 'static int\nacquire_install_identity', 'firmware_major'),
+    ('appinst_direct.c', 'int\nbfpilot_appinst_firmware_major(void)', 'bfpilot_appinst_firmware_major'),
+    ('pkg_worker_main.c', 'static int\nfirmware_major(void)', 'firmware_major'),
 ]
 with tempfile.TemporaryDirectory(prefix='bfpilot-firmware-') as temporary:
-    for name, signature, next_function, call in cases:
+    for name, signature, call in cases:
         text = (root/'src'/name).read_text(encoding='utf-8')
         start = text.index('static int\nparse_firmware_major(')
-        end = text.index(next_function, text.index(signature))
+        end = text.index('\n}\n', text.index(signature)) + 3
         body = text[start:end]
         prelude = '''#include <assert.h>
 #include <stdint.h>

@@ -230,17 +230,32 @@ title_id_from_content_id(const char *content_id, char *title_id,
   title_id[length] = 0;
 }
 
+/* A damaged record of earlier installs must not block new ones for good. */
+static int
+load_queue(void) {
+  int rc = bfpilot_pkg_queue_load(g_pkg_directory, &g_pkg_queue);
+  if(rc == -EPROTO) {
+    int moved = bfpilot_pkg_queue_set_aside(g_pkg_directory);
+    pkg_log("phase=journal-damaged setAside=%d", moved);
+    if(!moved) rc = bfpilot_pkg_queue_load(g_pkg_directory, &g_pkg_queue);
+  }
+  g_pkg_store_error = rc;
+  return rc;
+}
+
 static int
 open_queue(void) {
-  if(g_pkg_directory >= 0) return g_pkg_store_error;
+  if(g_pkg_directory >= 0) {
+    /* Once the worker has ended, a full drive or a read error may be over. */
+    if(!g_pkg_store_error || bfpilot_pkg_is_busy()) return g_pkg_store_error;
+    return load_queue();
+  }
   if(mkdir(BFPILOT_DATA_DIR, 0755) && errno != EEXIST) return -errno;
   char directory[sizeof(BFPILOT_DATA_DIR) + 10];
   int length = snprintf(directory, sizeof(directory), "%s/pkg-queue", BFPILOT_DATA_DIR);
   if(length < 0 || (size_t)length >= sizeof(directory)) return -ENAMETOOLONG;
   int rc = bfpilot_pkg_queue_open(directory, &g_pkg_directory, &g_pkg_owner);
-  if(rc) return rc;
-  g_pkg_store_error = bfpilot_pkg_queue_load(g_pkg_directory, &g_pkg_queue);
-  return g_pkg_store_error;
+  return rc ? rc : load_queue();
 }
 
 typedef struct pkg_totals {

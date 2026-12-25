@@ -32,6 +32,8 @@ typedef struct bfpilot_pkg_queue {
 /* Callers serialize store operations and hold the directory's ownership lock. */
 int bfpilot_pkg_queue_open(const char *path, int *directory, int *lock);
 int bfpilot_pkg_queue_load(int directory, bfpilot_pkg_queue_t *queue);
+/* Moves an unreadable journal out of the way and keeps it for inspection. */
+int bfpilot_pkg_queue_set_aside(int directory);
 int bfpilot_pkg_queue_add(int directory, bfpilot_pkg_queue_t *queue,
                            const bfpilot_pkg_item_t *items, size_t count,
                            int replace);
