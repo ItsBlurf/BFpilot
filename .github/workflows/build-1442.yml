@@ -70,7 +70,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/bfpilot-curl-ps5"
           bash scripts/build_net_curl.sh ps5 "$RUNNER_TEMP/curl-8.23.0.tar.xz" "$RUNNER_TEMP/bfpilot-curl-ps5" --tls "$RUNNER_TEMP/mbedtls-3.6.8.tar.bz2"
 
-      - name: Build BFpilot (full release: network + NTFS)
+      - name: Build BFpilot full release (network + NTFS)
         env:
           BFPILOT_RUST: nightly-2026-12-18
         run: |
