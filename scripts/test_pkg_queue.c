@@ -331,6 +331,28 @@ int main(void) {
   fprintf(out, "%s a past storage error does not block later packages\n", retried ? "PASS" : "FAIL");
   failures += !retried;
 
+  /* chmod -R 777 on the data folder: old records go aside, packages install again. */
+  char store[300], held[400];
+  snprintf(store, sizeof(store), "%s/pkg-queue", test_root);
+  snprintf(held, sizeof(held), "%s/pkg-queue-held-%ld-0", test_root, (long)getpid());
+  fchmodat(g_pkg_directory, "current.bin", 0777, 0);
+  fchmodat(g_pkg_directory, ".owner", 0777, 0);
+  chmod(store, 0777);
+  int other_directory = -1, other_lock = -1;
+  int busy_store = bfpilot_pkg_queue_open(store, &other_directory, &other_lock);
+  struct stat mode;
+  int kept = busy_store == -EWOULDBLOCK && other_lock < 0 && !stat(store, &mode) && (mode.st_mode & 0777) == 0777;
+  reopen_queue();
+  atomic_store(&calls, 0);
+  int exposed = kept && !bfpilot_pkg_install_start(paths, 2, NULL, &admission, error, sizeof(error));
+  for(int wait = 0; wait < 10000 && bfpilot_pkg_is_busy(); wait++) usleep(1000);
+  char old_journal[500];
+  snprintf(old_journal, sizeof(old_journal), "%s/pkg-queue/current.bin", held);
+  exposed = exposed && atomic_load(&calls) == 2 && !stat(old_journal, &mode) &&
+      !stat(store, &mode) && (mode.st_mode & 0777) == 0700;
+  fprintf(out, "%s an exposed package queue is kept aside once no process holds it\n", exposed ? "PASS" : "FAIL");
+  failures += !exposed;
+
   const char *running_states[] = {"queued", "starting", "submitting"};
   for(size_t i = 0; i < sizeof(running_states) / sizeof(running_states[0]); i++) {
     int count_before = atomic_load(&calls);
@@ -359,6 +381,12 @@ int main(void) {
   fclose(out);payload_exit(failures!=0);
 #else
   unlink(status_path);unlink(log_path);
+  const char *old_files[] = {"current.bin", "damaged.bin", ".owner", ""};
+  for(size_t i = 0; i < 4; i++) {
+    snprintf(old_journal, sizeof(old_journal), "%s/pkg-queue/%s", held, old_files[i]);
+    remove(old_journal);
+  }
+  rmdir(held);
   if(g_pkg_directory >= 0) {
     unlinkat(g_pkg_directory, "current.bin", 0);
     unlinkat(g_pkg_directory, "damaged.bin", 0);

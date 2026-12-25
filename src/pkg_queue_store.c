@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
@@ -63,12 +64,37 @@ static int private_file(int fd, struct stat *st) {
   return 0;
 }
 
+/* A recursive permission change made the store public, so its records can no
+ * longer be trusted. Keep them aside and continue with an empty store. A queue
+ * that another process still holds stays where it is. Takes over dir. */
+static int replace_exposed(const char *path, int dir) {
+  char parent[1024], saved[96];
+  int length = snprintf(parent, sizeof(parent), "%s", path);
+  char *leaf = length > 0 && (size_t)length < sizeof(parent) ? strrchr(parent, '/') : NULL;
+  int rc = leaf && leaf != parent && leaf[1] ? 0 : -EINVAL;
+  int owner = rc ? -1 : bfpilot_fs_openat(dir, QUEUE_LOCK, O_RDWR | O_NONBLOCK | O_NOFOLLOW, 0);
+  if(!rc && owner < 0 && errno != ENOENT) rc = -errno;
+  if(!rc && owner >= 0 && flock(owner, LOCK_EX | LOCK_NB)) rc = -errno;
+  if(!rc) {
+    *leaf++ = 0;
+    rc = bfpilot_fs_isolate_store(parent, leaf, saved, sizeof(saved));
+  }
+  if(owner >= 0) (void)close(owner);
+  (void)close(dir);
+  return rc;
+}
+
 int bfpilot_pkg_queue_open(const char *path, int *directory, int *lock) {
   if(mkdir(path, 0700) && errno != EEXIST) return -errno;
   int dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
   if(dir < 0) return -errno;
   struct stat st;
   int rc = fstat(dir, &st) ? -errno : 0;
+  if(!rc && S_ISDIR(st.st_mode) && (st.st_mode & 077) && st.st_uid == geteuid()) {
+    dir = replace_exposed(path, dir);
+    if(dir < 0) return dir;
+    rc = fstat(dir, &st) ? -errno : 0;
+  }
   if(!rc && (!S_ISDIR(st.st_mode) || (st.st_mode & 077) ||
              (st.st_uid != geteuid() && st.st_uid != 0))) rc = -EACCES;
   int owner = -1;

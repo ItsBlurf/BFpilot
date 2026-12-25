@@ -128,6 +128,20 @@ int bfps_store_init(void) {
     return -errno;
   if (lstat(SOURCE_DIRECTORY, &st))
     return -errno;
+  /* Records exposed by a recursive permission change are not trusted. The
+   * caller holds the process guard, so no other helper uses this folder. */
+  if (S_ISDIR(st.st_mode) && (st.st_mode & 077) && st.st_uid == geteuid()) {
+    char parent[sizeof(SOURCE_DIRECTORY)] = SOURCE_DIRECTORY, saved[96];
+    char *leaf = strrchr(parent, '/');
+    *leaf++ = 0;
+    int fresh = bfpilot_fs_isolate_store(parent, leaf, saved, sizeof(saved));
+    if (fresh < 0)
+      return fresh;
+    close(fresh);
+    bfpilot_log("pkg source: exposed records retained under %s", saved);
+    if (lstat(SOURCE_DIRECTORY, &st))
+      return -errno;
+  }
   if (!S_ISDIR(st.st_mode) || (st.st_mode & 077) ||
       (st.st_uid != geteuid() && st.st_uid != 0))
     return -EACCES;

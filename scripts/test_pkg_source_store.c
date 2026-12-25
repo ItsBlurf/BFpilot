@@ -47,6 +47,15 @@ int main(void) {
   bfps_store_stats(&records,&refs);assert(records==4096&&!refs);restart();
   bfps_store_stats(&records,&refs);assert(records==4096&&!refs);
   for(size_t i=0;i<BFPILOT_PKG_SOURCE_MAX_RECORDS;i++)if(entries[i].used){char own[33];memcpy(own,entries[i].token,33);assert(!bfps_store_drop(own));}
+  /* chmod -R 777: the old record is kept aside and never trusted again. */
+  empty();assert(!bfps_store_register(path,&stamp,token));snprintf(name,sizeof(name),"%s.src",token);
+  assert(!chmod(SOURCE_DIRECTORY,0777));restart();empty();
+  assert(!stat(SOURCE_DIRECTORY,&st)&&(st.st_mode&0777)==0700);assert(bfps_store_acquire(token,&handle)==-ENOENT);
+  char held[256],old[400];const char *leaf=strrchr(SOURCE_DIRECTORY,'/');
+  snprintf(held,sizeof(held),"%s-held-%ld-0",SOURCE_DIRECTORY,(long)getpid());
+  snprintf(old,sizeof(old),"%s%s/%s",held,leaf,name);assert(!stat(old,&st)&&st.st_size>0);
+  assert(!unlink(old));*strrchr(old,'/')=0;assert(!rmdir(old));assert(!rmdir(held));
+  assert(!bfps_store_register(path,&stamp,token));assert(!bfps_store_drop(token));
   empty();assert(close(directory)==0);assert(!rmdir(SOURCE_DIRECTORY));
-  puts("journal fsync/rename errors, private modes, active retirement, restart, TTL/rollback/touch and real4096 capacity pass");return 0;
+  puts("exposed records,journal fsync/rename errors, private modes, active retirement, restart, TTL/rollback/touch and real4096 capacity pass");return 0;
 }
