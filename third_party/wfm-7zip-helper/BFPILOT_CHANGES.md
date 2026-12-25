@@ -21,6 +21,10 @@ before dispatch and verifies it on reconnect. No public network listener or
 dependency on WFM's original daemon is introduced. Native R8 tests cover format
 routing, failures, cancellation and coordinator restart during finalization.
 
+Extraction fails when a handler reports damaged headers or an unexpected end.
+Those handlers list only the members before the damage and return success. A TAR
+without its two closing blocks is still accepted when nothing else is missing.
+
 The source-only reference and unchanged-engine controls remain available outside
 the product tree for fair comparison. Do not label local modifications as an
 unchanged upstream benchmark.

@@ -357,6 +357,20 @@ static int copy_into(const char *src, int dst_fd, uint64_t *copied) {
   return rc;
 }
 
+/* Temporary files of a download or import that never ended, for example because
+ * the console was switched off. The caller is the only one using the prefix. */
+static void remove_leftovers(const char *prefix) {
+  DIR *d = opendir(BFPILOT_PAYLOAD_DIR);
+  if(!d) return;
+  struct dirent *e;
+  while((e = readdir(d))) {
+    char path[1024];
+    if(strncmp(e->d_name, prefix, strlen(prefix))) continue;
+    if(snprintf(path, sizeof(path), "%s/%s", BFPILOT_PAYLOAD_DIR, e->d_name) < (int)sizeof(path)) (void)unlink(path);
+  }
+  closedir(d);
+}
+
 static int import_request(const http_request_t *req) {
   if(!ex_action_ok(req)) return ex_send_error(req, 403, "Import needs a confirmed request");
   char src[1024], mode[16];
@@ -390,6 +404,7 @@ static int import_request(const http_request_t *req) {
   }
   if(rc) { pthread_mutex_unlock(&cfg_lock); return ex_send_error(req, 500, "The payload folder could not be read"); }
   char tmp[1024];
+  remove_leftovers(".part-import-");
   snprintf(tmp, sizeof(tmp), "%s/.part-import-XXXXXX", BFPILOT_PAYLOAD_DIR);
   int fd = mkstemp(tmp);
   if(fd < 0) { pthread_mutex_unlock(&cfg_lock); return ex_send_error(req, 500, "Cannot write to the payload folder"); }
@@ -462,7 +477,12 @@ static int favorite_request(const http_request_t *req) {
   if(!rc) {
     favorites_load(fav);
     int i = favorite_index(fav, name);
-    if(on && i < 0 && fav->count < FAV_MAX) snprintf(fav->names[fav->count++], sizeof(fav->names[0]), "%s", name);
+    if(on && i < 0 && fav->count >= FAV_MAX) {
+      free(fav);
+      pthread_mutex_unlock(&cfg_lock);
+      return ex_send_error(req, 409, "The favorites list is full");
+    }
+    if(on && i < 0) snprintf(fav->names[fav->count++], sizeof(fav->names[0]), "%s", name);
     if(!on && i >= 0) {
       memmove(fav->names[i], fav->names[i + 1], sizeof(fav->names[0]) * (size_t)(fav->count - i - 1));
       fav->count--;
@@ -582,6 +602,7 @@ static void *job_thread(void *arg) {
   int rc = ex_mkdirs(META_DIR);
   int fd = -1;
   if(!rc) {
+    remove_leftovers(".part-dl-");
     snprintf(tmp, sizeof(tmp), "%s/.part-dl-XXXXXX", BFPILOT_PAYLOAD_DIR);
     fd = mkstemp(tmp);
     if(fd < 0) rc = -errno;
