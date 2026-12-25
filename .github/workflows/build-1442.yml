@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -22,7 +22,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang-18 lld-18 llvm-18 nasm yasm unzip curl wget xz-utils \
+            build-essential cmake ninja-build clang-18 lld-18 llvm-18 nasm yasm unzip curl wget xz-utils \
             python3 python3-pyelftools ca-certificates
 
       - name: Build PS5 Payload SDK (14.42 support) from source
@@ -40,7 +40,22 @@ jobs:
           test -f /opt/ps5-payload-sdk/toolchain/prospero.mk
           echo "PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk" >> "$GITHUB_ENV"
 
+      - name: Install libc++ for PS5 (required by BFpilot's C++ archive worker)
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/llvm-18/bin:/opt/ps5-payload-sdk/bin:$PATH"
+          export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+          bash "$RUNNER_TEMP/sdk-src/libcxx.sh"
+          test -f /opt/ps5-payload-sdk/target/include/c++/v1/cerrno
+
+      - name: Install Rust nightly-2026-12-18 with rust-src
+        run: |
+          rustup toolchain install nightly-2026-12-18 --profile minimal --component rust-src
+          rustc +nightly-2026-12-18 --version
+
       - name: Build BFpilot
+        env:
+          BFPILOT_RUST: nightly-2026-12-18
         run: |
           set -euo pipefail
           export PATH="/usr/lib/llvm-18/bin:/opt/ps5-payload-sdk/bin:$PATH"
