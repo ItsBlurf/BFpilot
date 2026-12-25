@@ -173,12 +173,43 @@ static bool HasRarSignature(const char *path) {
       ((!memcmp(head,"Rar!\x1a\x07",6) && head[6]<=1) || !memcmp(head,"RE~^",4));
 }
 
+// A .rar or .cbr that is really a 7z or ZIP file goes to 7-Zip.
+static bool HasOtherArchiveSignature(const char *path) {
+  WfmScopedFd fd(open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK));
+  unsigned char head[6];
+  return fd.Get()>=0 && read(fd.Get(),head,sizeof head)==sizeof head &&
+      (!memcmp(head,"7z\xbc\xaf\x27\x1c",6) || !memcmp(head,"PK\x03\x04",4) ||
+       !memcmp(head,"PK\x05\x06",4));
+}
+
+// A self-extracting .exe can hold RAR or 7z data after its program part.
+// Look for the RAR mark within the same 8 MiB that rars searches.
+static bool HasRarSfxData(const char *path) {
+  WfmScopedFd fd(open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK));
+  if (fd.Get()<0) return false;
+  static const unsigned char mark[6]={'R','a','r','!',0x1a,0x07};
+  unsigned char buffer[65536+sizeof mark];
+  size_t kept=0, seen=0;
+  while (seen<(8u<<20)) {
+    const ssize_t got=read(fd.Get(),buffer+kept,sizeof buffer-kept);
+    if (got<=0) return false;
+    const size_t size=kept+(size_t)got;
+    for (size_t i=0;i+sizeof mark<=size;++i)
+      if (buffer[i]=='R' && !memcmp(buffer+i,mark,sizeof mark)) return true;
+    kept=size<sizeof mark-1 ? size : sizeof mark-1;
+    memmove(buffer,buffer+size-kept,kept);
+    seen+=(size_t)got;
+  }
+  return false;
+}
+
 static bool IsRarSource(const char *path) {
   const char *dot=strrchr(path,'.');
+  if (EndsWithNoCase(path,".exe") || EndsWithNoCase(path,".sfx"))
+    return HasRarSfxData(path);
   if (EndsWithNoCase(path,".rar") || EndsWithNoCase(path,".cbr") ||
-      EndsWithNoCase(path,".exe") || EndsWithNoCase(path,".sfx") ||
       (dot && strlen(dot)==4 && (dot[1]=='r' || dot[1]=='R') &&
-      strspn(dot+2,"0123456789")==2)) return true;
+      strspn(dot+2,"0123456789")==2)) return !HasOtherArchiveSignature(path);
   if (!HasRarSignature(path)) return false;
   if (!EndsWithNoCase(path,".001")) return true;
   AString second(path);

@@ -460,6 +460,10 @@ pub unsafe extern "C" fn bf_rar_extract(
     }
     match result {
         Ok(()) => 0,
+        // A volume set larger than the free space hits the output cap, and a
+        // set without its end block can only notice the gap itself.
+        Err(e) if e.limit_detail().is_some_and(|d| d.kind == rars::LimitKind::TotalOutput) => NO_SPACE,
+        Err(e) if matches!(e.root_cause(), rars::Error::MissingVolume) => MISSING,
         Err(e) => match e.kind() {
             ErrorKind::PasswordRequired => PASSWORD,
             ErrorKind::BadPassword => BAD_PASSWORD,
