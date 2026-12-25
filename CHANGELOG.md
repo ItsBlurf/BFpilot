@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.2
+
+- Built with the latest PS5 Payload SDK master (`dfcd88c`) so the payload includes firmware offsets up to **14.42**.
+- Added a CI build workflow for the 14.42 SDK.
+
 ## v0.5.1
 
 [Release notes](docs/RELEASE_NOTES_v0.5.1.md)

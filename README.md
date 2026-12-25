@@ -8,7 +8,7 @@ a controller or from a phone or computer on the same network.
 [Documentation](#documentation) ·
 [Report a problem](https://github.com/ItsBlurf/BFpilot/issues/new/choose)
 
-**0.5.1** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
+**0.5.2** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
 
 ![Files with the Saves folder and notes.txt selected](docs/images/files.png)
 
@@ -126,7 +126,7 @@ under **Settings → Features**. Updates keep your saved choices.
 
 ## Compatibility
 
-BFpilot is designed for multiple PS5 firmware versions. Testing was on **11.6**.
+BFpilot is designed for multiple PS5 firmware versions. Testing was on **11.6**; the 0.5.2 build uses the latest PS5 Payload SDK (``dfcd88c``) and includes firmware offsets up to **14.42**.
 Some features depend on the system functions available on your firmware.
 
 - Copy archives from network shares or NTFS volumes to console storage before extracting.
