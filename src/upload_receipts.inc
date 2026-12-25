@@ -112,7 +112,7 @@ static int upload_receipt_read(int directory, const char *name, struct upload_re
   int rc = fstat(fd, &st) ? -errno : 0;
   if(!rc && (!S_ISREG(st.st_mode) || (st.st_mode & 077) || st.st_size != (off_t)sizeof(*receipt) ||
              (st.st_uid != geteuid() && st.st_uid != 0)))
-    rc = -EIO;
+    rc = -EPROTO;
   size_t used = 0;
   while(!rc && used < sizeof(*receipt)) {
     ssize_t n = read(fd, (unsigned char *)receipt + used, sizeof(*receipt) - used);
@@ -130,7 +130,7 @@ static int upload_receipt_read(int directory, const char *name, struct upload_re
      !memchr(receipt->destination, 0, sizeof(receipt->destination)) ||
      !memchr(receipt->error, 0, sizeof(receipt->error)) ||
      receipt->checksum != upload_receipt_checksum(receipt))
-    return -EIO;
+    return -EPROTO;
   return 0;
 }
 
@@ -169,6 +169,13 @@ static int upload_receipts_load(void) {
     struct upload_receipt entry;
     rc = upload_receipt_read(directory, name, &entry);
     if(rc == -ENOENT) { rc = 0; continue; }
+    /* One damaged record, for example after a power cut, must not refuse every
+     * later upload. Its upload is reported as unknown and the slot is reused. */
+    if(rc == -EPROTO) {
+      bfpilot_log("upload receipt %s is damaged and ignored", name);
+      rc = 0;
+      continue;
+    }
     if(rc) break;
     if(entry.serial > latest) {
       latest = entry.serial;

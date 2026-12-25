@@ -24,6 +24,8 @@ int bfpilot_full_archive_resume(uint64_t task_id, const char *source,
     const char *destination, const bfpilot_full_archive_callbacks_t *callbacks,
     char *error, size_t error_size, int *quiescent);
 int bfpilot_full_archive_probe(void);
+/* 1 when certainly no helper runs, also after a restart of the console. */
+int bfpilot_full_archive_absent(void);
 /* Call after publication/cleanup and removal of the recovery marker. */
 int bfpilot_full_archive_ack(uint64_t task_id);
 /* Stops only this application's idle helper through its private protocol. */

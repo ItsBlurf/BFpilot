@@ -26,6 +26,7 @@ g++ -std=c++11 -O1 -g -Wall -Wextra -Werror -Isrc -fsanitize=address,undefined \
   "$t/archive_batch_codec.o" "$t/archive_batch_store.o" "$t/fs_at.o" \
   -Wl,--wrap=fsync -pthread -o "$t/archive-test"
 "$t/archive-test"
+if [[ $(id -u) == 0 ]]; then bash scripts/test_archive_restart.sh; fi
 
 # The browser needs a durable receipt before sending even a small file.
 gcc $flags -DBFPILOT_HOST_BUILD=1 -Iscripts/host/shim -ffunction-sections -fdata-sections \

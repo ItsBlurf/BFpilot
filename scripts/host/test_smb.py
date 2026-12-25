@@ -130,8 +130,30 @@ open(os.path.join(share, "small.bin"), "wb").write(b"small")
 want = digest(big)
 subprocess.run(["smbpasswd", "-c", conf, "-a", "-s", "root"], input="only-for-this-test\n" * 2, text=True, check=True,
                stdout=subprocess.DEVNULL)
+# Folders on this "drive" cannot be flushed, as on a failing USB drive.
+shim = os.path.join(root, "shim.so")
+subprocess.run(["gcc", "-shared", "-fPIC", "-x", "c", "-", "-o", shim, "-ldl"], text=True, check=True, input="""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+int fsync(int fd) {
+  struct stat st;
+  char link[64], path[1024] = "";
+  snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+  if(!fstat(fd, &st) && S_ISDIR(st.st_mode) && readlink(link, path, sizeof(path) - 1) > 0 &&
+     strstr(path, "/failing-drive")) { errno = EIO; return -1; }
+  return ((int (*)(int))dlsym(RTLD_NEXT, "fsync"))(fd);
+}
+""")
+launcher = os.path.join(root, "run")
+open(launcher, "w").write(f'#!/bin/sh\nLD_PRELOAD="{shim}" exec "{os.path.abspath(BIN)}" "$@"\n')
+os.chmod(launcher, 0o755)
 smbd = samba()
-server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", BIN, fix, os.path.join(root, "server.log")])
+server = subprocess.Popen(["bash", f"{REPO}/scripts/host/run_host.sh", launcher, fix, os.path.join(root, "server.log")])
 try:
     for _ in range(50):
         try:
@@ -226,6 +248,13 @@ try:
     check(s == 200 and not j["error"] and not os.path.exists(os.path.join(merged, "new.bin"))
           and open(os.path.join(fix, "data/in/new.bin"), "rb").read() == b"verified" * 16384,
           f"verified SMB move back to local storage {j.get('error')}")
+    os.makedirs(os.path.join(merged, "sub"))
+    os.chmod(os.path.join(merged, "sub"), 0o777)
+    open(os.path.join(merged, "sub/deep.bin"), "wb").write(b"deep")
+    os.makedirs(os.path.join(fix, "data/failing-drive"))
+    s, j = batch("move", [("dst", "/data/failing-drive"), ("path", remote + "/out/merge")])
+    check(s == 200 and j["error"].startswith("Original kept.") and os.path.exists(os.path.join(merged, "sub/deep.bin"))
+          and os.path.exists(os.path.join(merged, "keep.bin")), f"the original stays when the drive fails: {j['error']!r}")
     # Packages on the share are found when asked for.
     os.makedirs(os.path.join(share, "pkg/sub"))
     shutil.copy(os.path.join(fix, "data/pkg/Fixture Data Game.pkg"), os.path.join(share, "pkg/sub/Net.pkg"))

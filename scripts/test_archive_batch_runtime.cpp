@@ -223,6 +223,16 @@ int main() {
          g_batch.error == ENOSPC && g_batch.items[1].state == BFAB_PENDING);
   restart();
   assert(!BatchTick() && runs == 1); groups++;
+  /* A damaged record is set aside, but not while a helper may still work. */
+  assert(!truncate((old + "/manifest.bin").c_str(), 80)); terminal("old", "error");
+  assert(!close(g_batch_directory)); g_batch_directory = -1; g_batch = {}; g_batch_owner = 1;
+  BatchInitialize(); assert(g_batch_init_error == -EPROTO && bfpilot_archive_batch_busy());
+  g_status.helper_quiescent = false; BatchReplaceDamaged(); assert(bfpilot_archive_batch_busy());
+  g_status.helper_quiescent = true; BatchReplaceDamaged();
+  assert(!g_batch_init_error && !bfpilot_archive_batch_busy() && !BatchTick());
+  assert(!stat((old + "/damaged.bin").c_str(), &st) && st.st_size == 80);
+  restart(); start("after-damage", 1, 0); drain();
+  assert(runs == 1 && g_batch.succeeded == 1); groups++;
   assert(notify_count > 0); assert(!close(g_batch_directory));
   DIR *scan = opendir(BFPILOT_ARCHIVE_DIR "/batch"); assert(scan); struct dirent *entry;
   while((entry = readdir(scan))) if(strcmp(entry->d_name, ".") && strcmp(entry->d_name, ".."))

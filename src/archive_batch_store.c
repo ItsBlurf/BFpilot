@@ -62,6 +62,10 @@ int bfab_store_isolate(const char *parent, char *saved, size_t capacity) {
   return bfpilot_fs_isolate_store(parent, "batch", saved, capacity);
 }
 
+int bfab_store_set_aside(int dir) {
+  return bfpilot_fs_renameat(dir, MANIFEST, dir, "damaged.bin") ? -errno : 0;
+}
+
 int bfab_store_publish(int dir, const bfab_job_t *j) {
   if (bfab_validate(j) || j->state != BFAB_PREPARED || j->revision != 1)
     return -EINVAL;

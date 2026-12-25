@@ -96,6 +96,20 @@ static void BatchInitialize() {
   if(g_batch_init_error)
     LogLine("archive batch recovery blocked rc=%d; private files retained", g_batch_init_error);
 }
+/* A damaged record of an earlier queue must not block every later file job.
+   Nothing can be replayed from it. Runs after an interrupted extraction was
+   settled, and leaves the record alone while a helper may still be working. */
+static void BatchReplaceDamaged() {
+  BatchLock lock;
+  if(g_batch_init_error != -EPROTO || !BatchCanIsolate()) return;
+  int rc = bfab_store_set_aside(g_batch_directory);
+  LogLine("archive queue record was damaged; set aside rc=%d", rc);
+  if(rc) return;
+  g_batch = {};
+  g_batch_init_error = 0;
+  g_batch_reconcile = false;
+  g_batch_owner.store(0);
+}
 extern "C" int bfpilot_archive_batch_busy(void) { return g_batch_owner.load(); }
 /* One PS5 notification per queue. Weak: the worker's own tests run without it. */
 extern "C" void bfpilot_notify_job(const char *, const char *, long) __attribute__((weak));

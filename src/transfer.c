@@ -1913,6 +1913,8 @@ copy_worker(void *arg) {
   atomic_store(&g_job.total_known, 0);
   job_set_current(a->src);
 
+  if(bfpilot_drive_missing(a->dst))
+    return finish_local_job(a, ENODEV, "The drive is not connected.");
   if(lstat(a->dst, &dst_st)) {
     if(errno != ENOENT) {
       int error = errno;
@@ -3402,6 +3404,25 @@ delete_path_protected(const char *path) {
 }
 
 
+/* The top folder of a drive cannot be removed, so deleting it would empty the
+ * whole drive and then report a failure. */
+static const char whole_drive[] = "This is a whole drive. Open it to choose what to delete.";
+static int
+path_is_mount(const char *path, const struct stat *st) {
+  char parent[1024];
+  struct stat above;
+  size_t n = strlen(path);
+  if(!S_ISDIR(st->st_mode) || n >= sizeof(parent)) return 0;
+  memcpy(parent, path, n + 1);
+  while(n > 1 && (parent[n - 1] == '/' || (parent[n - 1] == '.' && parent[n - 2] == '/'))) parent[--n] = 0;
+  /* The PS5 mounts a drive on this folder. It is missing until a restart once deleted. */
+  if((!strncmp(parent, "/mnt/usb", 8) || !strncmp(parent, "/mnt/ext", 8)) && parent[8] &&
+     !parent[8 + strspn(parent + 8, "0123456789")]) return 1;
+  while(n > 1 && parent[n - 1] != '/') parent[--n] = 0;
+  return stat(parent, &above) == 0 && above.st_dev != st->st_dev;
+}
+
+
 static int
 delete_handler_values(const http_request_t *req, const char *path,
                       int recursive, const char *expected) {
@@ -3435,6 +3456,8 @@ delete_handler_values(const http_request_t *req, const char *path,
     return serve_error(req, 409, "Only regular files and folders can be deleted on this connection");
   }
 #endif
+  if(!bfpilot_io_virtual_path(path) && path_is_mount(path, &st))
+    return serve_error(req, 403, whole_drive);
   if(S_ISDIR(st.st_mode) && !recursive) {
     bfpilot_io_end(network);
     return serve_error(req, 400, "directory delete needs recursive=1");
@@ -3505,6 +3528,8 @@ mkdir_handler(const http_request_t *req) {
     if(!rc) rc = bfpilot_io_mkdirs(endpoint,path,0777);
     bfpilot_io_end(endpoint);
     if(rc)return serve_error(req,500,strerror(-rc));
+  } else if(bfpilot_drive_missing(path)) {
+    return serve_error(req, 409, "The drive is not connected.");
   } else if(mkdirs(path) != 0) return serve_error(req, 500, strerror(errno));
   bfpilot_search_mark_stale("mkdir");
 
@@ -4119,6 +4144,9 @@ transfer_download_prepare_request(const http_request_t *req,
                        "another file-manager job is already running");
   }
 
+  /* Once stored, a cancel from another client can free the list. */
+  char first[sizeof(g_job.source)];
+  snprintf(first, sizeof(first), "%s%s", paths[0], count > 1 ? " ..." : "");
   pthread_mutex_lock(&g_download.lock);
   download_free_paths(g_download.paths, g_download.path_count);
   g_download.paths = paths;
@@ -4131,13 +4159,12 @@ transfer_download_prepare_request(const http_request_t *req,
   pthread_mutex_unlock(&g_download.lock);
 
   pthread_mutex_lock(&g_job.lock);
-  snprintf(g_job.source, sizeof(g_job.source), "%s%s",
-           paths[0], count > 1 ? " ..." : "");
+  snprintf(g_job.source, sizeof(g_job.source), "%s", first);
   snprintf(g_job.current, sizeof(g_job.current), "%s", "waiting for browser");
   pthread_mutex_unlock(&g_job.lock);
 
   bfpilot_log("download prepared id=%lu selections=%lu first=%s",
-              id, (unsigned long)count, paths[0]);
+              id, (unsigned long)count, first);
   char response[160];
   int n = snprintf(response, sizeof(response),
                    "{\"ok\":true,\"id\":%lu,\"count\":%lu}",
@@ -7109,6 +7136,12 @@ transfer_upload_request(const http_request_t *req, const char *initial_data,
   if(bfpilot_io_virtual_path(final_path))
     return remote_upload_request(req, upload_id, dir, final_path, initial_data,
                                   initial_size, content_size, unique_ftp, named_ftp, revision, overwrite);
+  if(bfpilot_drive_missing(dir)) {
+    static const char missing[] = "The drive is not connected.";
+    upload_receipt_finish(upload_id, UPLOAD_FAILED, missing);
+    drain_body(req->fd, initial_size, content_size);
+    return serve_error(req, 409, missing);
+  }
   struct stat original_target;
   int target_rc = upload_target_check(final_path, overwrite, &original_target);
   char expected[ENTRY_STAMP] = "";

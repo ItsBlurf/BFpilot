@@ -726,7 +726,7 @@
       h('label', { for: 'sx-al-on' }, enabled, t('Run this list when BFpilot starts')),
       h('div', { class: 'sx-form', style: 'margin:calc(10px * var(--ts)) 0' }, h('label', { for: 'sx-al-wait' }, t('Wait before starting'), wait, t('seconds'))),
       note(t('During the wait you can cancel here. The list runs once until the PS5 restarts, so reopening BFpilot does not start the payloads again. If you use another autoloader, do not add the same payloads there too.')),
-      a.config_error ? warn(a.config_error) : null),
+      a.config_error ? warn(msg(a.config_error)) : null),
     status, rows,
     h('div', { class: 'sx-form' }, pick, button(t('Add to the list'), () => {
       if (!pick.value) return;

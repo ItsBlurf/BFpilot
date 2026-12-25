@@ -219,6 +219,10 @@ transfer_batch_request(const http_request_t *req, const char *initial_data,
         batch_free(a);
         return serve_error(req, 409, "Selection changed. Refresh and try again.");
       }
+      if(is_delete && path_is_mount(item->path, &st)) {
+        batch_free(a);
+        return serve_error(req, 403, whole_drive);
+      }
       entry_stamp(item->expected, &st);
     }
   }

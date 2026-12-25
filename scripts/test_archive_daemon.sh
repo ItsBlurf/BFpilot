@@ -37,6 +37,7 @@ static bool RecoverActiveFullArchive() { return false; }
 static bool ReadSmallFile(const char *, std::string &, size_t) { return false; }
 static bool StatusLooksInterrupted(const std::string &) { return false; }
 static void MarkInterruptedArchiveStatus(const std::string &) {}
+static void BatchReplaceDamaged() {}
 static int bfpilot_archive_run_prepared_job() { return 0; }
 static std::atomic<int> idle_calls(0);
 static void bfpilot_full_archive_stop_idle() { idle_calls++; }

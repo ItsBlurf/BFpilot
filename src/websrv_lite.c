@@ -170,10 +170,10 @@ websrv_conn_get_keep_alive(void) {
 static int
 send_response(int fd, int status, const char *mime, size_t size,
               const char *extra, const void *body) {
-  char response[1400];
-  const size_t header_capacity = 1024;
+  char response[2560];
+  const size_t header_capacity = 2048;
   const char *conn = g_tls_keep_alive ? "keep-alive" : "close";
-  char clean_extra[512] = {0};
+  char clean_extra[1280] = {0}; /* a 255-byte download name, also percent-encoded */
   if(extra && *extra) {
     size_t elen = strlen(extra);
     if(elen >= sizeof(clean_extra) - 2) elen = sizeof(clean_extra) - 3;
@@ -224,7 +224,7 @@ websrv_send_chunked_headers(int fd, int status, const char *mime,
                             const char *extra) {
   char header[4096];
   const char *conn = g_tls_keep_alive ? "keep-alive" : "close";
-  char clean_extra[512] = {0};
+  char clean_extra[1280] = {0}; /* a 255-byte download name, also percent-encoded */
   if(extra && *extra) {
     size_t elen = strlen(extra);
     if(elen >= sizeof(clean_extra) - 2) elen = sizeof(clean_extra) - 3;
@@ -1307,7 +1307,6 @@ websrv_listen(unsigned short port, unsigned short last_port,
     int err = errno;
     bfpilot_diag_set_last_errno(err);
     bfpilot_log("socket port %u failed errno=%d", (unsigned int)port, err);
-    perror("socket");
     return -err;
   }
 
@@ -1317,7 +1316,6 @@ websrv_listen(unsigned short port, unsigned short last_port,
     bfpilot_diag_set_last_errno(err);
     bfpilot_log("setsockopt SO_REUSEADDR port %u failed errno=%d",
                 (unsigned int)port, err);
-    perror("setsockopt");
     close(srvfd);
     return -err;
   }
@@ -1364,7 +1362,6 @@ websrv_listen(unsigned short port, unsigned short last_port,
     bfpilot_diag_set_bind_rc(-err);
     bfpilot_log("bind port %u rc=%d errno=%d",
                 (unsigned int)port, -err, err);
-    perror("bind");
     close(srvfd);
     return -err;
   }
@@ -1379,7 +1376,6 @@ websrv_listen(unsigned short port, unsigned short last_port,
     bfpilot_diag_set_listen_rc(-err);
     bfpilot_log("listen port %u rc=%d errno=%d",
                 (unsigned int)port, -err, err);
-    perror("listen");
     close(srvfd);
     return -err;
   }
@@ -1409,7 +1405,6 @@ websrv_listen(unsigned short port, unsigned short last_port,
       int err = errno;
       bfpilot_diag_set_last_errno(err);
       bfpilot_log("accept failed errno=%d", err);
-      perror("accept");
 
       pthread_mutex_lock(&g_websrv_lock);
       int active = g_websrv_srvfd == srvfd;

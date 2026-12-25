@@ -335,13 +335,20 @@ static int wait_result(connection_t *c,unsigned char *payload,
   return rc;
 }
 
-static int service_lock_free(void) {
+/* The helper holds its lock for its whole life. A restart of the console empties
+ * the folder of both the lock and the socket, so with no_socket set a missing
+ * lock also means that no helper runs. */
+static int service_lock_free(int no_socket) {
   int fd=open(BFPILOT_FULL_ARCHIVE_LOCK,O_RDWR|O_NOFOLLOW);
-  if(fd<0)return 0;
+  if(fd<0)return no_socket && errno==ENOENT;
   struct stat st;
   int quiet=fstat(fd,&st)==0 && S_ISREG(st.st_mode) && flock(fd,LOCK_EX|LOCK_NB)==0;
   close(fd);
   return quiet;
+}
+int bfpilot_full_archive_absent(void) {
+  int rc=ping_service();
+  return rc && service_lock_free(rc==-ENOENT);
 }
 static int attach_task(uint64_t task_id,const char *source,const char *destination,
     const bfpilot_full_archive_callbacks_t *callbacks,char *error,size_t error_size,int *quiescent) {
@@ -349,7 +356,7 @@ static int attach_task(uint64_t task_id,const char *source,const char *destinati
   if(!task_id || !source || !destination)return -EINVAL;
   int rc=ping_service();
   if(rc) {
-    if(quiescent && service_lock_free())*quiescent=1;
+    if(quiescent && service_lock_free(rc==-ENOENT))*quiescent=1;
     return rc;
   }
   connection_t c;rc=connect_service(&c);if(rc)return rc;
@@ -358,7 +365,7 @@ static int attach_task(uint64_t task_id,const char *source,const char *destinati
   if(!payload){close(c.fd);return -ENOMEM;}
   rc=send_frame(&c,14,NULL,0);
   if(!rc)rc=wait_result(&c,payload,source,destination,callbacks,error,error_size,quiescent,1,1);
-  if(quiescent && !*quiescent && service_lock_free())*quiescent=1;
+  if(quiescent && !*quiescent && service_lock_free(0))*quiescent=1;
   close(c.fd);free(payload);return rc;
 }
 /* Joining volumes or unpacking a compressed TAR reports nothing until it is

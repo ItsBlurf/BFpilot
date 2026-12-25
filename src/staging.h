@@ -4,6 +4,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* 1 when path is on a /mnt/usbN or /mnt/extN drive that is not mounted. The folder
+ * then belongs to the RAM disk at /mnt: whatever is written there is lost. */
+int bfpilot_drive_missing(const char *path);
 /* parent must exist. Select a private stage on the same filesystem, outside
  * homebrew game directories. The caller creates the leaf exclusively. */
 int bfpilot_stage_path(const char *parent, const char *kind, char *out, size_t size);

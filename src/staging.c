@@ -32,6 +32,25 @@ static int volume_matches(const char *path, dev_t device) {
   return 0;
 }
 
+int bfpilot_drive_missing(const char *path) {
+  char root[16] = "";
+  size_t used = 0;
+  for(int part = 0; part < 2; part++) {
+    while(*path == '/' || (path[0] == '.' && path[1] == '/')) path++;
+    size_t n = strcspn(path, "/");
+    if(n + 2 > sizeof(root) - used) return 0;
+    root[used++] = '/';
+    memcpy(root + used, path, n);
+    root[used += n] = 0;
+    path += n;
+  }
+  if((strncmp(root, "/mnt/usb", 8) && strncmp(root, "/mnt/ext", 8)) || !root[8] ||
+     root[8 + strspn(root + 8, "0123456789")]) return 0;
+  struct stat drive, hub;
+  if(stat(root, &drive)) return errno == ENOENT;
+  return stat("/mnt", &hub) == 0 && drive.st_dev == hub.st_dev;
+}
+
 static int copy_path(char *out, size_t size, const char *path) {
   int n = snprintf(out, size, "%s", path);
   if(n < 0 || (size_t)n >= size) { errno = ENAMETOOLONG; return -1; }

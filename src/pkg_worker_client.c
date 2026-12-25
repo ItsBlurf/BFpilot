@@ -319,7 +319,8 @@ static int worker_simple(const char *request, int reply_seconds, char *response,
   result_init(&identity);
   int rc = ensure_worker(&identity);
   if(rc != 0) {
-    snprintf(message, message_size, "The PKG helper is not ready (%d)", rc);
+    if(rc == -ETIMEDOUT) snprintf(message, message_size, "%s", BFPILOT_PKG_INSTALLER_BUSY);
+    else snprintf(message, message_size, "The PKG helper is not ready (%d)", rc);
     return rc < 0 ? rc : -EIO;
   }
   rc = worker_request_wait(request, response, response_size, NULL, reply_seconds);

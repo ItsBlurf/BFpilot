@@ -1589,6 +1589,25 @@ static int remote_dav_delete_collection(bfpilot_io_t *endpoint, const char *path
 }
 #endif
 
+static int sync_folder(const char *, dev_t);
+/* The files were flushed as they were written. Their new names must survive a
+ * power loss too before the only other copy is removed. */
+static int remote_sync_moved_folders(const struct remote_copy *copy, const char *parent) {
+  struct stat drive;
+  if (lstat(parent, &drive)) return -errno;
+  for (size_t i = 0; i < copy->manifest.count; ++i) {
+    const struct remote_record *record = &copy->manifest.records[i];
+    if (!S_ISDIR(record->st.st_mode)) continue;
+    char child[1024];
+    if (*record->relative && join_path_checked(child, sizeof(child), copy->final, record->relative)) return -errno;
+    int error = sync_folder(*record->relative ? child : copy->final, drive.st_dev);
+    if (error > 0) return -error;
+    if (error < 0) break; /* this format cannot flush folders */
+  }
+  int error = sync_folder(parent, drive.st_dev);
+  return error > 0 ? -error : 0;
+}
+
 static int remote_copy_run(struct copy_arg *arg) {
   struct remote_copy copy = {0};
   copy.source_path = arg->src;
@@ -1681,6 +1700,10 @@ static int remote_copy_run(struct copy_arg *arg) {
     rc = -EPERM;
   if (!rc && !S_ISREG(source.st_mode) && !S_ISDIR(source.st_mode))
     rc = -ENOTSUP;
+  if (!rc && !bfpilot_io_remote(copy.destination) && bfpilot_drive_missing(arg->dst)) {
+    job_set_error("The drive is not connected.");
+    rc = -ENODEV;
+  }
   if (!rc && !ftp_copy && !copy.local_guarded_move && !copy.move_network_tree)
     rc = bfpilot_io_mkdirs(copy.destination, arg->dst, 0777);
   if (!rc)
@@ -1932,7 +1955,12 @@ static int remote_copy_run(struct copy_arg *arg) {
     rc = remote_verify_moved_output(&copy);
     if (rc)
       job_set_error("Could not verify the destination. The source was left in place.");
-    else
+    if (!rc && !bfpilot_io_remote(copy.destination)) {
+      rc = remote_sync_moved_folders(&copy, arg->dst);
+      if (rc)
+        job_set_error("Original kept. The destination drive reported an error: %s", strerror(-rc));
+    }
+    if (!rc)
       rc = remote_finish_move(&copy);
   }
   remote_manifest_free(&copy.manifest);

@@ -23,6 +23,7 @@
 #include "pkg_file.h"
 #include "pkg_install.h"
 #include "pkg_queue_store.h"
+#include "pkg_worker_client.h"
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
 #include "ntfs_mount.h"
 #endif
@@ -37,6 +38,8 @@ static atomic_uint g_pkg_finished;
  * progress in place of this one. Only a failed save needs a memory copy. */
 static char *g_pkg_unsaved_status;
 static atomic_int g_pkg_status_failed;
+/* AppInst reads the whole package before it answers: over 30 s for 200 GB on USB. */
+#define PKG_WAITING "Waiting for the PS5 to accept this package. Large ones can take several minutes."
 static int g_pkg_directory = -1;
 static int g_pkg_owner = -1;
 static int g_pkg_store_error;
@@ -352,7 +355,7 @@ pkg_worker(void *argument) {
   while(index < g_pkg_queue.count && !g_pkg_store_error) {
     g_pkg_current = index;
     bfpilot_pkg_item_t item = g_pkg_queue.items[index];
-    publish_progress("submitting", "Preparing package and waiting for AppInst",
+    publish_progress("submitting", PKG_WAITING,
                      index, NULL, 0);
     pkg_log("queue=%s item=%lu phase=validate bytes=%llu",
             g_pkg_queue.id, (unsigned long)(index + 1),
@@ -426,7 +429,7 @@ pkg_worker(void *argument) {
   } else if(submit.pkg_outcome == BFPILOT_PKG_OUTCOME_UNCONFIRMED) {
     message = "AppInst did not confirm submission; check PS5 notifications before retrying";
   } else if(stopped) {
-    message = "The PKG worker did not respond; check PS5 notifications before retrying";
+    message = BFPILOT_PKG_INSTALLER_BUSY;
   } else if(!totals.rejected) {
     message = "AppInst accepted the queue; monitor PS5 notifications";
   } else {
@@ -541,7 +544,7 @@ admit_pkg_items(bfpilot_pkg_item_t *items, size_t count, const char *retry_ack,
           (unsigned long)(count - added), (unsigned long long)bytes);
 
   if(active) {
-    if(added) publish_progress("submitting", "Preparing package and waiting for AppInst",
+    if(added) publish_progress("submitting", PKG_WAITING,
                                g_pkg_current, NULL, 0);
     return 0;
   }

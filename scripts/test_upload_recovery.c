@@ -55,6 +55,7 @@ int websrv_send(int fd, int status, const char *mime, const void *data, size_t s
   return 0;
 }
 
+int bfpilot_drive_missing(const char *path) { (void)path; return 0; }
 int bfpilot_stage_path(const char *dir, const char *kind, char *out, size_t size) {
   assert(!strcmp(dir, directory) && !strcmp(kind, "upload"));
   int n = snprintf(out, size, "%s/upload-stage", dir);

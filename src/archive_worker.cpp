@@ -2287,6 +2287,14 @@ bfpilot_archive_run_prepared_job_impl(void) {
     return 4;
   }
 
+  if(bfpilot_drive_missing(cfg.destination.c_str())) {
+    g_status.state = "error";
+    g_status.error = "The drive is not connected.";
+    g_status.errno_code = ENODEV;
+    WriteStatus(true);
+    return 5;
+  }
+
   std::string parent = DirName(cfg.destination);
   if(!IsDirPath(parent) && !MkdirAll(parent)) {
     g_status.state = "error";
@@ -2402,8 +2410,15 @@ static bool RecoverActiveFullArchive() {
   if(!LoadActiveFullArchive(active,error) || !LoadConfig(cfg,error) ||
      cfg.source!=active.source || cfg.destination!=active.destination) {
     g_status.error=error.empty()?"active archive configuration changed; retained for inspection":error;
+    g_status.source=active.source;g_status.destination=active.destination;g_status.stage=active.stage;
     g_status.state="error";WriteStatus(true);
-    LogLine("full archive recovery refused: %s",g_status.error.c_str());return true;
+    LogLine("full archive recovery refused: %s",g_status.error.c_str());
+    // Without a helper nothing writes to that stage any more. Keep the record
+    // and the stage, but do not refuse every later file job because of them.
+    if(bfpilot_full_archive_absent() && !rename(BFPILOT_FULL_ACTIVE,BFPILOT_FULL_ACTIVE ".held")) {
+      g_status.helper_quiescent=true;g_full_marker_pending=false;g_archive_busy.store(0);
+    }
+    return true;
   }
   g_status.source=active.source;g_status.destination=active.destination;
   g_status.request_id=cfg.request_id;
@@ -2438,6 +2453,7 @@ static bool RecoverActiveFullArchive() {
     // Never delete or rename a destination through the partial-stage path.
     g_status.state="error";g_status.error="published archive helper result could not be verified: "+error;
     WriteStatus(true);
+    ClearActiveFullArchive();
   } else rc=FinalizeArchive(cfg,ARCHIVE_FULL,rc,error);
   if(g_status.helper_quiescent && !g_full_marker_pending)g_archive_busy.store(0);
   LogLine("full archive recovered task=%llu rc=%d quiet=%d",active.id,rc,g_status.helper_quiescent?1:0);
@@ -2542,6 +2558,7 @@ ArchiveDaemonMain(void *arg) {
      StatusLooksInterrupted(startup_status)) {
     MarkInterruptedArchiveStatus(startup_status);
   }
+  BatchReplaceDamaged();
   g_batch_safe_to_release.store(g_status.helper_quiescent && !g_full_marker_pending ? 1 : 0);
 
   std::string last_job;

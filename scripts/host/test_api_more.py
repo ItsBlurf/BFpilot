@@ -548,5 +548,18 @@ check(open(outside).read() == "stay" and os.path.islink(link) and os.path.isdir(
 os.remove(link)
 check(call("/api/payloads/library")[0] == 200 and prefs()["notify_jobs"], "payloads and settings stay")
 
+# ---- a long name in another script arrives whole, with its extension
+long_name = "長い名前" * 20
+for path, saved in ((f"data/{long_name}/x", long_name + ".tar"), (f"data/{long_name}.bin", long_name + ".bin")):
+    os.makedirs(os.path.dirname(os.path.join(FIX, path)), exist_ok=True)
+    open(os.path.join(FIX, path), "wb").write(b"1")
+    wanted = "/data/" + long_name + (".bin" if path.endswith(".bin") else "")
+    ready = json.loads(urllib.request.urlopen(BASE + "/api/fs/download/prepare",
+                                              urllib.parse.urlencode({"path": wanted}).encode()).read())
+    with urllib.request.urlopen(f"{BASE}/api/fs/download?id={ready['id']}") as reply:
+        header = reply.headers["Content-Disposition"]
+        reply.read()
+    check(header.endswith("filename*=UTF-8''" + urllib.parse.quote(saved)), f"download name is complete ({len(header)} characters)")
+
 print(f"\n{len(failures)} failures")
 sys.exit(1 if failures else 0)

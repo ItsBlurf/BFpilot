@@ -20,6 +20,9 @@ int bfab_store_load(int directory, bfab_job_t *, bfab_item_t *, size_t,
 /* Checks transition, appends/fsyncs/closes, then applies in memory. On any error
    the caller MUST stop dispatch; a failed append can have an uncertain tail. */
 int bfab_store_append(int directory, bfab_job_t *, const bfab_event_t *);
+/* Keep a manifest that load rejected under another name and continue without a
+   batch. Never call this while an extraction may still be running. */
+int bfab_store_set_aside(int directory);
 /* Remove only an explicitly known previous batch's event file, after the new
    manifest has been committed. Does not remove the current manifest. */
 int bfab_store_retire(int directory, const char *previous_id);

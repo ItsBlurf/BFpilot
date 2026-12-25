@@ -6,6 +6,7 @@
 #include "diag.h"
 
 #include <dirent.h>
+#include <poll.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -93,6 +94,15 @@ signal_message(int sig, size_t *size) {
 }
 
 
+/* Standard output is the connection the payload was sent over. A sender that stays
+ * connected without reading, like a sleeping laptop, must not stop BFpilot. */
+static int
+stdout_ready(void) {
+  struct pollfd out = {.fd = STDOUT_FILENO, .events = POLLOUT};
+  return poll(&out, 1, 0) == 1 && (out.revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL)) == POLLOUT;
+}
+
+
 static void
 fatal_signal_handler(int sig) {
   if(g_handling_signal) {
@@ -101,7 +111,7 @@ fatal_signal_handler(int sig) {
   g_handling_signal = 1;
   size_t size = 0;
   const char *message = signal_message(sig, &size);
-  (void)write(STDOUT_FILENO, message, size);
+  if(stdout_ready()) (void)write(STDOUT_FILENO, message, size);
   if(g_crash_fd >= 0) (void)write(g_crash_fd, message, size);
   (void)bfpilot_kernel_crash_release();
   _exit(128 + sig);
@@ -163,8 +173,10 @@ log_message(const char *body, int sync_checkpoint) {
   log_ring_add(&g_log_ring, line, line_n < BFPILOT_LOG_MAX_LINE ? (size_t)line_n
                                                                 : BFPILOT_LOG_MAX_LINE - 1);
 
-  fputs(line, stdout);
-  fflush(stdout);
+  if(stdout_ready()) {
+    fputs(line, stdout);
+    fflush(stdout);
+  }
 
   if(g_log_udp_fd >= 0) {
     sendto(g_log_udp_fd, line, (size_t)line_n, 0,
