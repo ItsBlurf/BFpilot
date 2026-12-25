@@ -44,7 +44,8 @@ Nobody has confirmed it on these versions yet. If you try it, please
 ### Packages
 
 - A damaged install queue no longer blocks every later installation. BFpilot
-  sets the old one aside and starts a new one.
+  sets the old one aside and starts a new one. If an installation was running,
+  check the PS5 notifications before installing the same package again.
 - Packages keep working after a recursive `777` on `/data` or `/data/BFpilot`.
 - The package helper no longer changes system folder settings that are already right.
 
