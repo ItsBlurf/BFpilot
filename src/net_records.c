@@ -104,8 +104,11 @@ static int directory_open(int create) {
     return -errno;
   struct stat st;
   int rc = fstat(directory, &st) ? -errno : 0;
-  if (!rc && (st.st_mode & 077u))
-    rc = -EACCES;
+  /* A recursive permission change on /data opens this folder too. Close it
+     again, as the SMB list beside it does. Refusing would hide every
+     saved connection until the mode is corrected by hand. */
+  if (!rc && (st.st_mode & 077u) && fchmod(directory, 0700))
+    rc = -errno;
   if (rc) {
     close(directory);
     return rc;
@@ -154,9 +157,11 @@ static int record_read(int directory, const char *id, bfpilot_net_record_t *out)
   net_record_disk_t disk;
   struct stat st;
   int rc = fstat(fd, &st) ? -errno : 0;
-  if (!rc && (!S_ISREG(st.st_mode) || (st.st_mode & 077u) ||
+  if (!rc && (!S_ISREG(st.st_mode) || st.st_nlink != 1 ||
               st.st_size != sizeof(disk)))
     rc = -EINVAL;
+  if (!rc && (st.st_mode & 077u) && fchmod(fd, 0600))
+    rc = -errno;
   if (!rc)
     rc = read_full(fd, &disk, sizeof(disk));
   if (close(fd) && !rc)
@@ -239,7 +244,8 @@ static int record_list_item(const char *id, void *context) {
     rc = list->each(&record, has_password, list->context);
   }
   bfpilot_net_record_clear(&record);
-  return rc == -ENOENT ? 0 : rc;
+  /* One damaged record must not hide the other connections. */
+  return rc == -ENOENT || rc == -EINVAL ? 0 : rc;
 }
 
 int bfpilot_net_records(int (*each)(const bfpilot_net_record_t *, int, void *),

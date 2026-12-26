@@ -3130,13 +3130,24 @@ places_request(const http_request_t *req) {
   if(b.data[mounts_start] == ',') ++mounts_start;
   size_t mounts_len = b.len - mounts_start;
 
-  struct smb_places network={&b,&first};
-  if(append_fs_place(&b,&first,"Network","/smb","network",0)!=0||
-     bfpilot_smb_records(append_smb_place,&network)!=0){free(b.data);return serve_error(req,500,"cannot read saved SMB connections");}
-#ifdef BFPILOT_ENABLE_NET_READ
-  if(bfpilot_net_records(append_net_place, &network) != 0) {
+  /* Saved connections that cannot be read must not take the drives away. */
+  if(append_fs_place(&b, &first, "Network", "/smb", "network", 0) != 0) {
     free(b.data);
-    return serve_error(req,500,"cannot read saved FTP or WebDAV connections");
+    return -1;
+  }
+  struct smb_places network = {&b, &first};
+  size_t places_len = b.len;
+  int rc = bfpilot_smb_records(append_smb_place, &network);
+  if(rc) {
+    bfpilot_log("saved SMB connections unavailable rc=%d", rc);
+    b.data[b.len = places_len] = 0;
+  }
+#ifdef BFPILOT_ENABLE_NET_READ
+  places_len = b.len;
+  rc = bfpilot_net_records(append_net_place, &network);
+  if(rc) {
+    bfpilot_log("saved FTP and WebDAV connections unavailable rc=%d", rc);
+    b.data[b.len = places_len] = 0;
   }
 #endif
 

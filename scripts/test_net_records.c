@@ -18,6 +18,13 @@ static int listed(const bfpilot_net_record_t *record, int has_password,
   return 0;
 }
 
+static int counted(const bfpilot_net_record_t *record, int has_password, void *context) {
+  (void)record;
+  (void)has_password;
+  ++*(unsigned *)context;
+  return 0;
+}
+
 int main(void) {
   const char *fixture_password = "fixture-password";
   bfpilot_net_record_t record = {
@@ -59,6 +66,20 @@ int main(void) {
   assert(bfpilot_net_record_save(&update, 0) == 0);
   assert(bfpilot_net_record_get(record.id, &loaded) == 0);
   assert(!loaded.password[0] && !strcmp(loaded.server, update.server));
+
+  /* A recursive 0777 on /data must not lose the saved connections, and one
+   * damaged record must not hide the others. */
+  assert(chmod(BFPILOT_NET_DIR, 0777) == 0 && chmod(on_disk, 0777) == 0);
+  const char *damaged = BFPILOT_NET_DIR "/net-0123456789abcdef.cfg";
+  FILE *bad = fopen(damaged, "w");
+  assert(bad && fputc('x', bad) == 'x' && fclose(bad) == 0);
+  unsigned found = 0;
+  assert(bfpilot_net_records(counted, &found) == 0 && found == 1);
+  assert(stat(BFPILOT_NET_DIR, &st) == 0 && (st.st_mode & 0777) == 0700);
+  assert(stat(on_disk, &st) == 0 && (st.st_mode & 0777) == 0600);
+  assert(bfpilot_net_record_save(&update, 1) == 0);
+  assert(unlink(damaged) == 0);
+
   assert(bfpilot_net_record_remove(record.id) == 0);
   assert(bfpilot_net_record_get(record.id, &loaded) == -ENOENT);
   assert(rmdir(BFPILOT_NET_DIR) == 0);
