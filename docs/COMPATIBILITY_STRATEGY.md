@@ -7,7 +7,7 @@ services and Media-tile registration are included in it.
 
 The PS5 payload SDK looks up fixed kernel addresses for each firmware when a
 payload starts. On a version it does not know, BFpilot ends before it opens
-its page. 0.5.1 knows versions up to 14.22. Since 0.5.2 Beta 1, 14.23, 14.40 and
+its page. 0.5.1 knows versions up to 14.22. Since 0.5.2, 14.23, 14.40 and
 14.42 are included. Your ELF loader needs to support the same firmware.
 
 ## Media tile

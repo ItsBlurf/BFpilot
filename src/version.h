@@ -5,11 +5,11 @@
 #pragma once
 
 #ifndef VERSION_TAG
-#define VERSION_TAG "bfpilot-v0.5.2-dev.1228"
+#define VERSION_TAG "bfpilot-v0.5.2"
 #endif
 
 #ifndef BUILD_VERSION
-#define BUILD_VERSION "v0.5.2-dev.1228"
+#define BUILD_VERSION "v0.5.2"
 #endif
 
 #ifndef BFPILOT_SDK_PATH

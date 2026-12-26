@@ -3,17 +3,12 @@
 A lightweight PS5 file manager in one payload. Manage files on your TV with
 a controller or from a phone or computer on the same network.
 
-[**Download 0.5.1**](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.1) ·
-[Release notes](docs/RELEASE_NOTES_v0.5.1.md) ·
+[**Download 0.5.2**](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.2) ·
+[Release notes](docs/RELEASE_NOTES_v0.5.2.md) ·
 [Documentation](#documentation) ·
 [Report a problem](https://github.com/ItsBlurf/BFpilot/issues/new/choose)
 
-**0.5.1** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
-
-**0.5.2 Beta 1** adds startup support for firmware 14.23, 14.40 and 14.42, plus fixes
-that protect your files and updated archive and SMB libraries. Tested on PS5 firmware 11.6.
-[Download the beta](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.2-beta.1) ·
-[What changed](docs/RELEASE_NOTES_v0.5.2-beta.1.md)
+**0.5.2** · Tested on PS5 firmware 11.6 · [Changelog](CHANGELOG.md)
 
 ![Files with the Saves folder and notes.txt selected](docs/images/files.png)
 
@@ -32,8 +27,7 @@ over 50 MB together, that’s a small amount of RAM on a PS5.
 
 ## Quick start
 
-1. Download **`bfpilot.elf`** from the **Assets** of the [0.5.1 release](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.1).
-   On firmware 14.23, 14.40 or 14.42, use the [0.5.2 beta](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.2-beta.1).
+1. Download **`bfpilot.elf`** from the **Assets** of the [0.5.2 release](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.2).
    The file in the repository root is an older build from October 2026.
 2. Once BFpilot is running, open it under **Media** on your PS5 or visit
    `http://YOUR_PS5_IP:5905/` in a browser on the same network.
@@ -134,8 +128,7 @@ under **Settings → Features**. Updates keep your saved choices.
 
 BFpilot is designed for multiple PS5 firmware versions. Testing was on **11.6**.
 Some features depend on the system functions available on your firmware.
-0.5.1 cannot start on 14.23, 14.40 or 14.42. The 0.5.2 beta includes those versions,
-but has not been confirmed on them yet.
+Firmware 14.23, 14.40 and 14.42 are included since 0.5.2, but not confirmed on a console yet.
 
 - Copy archives from network shares or NTFS volumes to console storage before extracting.
 - Keep the PKG source connected until installation finishes. Check PS5 notifications
@@ -177,7 +170,7 @@ to rebuild it. See [NOTICE.md](NOTICE.md) for the full credits and licenses.
 Thanks to [ItsPLK](https://github.com/itsPLK), [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer)
 and [drakmor](https://github.com/drakmor/fan_target) for the projects that inspired the optional features,
 [strongt1me](https://github.com/strongt1me) for translations, SMB, sidebar and Exit improvements
-and many of the fixes in 0.5.2 Beta 1, [eymenhuda](https://github.com/eymenhuda) for firmware 14.42 support,
+and many of the fixes in 0.5.2, [eymenhuda](https://github.com/eymenhuda) for firmware 14.42 support,
 and [oz5hk](https://github.com/oz5hk) for work on RAR cancellation.
 
 ## Support

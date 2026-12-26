@@ -1,11 +1,21 @@
 # Changelog
 
-## v0.5.2-beta.1
+## v0.5.2
 
-[Release notes](docs/RELEASE_NOTES_v0.5.2-beta.1.md) · Pre-release
+[Release notes](docs/RELEASE_NOTES_v0.5.2.md)
 
 - Build with PS5 payload SDK commit `dfcd88c`, which adds firmware 14.23,
   14.40 and 14.42 (#34 by eymenhuda, SDK offsets by Echo Stretch).
+- Install packages straight from SMB, FTP, WebDAV and NTFS. The local source
+  service refused the address that the PS5 installer asks for. Log its first
+  requests and refusals in `pkg-source.log`.
+- Fix crashes when an SMB server disappears during a flush, a file check or
+  the list of shares. Limit how long one reply may take.
+- Refuse to copy or move network folders whose list is incomplete. Unusable
+  or very long names no longer hide a folder on SMB, FTP, WebDAV or NTFS.
+- Keep saved connections, drives and NTFS writing after a recursive 777.
+  Refuse a damaged NTFS MFT bitmap.
+- Say plainly where archives can be extracted.
 - Update the archive engine to 7-Zip 26.06 (CVE-2026-125742) and libsmb2 to 6.3
   with five later memory fixes.
 - Refuse to write to a USB or extended drive that is not connected, and to

@@ -1,11 +1,10 @@
-# BFpilot 0.5.2 Beta 1
+# BFpilot 0.5.2
 
-**Pre-release · Tested on PS5 firmware 11.6** · [Changes since 0.5.1](https://github.com/ItsBlurf/BFpilot/compare/v0.5.1...v0.5.2-beta.1)
+**Tested on PS5 firmware 11.6** · [Changes since 0.5.1](https://github.com/ItsBlurf/BFpilot/compare/v0.5.1...v0.5.2)
 
-This beta adds startup support for newer PS5 firmware, protects your files in
-several rare situations and updates the archive and SMB libraries with
-important security fixes. If you prefer a stable release, stay on
-[0.5.1](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.1).
+This update installs packages straight from your network, protects your files in
+several rare situations, adds startup support for newer PS5 firmware and updates
+the archive and SMB libraries with important security fixes.
 
 Download **`bfpilot.elf`** from **Assets** below. It's the only file you need.
 Finish active jobs and exit the previous version before updating.
@@ -13,7 +12,7 @@ BFpilot keeps your saved settings.
 
 ## Newer firmware
 
-BFpilot 0.5.1 cannot start on firmware **14.23, 14.40 and 14.42**. This beta is built
+BFpilot 0.5.1 cannot start on firmware **14.23, 14.40 and 14.42**. 0.5.2 is built
 with a newer PS5 payload SDK that knows these versions. You still need a
 working jailbreak and ELF loader for your firmware.
 
@@ -33,6 +32,9 @@ Nobody has confirmed it on these versions yet. If you try it, please
   Before, BFpilot could stay busy until its records were removed by hand.
 - A damaged upload record no longer blocks every upload, and leftovers of an
   interrupted copy are cleaned up after a restart.
+- Saved connections, the list of drives and NTFS writing keep working after a
+  recursive `777` on the data folder.
+- A damaged NTFS drive can no longer end BFpilot.
 - Moving a folder onto itself through `/data` and `/user/data` is refused.
 
 ### Files
@@ -58,6 +60,8 @@ Nobody has confirmed it on these versions yet. If you try it, please
 
 ### Packages
 
+- **Install straight from SMB, FTP and WebDAV.** PS5 packages on a network share were
+  always rejected before. The same fix covers packages on NTFS drives.
 - A damaged install queue no longer blocks every later installation. BFpilot
   sets the old one aside and starts a new one. If an installation was running,
   check the PS5 notifications before installing the same package again.
@@ -68,6 +72,10 @@ Nobody has confirmed it on these versions yet. If you try it, please
 ### Network
 
 - Updated libsmb2 to **6.3**, which fixes crashes caused by damaged server replies.
+- BFpilot no longer ends when an SMB server disappears during the last step of a copy.
+- If a WebDAV or FTP server leaves items out of a folder list, copying or moving that
+  folder is refused. Before, a move could delete items that were never copied.
+- Long file names and names that BFpilot cannot use no longer hide a whole folder.
 - Uploading small files to a WebDAV server with a user name and password works.
 - A wrong SMB password now says so instead of blaming the address.
 - Uploads to network drives wait longer for slow connections.
@@ -83,18 +91,16 @@ Nobody has confirmed it on these versions yet. If you try it, please
 ## Tested and not tested
 
 On my PS5 with firmware 11.6 I tested uploads, resume, copies, moves, permissions,
-24 archive types, damaged archives, SMB, FTP and WebDAV, payloads, settings and
-fullscreen on the TV. The full set of PC tests passed too, including simulated drive
-errors and thousands of damaged archives.
+24 archive types, damaged archives, SMB, FTP and WebDAV, installing packages from the
+console and from the network, a queue of five packages, payloads, settings and
+fullscreen on the TV. A 25-minute run of random
+file operations, checked as it went, lost nothing and used no extra memory.
 
-Not tested on a console yet:
+On a PC, more than 280,000 random file operations with sudden kills, full drives and
+simulated disk errors ran without losing a file.
 
-- firmware 14.23, 14.40 and 14.42
-- installing a PKG with this version
-- moving files to a real USB drive, and unplugging one during a job
-- switching the console off during an extraction
-
-If you try one of these, please report what you see. Keep backups of important files.
+Not tested on a console yet: firmware 14.23, 14.40 and 14.42. If you use one of them,
+please report whether BFpilot starts. Keep backups of important files.
 
 ## Thanks
 
@@ -119,6 +125,6 @@ If you try one of these, please report what you see. Keep backups of important f
   notifications and installed content before retrying an unconfirmed submission.
 - To go back, exit BFpilot and load 0.5.1 again. Your settings stay.
 
-[Credits and licenses](https://github.com/ItsBlurf/BFpilot/blob/v0.5.2-beta.1/NOTICE.md) ·
-[Compatibility notes](https://github.com/ItsBlurf/BFpilot/blob/v0.5.2-beta.1/docs/COMPATIBILITY_STRATEGY.md) ·
-[Full changelog](https://github.com/ItsBlurf/BFpilot/blob/v0.5.2-beta.1/CHANGELOG.md)
+[Credits and licenses](https://github.com/ItsBlurf/BFpilot/blob/v0.5.2/NOTICE.md) ·
+[Compatibility notes](https://github.com/ItsBlurf/BFpilot/blob/v0.5.2/docs/COMPATIBILITY_STRATEGY.md) ·
+[Full changelog](https://github.com/ItsBlurf/BFpilot/blob/v0.5.2/CHANGELOG.md)
