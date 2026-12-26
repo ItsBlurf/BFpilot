@@ -61,13 +61,25 @@
 #include "libsmb2-raw.h"
 #include "libsmb2-private.h"
 
+#ifndef SMB2_REPLY_LIMIT
+#define SMB2_REPLY_LIMIT 600 /* seconds for one reply */
+#endif
 static int wait_for_reply(struct smb2_context *smb2,
                           struct sync_cb_data *cb_data)
 {
         time_t t = time(NULL);
         int silent = 0;
+        struct timespec began, now;
+        int timed = !clock_gettime(CLOCK_MONOTONIC, &began);
 
         while (!cb_data->is_finished) {
+                /* A server that keeps sending single bytes is never silent. */
+                if (timed && smb2->timeout && !clock_gettime(CLOCK_MONOTONIC, &now) &&
+                    now.tv_sec - began.tv_sec > SMB2_REPLY_LIMIT) {
+                        smb2_set_error(smb2, "The server took too long to answer");
+                        shutdown(smb2->fd, SHUT_RDWR);
+                        return -ETIMEDOUT;
+                }
 		struct pollfd pfd;
 		memset(&pfd, 0, sizeof(struct pollfd));
 		pfd.fd = smb2_get_fd(smb2);

@@ -35,6 +35,7 @@ non-replacing `rename` behavior is preserved.
   the close after a lost connection frees first, and then called through it.
 - A request that ends without a reply has no reply structure. `smb2_fstat` read
   one before it looked at the status.
+- One reply may take ten minutes at most, however slowly it arrives.
 - While one part of a compound reply is still being received, the later parts do
   not time out. Their last callback freed the record that the first still uses.
 
