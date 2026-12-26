@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -161,6 +162,12 @@ time.sleep(0.5)
 web = http.server.ThreadingHTTPServer(("127.0.0.1", 8088), Dav)
 threading.Thread(target=web.serve_forever, daemon=True).start()
 ftp = ftp_server()
+for _ in range(150):  # a busy PC can take seconds to start it
+    try:
+        socket.create_connection(("127.0.0.1", 2121), 1).close()
+        break
+    except OSError:
+        time.sleep(0.2)
 # For speed comparisons: BF_PRELOAD slows the drive, BF_LINK is a netem setting.
 env = dict(os.environ, **({"LD_PRELOAD": os.environ["BF_PRELOAD"]} if "BF_PRELOAD" in os.environ else {}))
 link = os.environ.get("BF_LINK")

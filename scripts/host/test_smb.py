@@ -82,6 +82,12 @@ def samba():
                           "--log-basename", admin], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
     time.sleep(1.5)
+    for _ in range(150):  # a busy PC can take seconds to start it
+        try:
+            socket.create_connection(("127.0.0.1", PORT), 1).close()
+            break
+        except OSError:
+            time.sleep(0.2)
     return p
 
 
