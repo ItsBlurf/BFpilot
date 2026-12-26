@@ -120,10 +120,11 @@ int bfpilot_pkg_source_register(const char *path, const bfpilot_pkg_source_stamp
   uri[0] = 0;
   unsigned char encoded[BFPILOT_PKG_SOURCE_REGISTER_MAX]; size_t size, reply_size;
   int rc = bfps_register_encode(path, stamp, encoded, sizeof(encoded), &size);
-  uint32_t capability = bfps_net_path(path) ? BFPILOT_PKG_SOURCE_NET_CAPABILITY : 0;
+  uint32_t capability = BFPILOT_PKG_SOURCE_NATIVE_CAPABILITY;
+  if (bfps_net_path(path)) capability |= BFPILOT_PKG_SOURCE_NET_CAPABILITY;
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   if (bfpilot_ntfs_path(path))
-    capability = BFPILOT_PKG_SOURCE_NTFS_CAPABILITY | BFPILOT_PKG_SOURCE_NTFS_LEASE_CAPABILITY;
+    capability |= BFPILOT_PKG_SOURCE_NTFS_CAPABILITY | BFPILOT_PKG_SOURCE_NTFS_LEASE_CAPABILITY;
 #endif
   if (!rc) rc = ensure_source(capability);
   char token[33];

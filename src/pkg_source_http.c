@@ -5,6 +5,7 @@
 #include "pkg_source_stream.h"
 #include "diag.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +24,24 @@ static int send_bytes(int fd, const void *data, size_t size) {
   }
   return 0;
 }
+/* The first requests for a package and every refusal, without the token. */
+static __thread char asked[160];
+static atomic_int listed;
+void bfps_http_list_requests(void) { atomic_store(&listed, 0); }
+static void note(int code, const char *range) {
+  if (atomic_fetch_add(&listed, 1) < 60) bfpilot_log("pkg source: %d %s %s", code, asked, range ? range : "");
+}
+static void remember(const char *line) {
+  size_t n = 0;
+  int digits = 0;
+  for (; *line && *line != '\r' && n + 1 < sizeof(asked); line++) {
+    digits = (*line >= '0' && *line <= '9') || (*line >= 'a' && *line <= 'f') ? digits + 1 : 0;
+    if (digits <= 6) asked[n++] = *line;
+  }
+  asked[n] = 0;
+}
 static void error_reply(int fd, int code, const char *reason, uint64_t size) {
+  note(code, NULL);
   char response[320], range[96] = "";
   if (code == 416) snprintf(range, sizeof(range), "Content-Range: bytes */%" PRIu64 "\r\n", size);
   int n = snprintf(response, sizeof(response), "HTTP/1.1 %d %s\r\nContent-Length: 0\r\n%sCache-Control: no-store\r\nConnection: close\r\n\r\n", code, reason, range);
@@ -51,7 +69,9 @@ static int read_request(int fd, char buffer[HTTP_REQUEST_MAX + 1]) {
 }
 void bfps_http_serve(int fd) {
   char request[HTTP_REQUEST_MAX + 1];
+  asked[0] = 0;
   int rc = read_request(fd, request);
+  if (!rc || rc == -EINVAL) remember(request);
   if (rc) { error_reply(fd, rc == -E2BIG ? 431 : 400, "Bad Request", 0); return; }
   char *line_end = strstr(request, "\r\n");
   if (!line_end) { error_reply(fd, 400, "Bad Request", 0); return; }
@@ -100,6 +120,7 @@ void bfps_http_serve(int fd) {
   }
   bfpilot_pkg_source_range_t selected;
   if (head || if_range || (range && (strncmp(range, "bytes=", 6) || strchr(range, ',')))) range = NULL;
+  note(0, range);
   rc = bfps_range_parse(range, handle.stamp.size, &selected);
   if (rc) { error_reply(fd, 416, "Range Not Satisfiable", handle.stamp.size); bfps_store_release(&handle); return; }
   bfps_stream_t stream;

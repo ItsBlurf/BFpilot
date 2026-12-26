@@ -3,6 +3,8 @@
 #include "pkg_source_store.h"
 #include "diag.h"
 #include "kernel_guard.h"
+#include "log_limit.h"
+#include "paths.h"
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
 #include "path_ops.h"
 #include "pkg_source_stream.h"
@@ -27,13 +29,26 @@
 #ifndef BFPILOT_PKG_SOURCE_GUARD_PATH
 #define BFPILOT_PKG_SOURCE_GUARD_PATH "/system_tmp/bfpilot-pkg-source.lock"
 #endif
+#ifndef BFPILOT_PKG_SOURCE_LOG
+#define BFPILOT_PKG_SOURCE_LOG BFPILOT_DATA_DIR "/pkg-source.log"
+#endif
 static pthread_mutex_t admission = PTHREAD_MUTEX_INITIALIZER;
 static unsigned active_http, active_control;
 static int stopping;
 /* Do not link the main process's web/logging globals into this small service. */
 void bfpilot_log(const char *format, ...) {
+  char line[512];
+  int n = snprintf(line, sizeof(line), "%lld ", (long long)time(NULL));
   va_list args; va_start(args, format);
-  vfprintf(stderr, format, args); fputc('\n', stderr); va_end(args);
+  int m = vsnprintf(line + n, sizeof(line) - (size_t)n - 1, format, args); va_end(args);
+  if (m < 0) return;
+  n += m < (int)sizeof(line) - n - 1 ? m : (int)sizeof(line) - n - 2;
+  line[n++] = '\n';
+  int fd = open(BFPILOT_PKG_SOURCE_LOG, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, 0600);
+  if (fd < 0) return;
+  bfpilot_log_limit(fd, BFPILOT_PKG_SOURCE_LOG);
+  (void)!write(fd, line, (size_t)n);
+  close(fd);
 }
 static void send_error(int fd, int rc) {
   unsigned char encoded[4]; bfps_put32(encoded, (uint32_t)(int32_t)rc);
@@ -48,7 +63,7 @@ static void control_serve(int fd) {
     (void)bfps_send_frame(fd, BFPS_PONG, BFPILOT_PKG_SOURCE_VERSION, sizeof(BFPILOT_PKG_SOURCE_VERSION) - 1);
   } else if (type == BFPS_CAPS && !size) {
     unsigned char flags[4];
-    uint32_t capabilities = 0;
+    uint32_t capabilities = BFPILOT_PKG_SOURCE_NATIVE_CAPABILITY;
 #ifdef BFPILOT_ENABLE_NET_READ
     capabilities |= BFPILOT_PKG_SOURCE_NET_CAPABILITY;
 #endif
@@ -76,6 +91,7 @@ static void control_serve(int fd) {
     }
 #endif
     if (!rc) rc = bfps_store_register(path, &stamp, token);
+    if (!rc) bfps_http_list_requests();
     if (rc) send_error(fd, rc);
     else (void)bfps_send_frame(fd, BFPS_REGISTERED, token, 32);
     /* If reply delivery fails the committed capability is retained. */
