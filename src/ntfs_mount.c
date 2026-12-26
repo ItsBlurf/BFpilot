@@ -741,7 +741,7 @@ int bfpilot_ntfs_enable_writes(const char *root) {
     int rc = match_generation(root);
     if (!rc && (!same_selection() || !bfpilot_ntfs_drive_path(opened_path))) rc = -ESTALE;
     if (!rc && drive_in_use()) rc = -EBUSY;
-    if (!rc) rc = check_package_sources(root);
+    if (!rc && (rc = check_package_sources(root)) == -EBUSY) rc = -ETXTBSY;
     if (!rc) {
         forget_all();
         uint32_t stage = 0;

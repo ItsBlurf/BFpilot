@@ -405,6 +405,8 @@ static int volume_request(const http_request_t *req) {
         bfpilot_log("ntfs: enable writes rc=%d", rc);
         if (rc == -EBUSY)
             return route_error(req, 409, "Close WFM and finish any active transfers before enabling NTFS writes.");
+        if (rc == -ETXTBSY)
+            return route_error(req, 409, "A package was installed from this drive and the PS5 may still read it. Writing stays off until 24 hours after the last read.");
         if (rc == -ESTALE || rc == -EINVAL)
             return route_error(req, 409, "Open this NTFS drive again before enabling writes.");
         if (rc) return route_error(req, 409, "This drive cannot be safely opened for writing. Check it on a PC.");

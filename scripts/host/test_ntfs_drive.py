@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 BIN, REPO = sys.argv[1:3]
 BASE = "http://127.0.0.1:5905"
@@ -160,6 +162,22 @@ def drive_writes(dev, image, slot, sector, start, size, previous):
     registry = os.path.join(fix, "data/BFpilot/pkg-sources")
     os.makedirs(registry, exist_ok=True)
     os.chmod(registry, 0o777)
+    # A package installed from this drive keeps it read-only, with the real reason.
+    source = (old + "/Game.pkg").encode()
+    header = bytearray(0x440)
+    header[:4], header[0x40:0x64] = b"\x7fCNT", b"EP0000-PPSA99991_00-OWNEDPKGTEST0000"
+    header[0x430:0x438] = struct.pack(">Q", 8192)
+    token = "0123456789abcdef0123456789abcdef"
+    body = struct.pack(">QQQII", 8192, 12, 123, 0, len(source)) + header + source
+    for age, blocked in ((60, True), (25 * 3600, False)):
+        data = b"BFSRC1\0\0" + struct.pack(">QI", int(time.time()) - age, len(body)) + token.encode() + body
+        with open(os.path.join(registry, token + ".src"), "wb") as f:
+            f.write(data + struct.pack(">I", zlib.crc32(data)))
+        if blocked:
+            status, j = call(VOLUME, b"", enableWrites=old)
+            require(status == 409 and "installed from this drive" in j["error"] and not call(VOLUME)[1]["writable"],
+                    f"{sector}: package source must block writing {status} {j}")
+            check(True, f"{sector}: a package installed from the drive blocks writing and says why")
     status, j = call(VOLUME, b"", enableWrites=old)
     require(status == 200 and j["selected"] and j["path"] == dev and j["writable"],
             f"{sector}: explicit write opt-in {status} {j}")

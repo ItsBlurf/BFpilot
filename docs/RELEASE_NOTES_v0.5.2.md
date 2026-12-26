@@ -2,7 +2,7 @@
 
 **Tested on PS5 firmware 11.6** · [Changes since 0.5.1](https://github.com/ItsBlurf/BFpilot/compare/v0.5.1...v0.5.2)
 
-This update installs packages straight from your network, protects your files in
+This update installs packages straight from your network and NTFS drives, protects your files in
 several rare situations, adds startup support for newer PS5 firmware and updates
 the archive and SMB libraries with important security fixes.
 
@@ -60,8 +60,9 @@ Nobody has confirmed it on these versions yet. If you try it, please
 
 ### Packages
 
-- **Install straight from SMB, FTP and WebDAV.** PS5 packages on a network share were
-  always rejected before. The same fix covers packages on NTFS drives.
+- **Install straight from SMB, FTP, WebDAV and NTFS USB drives.** PS5 packages
+  there were always rejected before. After an install from an NTFS drive, writing to
+  that drive stays off for 24 hours because the PS5 may still read it.
   If a network install fails right after updating, restart the PS5 once.
 - A damaged install queue no longer blocks every later installation. BFpilot
   sets the old one aside and starts a new one. If an installation was running,
@@ -93,15 +94,16 @@ Nobody has confirmed it on these versions yet. If you try it, please
 
 On my PS5 with firmware 11.6 I tested uploads, resume, copies, moves, permissions,
 24 archive types, damaged archives, SMB, FTP and WebDAV, installing packages from the
-console and from the network, a queue of five packages, payloads, settings and
-fullscreen on the TV. A 25-minute run of random
+console, the network and an NTFS USB drive, writing to that drive, a queue of five
+packages, payloads, settings and fullscreen on the TV. A 25-minute run of random
 file operations, checked as it went, lost nothing and used no extra memory.
 
 On a PC, more than 240,000 random file operations with sudden kills, full drives and
 simulated disk errors ran without losing a file.
 
-Not tested on a console yet: firmware 14.23, 14.40 and 14.42. If you use one of them,
-please report whether BFpilot starts. Keep backups of important files.
+Not tested on a console yet: firmware 14.23, 14.40 and 14.42, exFAT USB drives with
+this version, and switching the PS5 off during an extraction (only simulated on a PC).
+If you use one of these firmwares, please report whether BFpilot starts. Keep backups of important files.
 
 ## Thanks
 

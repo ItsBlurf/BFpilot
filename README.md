@@ -88,7 +88,8 @@ This only filters the list. Searching by name still finds them.
 **NTFS opens read-only.** To write to a supported drive for one session, back
 up important files and close WFM and any other tools using the drive. Turn on
 **Storage** under **Settings → Features**, then choose **Storage → Overview → Enable writing**.
-Check the drive name before confirming.
+Check the drive name before confirming. After installing a package from the
+drive, writing stays off for 24 hours because the PS5 may still read it.
 
 Finish all transfers, clear your selection in Files and choose **Close NTFS volume**
 (under **More** if needed) before unplugging the drive or using another tool.

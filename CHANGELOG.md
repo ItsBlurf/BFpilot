@@ -15,7 +15,8 @@
   or very long names no longer hide a folder on SMB, FTP, WebDAV or NTFS.
 - Keep saved connections, drives and NTFS writing after a recursive 777.
   Refuse a damaged NTFS MFT bitmap.
-- Say plainly where archives can be extracted.
+- Say plainly where archives can be extracted, and why an NTFS drive stays
+  read-only after a package was installed from it.
 - Update the archive engine to 7-Zip 26.06 (CVE-2026-125742) and libsmb2 to 6.3
   with five later memory fixes.
 - Refuse to write to a USB or extended drive that is not connected, and to
