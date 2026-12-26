@@ -3,8 +3,8 @@
 **Pre-release · Tested on PS5 firmware 11.6** · [Changes since 0.5.1](https://github.com/ItsBlurf/BFpilot/compare/v0.5.1...v0.5.2-beta.1)
 
 This beta adds startup support for newer PS5 firmware, protects your files in
-several rare situations and updates the archive and SMB libraries with their
-latest security fixes. If you prefer a stable release, stay on
+several rare situations and updates the archive and SMB libraries with
+important security fixes. If you prefer a stable release, stay on
 [0.5.1](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.1).
 
 Download **`bfpilot.elf`** from **Assets** below. It's the only file you need.
