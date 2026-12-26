@@ -153,7 +153,7 @@ int bfps_store_init(void) {
     return -errno;
   if (opened.st_dev != st.st_dev || opened.st_ino != st.st_ino)
     return -ESTALE;
-  int duplicate = dup(directory);
+  int duplicate = bfpilot_fs_dup(directory);
   if (duplicate < 0)
     return -errno;
   DIR *dir = fdopendir(duplicate);

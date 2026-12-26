@@ -82,6 +82,9 @@ int main(void) {
 
   assert(bfpilot_net_record_remove(record.id) == 0);
   assert(bfpilot_net_record_get(record.id, &loaded) == -ENOENT);
+  assert(bfpilot_net_record_remove(record.id) == -ENOENT);
+  /* Asking for a deleted connection must not close a file of someone else. */
+  assert(fstat(0, &st) == 0 && fstat(1, &st) == 0 && fstat(2, &st) == 0);
   assert(rmdir(BFPILOT_NET_DIR) == 0);
   bfpilot_net_record_clear(&record);
   bfpilot_net_record_clear(&update);

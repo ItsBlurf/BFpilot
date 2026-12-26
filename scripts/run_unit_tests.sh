@@ -31,6 +31,8 @@ if [[ $(id -u) == 0 ]]; then bash scripts/test_archive_restart.sh; fi
 gcc $flags -fsanitize=address,undefined scripts/test_pkg_source_http.c -o "$t/source-http"
 "$t/source-http"
 
+bash scripts/test_sdk_errors.sh
+
 # The browser needs a durable receipt before sending even a small file.
 gcc $flags -DBFPILOT_HOST_BUILD=1 -Iscripts/host/shim -ffunction-sections -fdata-sections \
   -fsanitize=address,undefined scripts/test_upload_recovery.c src/fs_at.c src/path_ops.c \

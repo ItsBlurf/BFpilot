@@ -151,7 +151,7 @@ PY
 sha=third_party/unrar-ps5/lzma2601/C/Sha256.c
 cc -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie \
     -ffunction-sections -fdata-sections -Isrc scripts/test_ntfs_image.c src/ntfs_image.c \
-    src/ntfs_partitions.c "$sha" "$archive" -Wl,--gc-sections -o "$fixture/test"
+    src/fs_at.c src/ntfs_partitions.c "$sha" "$archive" -Wl,--gc-sections -o "$fixture/test"
 (
     cd -- "$fixture"
     sha256sum raw-512.img raw-4096.img mbr.img gpt.img dirty.img ebr*.img > before.sha256
@@ -254,7 +254,7 @@ ntfsls -p / "$fixture/text.img" | grep -q '^\.bfpilot-upload' && { echo "staged 
 echo "PASS NTFS-3G reads the editor and imported files and sees no leftovers"
 
 cc "${flags[@]}" -no-pie scripts/test_ntfs_writer.c src/ntfs_image.c src/ntfs_partitions.c \
-    "$sha" "$archive" -Wl,--gc-sections -o "$fixture/writer"
+    src/fs_at.c "$sha" "$archive" -Wl,--gc-sections -o "$fixture/writer"
 for kind in writable hibernated failed-flush guarded files; do
     cp --reflink=auto "$fixture/raw-512.img" "$fixture/$kind.img"
 done

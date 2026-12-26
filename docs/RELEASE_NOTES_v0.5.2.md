@@ -14,9 +14,13 @@ BFpilot keeps your saved settings.
 
 BFpilot 0.5.1 cannot start on firmware **14.23, 14.40 and 14.42**. 0.5.2 is built
 with a newer PS5 payload SDK that knows these versions. You still need a
-working jailbreak and ELF loader for your firmware.
+working jailbreak with an ELF loader made for your exact firmware. The published
+elfldr 0.28 does not include these three versions, so use the loader of your jailbreak.
 
-Nobody has confirmed it on these versions yet. If you try it, please
+On a PC, I ran the first startup steps of the finished file for versions from 1.00 to 14.42.
+It recognizes all of them and gets past the point where 0.5.1 stops, which is what a
+[user on 14.42](https://github.com/BreadJS/elnino/issues/74) saw. This does not test the features after startup.
+Nobody has confirmed 0.5.2 on a real 14.x console yet. If you try it, please
 [tell me](https://github.com/ItsBlurf/BFpilot/issues/new/choose) your firmware and whether BFpilot starts.
 
 ## What changed since 0.5.1
@@ -35,6 +39,7 @@ Nobody has confirmed it on these versions yet. If you try it, please
 - Saved connections, the list of drives and NTFS writing keep working after a
   recursive `777` on the data folder.
 - Fixed a case where a damaged NTFS drive ended BFpilot.
+- Opening a network connection that was removed can no longer disturb another running file job.
 - Moving a folder onto itself through `/data` and `/user/data` is refused.
 
 ### Files
@@ -118,6 +123,8 @@ If you use one of these firmwares, please report whether BFpilot starts. Keep ba
   [firmware 14.42 support](https://github.com/ItsBlurf/BFpilot/pull/34) to BFpilot.
 - **Echo Stretch** added 14.23, 14.40 and 14.42 to the
   [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) by **John Törnblom** and contributors.
+- [fernandesyuri33](https://github.com/fernandesyuri33) described how some
+  [SDK functions hide errors](https://github.com/ps5-payload-dev/sdk/issues/97), which led to a fix here.
 - **Igor Pavlov** for [7-Zip](https://www.7-zip.org/), and **Ronnie Sahlberg** and contributors
   for [libsmb2](https://github.com/sahlberg/libsmb2).
 

@@ -87,6 +87,42 @@ for elf in "${file}" build/internal/*.elf; do
   }
 done
 
+# The SDK's own copies of some file functions return the error number itself
+# and leave errno alone, so a failure looks like success or like an open file.
+# Use the bfpilot_fs_* functions in src/fs_at.c for those. umask cannot fail,
+# and posix_fallocate and posix_fadvise return the error number by definition.
+"${PYTHON:-python3}" - "${file}" build/internal/*.elf <<'PY'
+import re, struct, sys
+allowed = {60: 'umask', 530: 'posix_fallocate', 531: 'posix_fadvise'}
+stub = re.compile(rb'\x48\xc7\xc0(....)\x49\x89\xca\x0f\x05\xc3', re.S)
+def called(data):
+    # The linker keeps some copies that nothing calls. Look for real calls.
+    table, count = struct.unpack_from('<Q', data, 32)[0], struct.unpack_from('<H', data, 56)[0]
+    for i in range(count):
+        kind, flags, start, _, _, size = struct.unpack_from('<IIQQQQ', data, table + 56 * i)
+        if kind != 1 or not flags & 1: continue
+        code = data[start:start + size]
+        copies = {m.start(): int.from_bytes(m[1], 'little') for m in stub.finditer(code)}
+        for m in re.finditer(rb'(?=[\xe8\xe9](....))', code, re.S):
+            target = m.start() + 5 + struct.unpack('<i', m[1])[0]
+            if target in copies: yield copies[target]
+        # An address kept in a register: lea reg, [rip + offset]
+        for m in re.finditer(rb'(?=[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d](....))', code, re.S):
+            target = m.start() + 7 + struct.unpack('<i', m[1])[0]
+            if target in copies: yield copies[target]
+for name in sys.argv[1:]:
+    numbers = set(called(open(name, 'rb').read()))
+    if 60 not in numbers and name == sys.argv[1]:
+        sys.exit('inspect-imports: umask is always called, so this check no longer finds the SDK copies')
+    if numbers - allowed.keys():
+        sys.exit(f'inspect-imports: {name} uses SDK functions that hide errors, system calls {sorted(numbers - allowed.keys())}')
+PY
+
+if grep -nE '\b__syscall\(' src/*.c src/*.h src/*.inc src/*.cpp src/*.hpp; then
+  echo "inspect-imports: __syscall hides errors too, use bfpilot_syscall" >&2
+  exit 1
+fi
+
 # The helpers are embedded packed: check each one before packing, and that the
 # release really contains the packed bytes.
 require_helper_string() {

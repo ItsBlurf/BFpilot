@@ -19,6 +19,12 @@ int bfpilot_fs_linkat(int old_dir, const char *old_path,
                      int new_dir, const char *new_path, int flags);
 ssize_t bfpilot_fs_readlinkat(int dir, const char *path, char *buf, size_t size);
 int bfpilot_fs_symlinkat(const char *target, int dir, const char *path);
+int bfpilot_fs_dup(int fd);
+#ifdef __PROSPERO__
+/* A system call that returns -1 and sets errno when it fails. */
+long bfpilot_syscall(long number, long a, long b, long c, long d, long e);
+#endif
+int bfpilot_fs_futimens(int fd, const struct timespec times[2]);
 #ifdef __cplusplus
 }
 #endif

@@ -182,7 +182,7 @@ static int open_absolute(const char *path) {
 static int parent_fd(int root, const char *relative, uint64_t dev, int create) {
   if (root < 0)
     return -ENOENT;
-  int fd = dup(root);
+  int fd = bfpilot_fs_dup(root);
   if (fd < 0)
     return -errno;
   const char *p = relative, *slash;

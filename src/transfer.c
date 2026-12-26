@@ -5781,7 +5781,11 @@ transfer_text_create_request(const http_request_t *req,
       if(fsync(fd) != 0) rc = -1;
       if(close(fd) != 0 && rc == 0) rc = -1;
       fd = -1;
-      if(rc != 0) (void)unlinkat(dir_fd, name, 0);
+      if(rc != 0) {
+        int failure = errno;
+        (void)bfpilot_fs_unlinkat(dir_fd, name, 0);
+        errno = failure;
+      }
     }
     pthread_mutex_unlock(&g_text_lock);
   }

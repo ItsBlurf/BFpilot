@@ -1,4 +1,5 @@
 #include "net_records.h"
+#include "fs_at.h"
 #include "path_ops.h"
 
 #include <dirent.h>
@@ -153,7 +154,7 @@ static int write_full(int fd, const void *data, size_t length) {
 static int record_read(int directory, const char *id, bfpilot_net_record_t *out) {
   char name[25];
   record_name(id, name);
-  int fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  int fd = bfpilot_fs_openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
   if (fd < 0)
     return -errno;
   net_record_disk_t disk;
@@ -194,7 +195,7 @@ int bfpilot_net_record_get(const char *id, bfpilot_net_record_t *out) {
 }
 
 static int record_walk(int directory, int (*each)(const char *, void *), void *context) {
-  int reader = dup(directory);
+  int reader = bfpilot_fs_dup(directory);
   if (reader < 0)
     return -errno;
   DIR *dir = fdopendir(reader);
@@ -287,7 +288,7 @@ static int record_write(int directory, const bfpilot_net_record_t *record) {
   if (rc)
     return rc;
   snprintf(temporary, sizeof(temporary), "%s.%s.tmp", name, suffix);
-  int fd = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  int fd = bfpilot_fs_openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
   if (fd < 0)
     return -errno;
   net_record_disk_t disk;
@@ -299,10 +300,10 @@ static int record_write(int directory, const bfpilot_net_record_t *record) {
     rc = -errno;
   if (close(fd) && !rc)
     rc = -errno;
-  if (!rc && renameat(directory, temporary, directory, name))
+  if (!rc && bfpilot_fs_renameat(directory, temporary, directory, name))
     rc = -errno;
   if (rc)
-    (void)unlinkat(directory, temporary, 0);
+    (void)bfpilot_fs_unlinkat(directory, temporary, 0);
   return rc;
 }
 
@@ -345,7 +346,7 @@ int bfpilot_net_record_save(bfpilot_net_record_t *record, int keep_password) {
       char name[25];
       struct stat st;
       record_name(record->id, name);
-      rc = fstatat(directory, name, &st, AT_SYMLINK_NOFOLLOW) == 0 ? -EEXIST :
+      rc = bfpilot_fs_fstatat(directory, name, &st, AT_SYMLINK_NOFOLLOW) == 0 ? -EEXIST :
            errno == ENOENT ? 0 : -errno;
     }
   }
@@ -366,7 +367,7 @@ int bfpilot_net_record_remove(const char *id) {
   char name[25];
   record_name(id, name);
   pthread_mutex_lock(&records_lock);
-  int rc = unlinkat(directory, name, 0) ? -errno : 0;
+  int rc = bfpilot_fs_unlinkat(directory, name, 0) ? -errno : 0;
   pthread_mutex_unlock(&records_lock);
   if (close(directory) && !rc)
     rc = -errno;

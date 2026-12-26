@@ -1,4 +1,5 @@
 #include "ntfs_image.h"
+#include "fs_at.h"
 #include "ntfs_partitions.h"
 #include "../third_party/unrar-ps5/lzma2601/C/Sha256.h"
 
@@ -414,7 +415,7 @@ static int advance_identity(struct bfpilot_ntfs_image *writer, const struct stat
     struct timespec times[2] = {{0, UTIME_OMIT}, before->st_mtim};
     times[1].tv_sec += 1;
     times[1].tv_nsec = 0;
-    if (refuse_times || futimens(writer->fd, times)) {
+    if (refuse_times || bfpilot_fs_futimens(writer->fd, times)) {
         if (!refuse_times && (errno == EIO || errno == ESTALE || errno == EBADF || errno == EFAULT))
             return -errno;
         int rc = rewrite_after(writer, before);

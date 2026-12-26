@@ -27,6 +27,10 @@
   archive queue records.
 - Ignore a damaged upload record instead of refusing every upload. Remove
   unfinished copies from before a restart.
+- Read errors correctly in saved connections, the cache, archive merging,
+  the package source, exFAT USB copies and fullscreen. The SDK's own `openat`, `dup` and `unlinkat` return the
+  error number, so a missing connection could close a file of another job.
+  The release check now refuses them (SDK issue 97 by fernandesyuri33).
 - Refuse to move an item onto itself through `/data` and `/user/data`.
 - Keep running when the PC that sent the payload stops reading its output.
 - Extract renamed `.tar.gz` files, `.Z`, `.taz`, `.tpz` and `.tar.lzma` in one step.

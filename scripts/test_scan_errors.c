@@ -74,6 +74,7 @@ static int test_remove(int fd, const char *name, int flags) {
 #define bfpilot_fs_fstatat test_stat
 #define fstatat test_stat
 #define unlinkat test_remove
+#define bfpilot_fs_unlinkat test_remove
 #include "../src/search.c"
 #include "../src/fs.c"
 #include "../src/packages.c"

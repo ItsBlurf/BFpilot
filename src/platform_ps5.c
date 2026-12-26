@@ -30,6 +30,7 @@
 #include <ps5/mdbg.h>
 
 #include "diag.h"
+#include "fs_at.h"
 #include "kernel_guard.h"
 #include "pkg_worker_client.h"
 
@@ -176,8 +177,7 @@ int bfpilot_platform_menu_read(int pid, uint64_t address, void *out, size_t size
 #define STOP_WAIT_MS 2000
 
 static int debugger(int request, int pid, void *address, int data) {
-  errno = 0;
-  return __syscall(SYS_ptrace, request, pid, address, data) ? -(errno ? errno : EIO) : 0;
+  return bfpilot_syscall(SYS_ptrace, request, pid, (long)(uintptr_t)address, data, 0) ? -errno : 0;
 }
 
 static int debugger_copy(int op, int pid, uint64_t address, void *data, size_t size) {

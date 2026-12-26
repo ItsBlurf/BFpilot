@@ -44,7 +44,8 @@ original licenses and notices.
 - **John Törnblom and contributors** maintain the
   [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk/tree/dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0),
   used here at commit `dfcd88c`, six commits after 0.50. **Echo Stretch** added
-  its support for firmware 14.23, 14.40 and 14.42.
+  its support for firmware 14.23, 14.40 and 14.42. **fernandesyuri33** described
+  how some of its functions hide errors in [issue 97](https://github.com/ps5-payload-dev/sdk/issues/97).
   The build links SDK startup code and runtime routines. See the
   [GPLv3](third_party/ps5-payload-sdk/LICENSE) or later and the individual
   file terms, including BSD notices for FreeBSD code. The SDK builds its C++

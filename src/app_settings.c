@@ -21,6 +21,7 @@
 
 #include "diag.h"
 #include "extras_util.h"
+#include "fs_at.h"
 #include "fs_errors.h"
 #include "notify.h"
 #include "paths.h"
@@ -182,13 +183,13 @@ static int cache_folder(const char *path, int remove, uint64_t *bytes, int *fail
     if(!e) { rc = -errno; break; }
     if(seen >= 10000) { rc = -E2BIG; break; }
     struct stat st;
-    if(fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW)) {
+    if(bfpilot_fs_fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW)) {
       if(bfpilot_fs_fatal(errno)) { rc = -errno; break; }
       if(errno != ENOENT) ++*failed;
       continue;
     }
     if(!S_ISREG(st.st_mode)) continue;
-    if(remove && unlinkat(fd, e->d_name, 0)) {
+    if(remove && bfpilot_fs_unlinkat(fd, e->d_name, 0)) {
       if(bfpilot_fs_fatal(errno)) { rc = -errno; break; }
       if(errno != ENOENT) ++*failed;
     } else *bytes += (uint64_t)st.st_size;

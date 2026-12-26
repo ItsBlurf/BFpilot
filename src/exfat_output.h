@@ -44,7 +44,7 @@ static inline void exfat_output_init(struct exfat_output *s, const char *path, u
 static inline int exfat_output_supported(int fd) {
 #ifdef __PROSPERO__
   struct statfs info = {0};
-  if(__syscall(SYS_fstatfs, fd, &info)) {
+  if(bfpilot_syscall(SYS_fstatfs, fd, (long)(uintptr_t)&info, 0, 0, 0)) {
     if(errno == EIO || errno == ESTALE || errno == EBADF || errno == EFAULT) return -1;
     return 0; /* Missing feature: keep the existing output open. */
   }
