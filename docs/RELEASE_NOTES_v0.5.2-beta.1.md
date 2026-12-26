@@ -47,7 +47,7 @@ Nobody has confirmed it on these versions yet. If you try it, please
 ### Archives
 
 - Updated from 7-Zip 26.03 to **26.06**, which fixes
-  [CVE-2026-125742](https://www.7-zip.org/history.txt) in CAB files and other problems.
+  [CVE-2026-125742](https://www.vulncheck.com/advisories/7-zip-before-26.06-heap-out-of-bounds-write-via-lzx-decoder-in-cab-extraction) in CAB files and other problems.
   RAR files still use rars.
 - A `.tar.gz` or `.tgz` that was renamed after it was made now extracts. So do `.Z` and `.taz`.
 - BFpilot looks inside the file instead of trusting its name. A ZIP saved
@@ -98,7 +98,7 @@ If you try one of these, please report what you see. Keep backups of important f
 
 ## Thanks
 
-- [strongt1me](https://github.com/strongt1me) wrote most of this update: the
+- [strongt1me](https://github.com/strongt1me) wrote a large part of this update: the
   [package helper](https://github.com/ItsBlurf/BFpilot/pull/28),
   [long and damaged archives](https://github.com/ItsBlurf/BFpilot/pull/29),
   [Files navigation](https://github.com/ItsBlurf/BFpilot/pull/30),
@@ -109,6 +109,8 @@ If you try one of these, please report what you see. Keep backups of important f
   [firmware 14.42 support](https://github.com/ItsBlurf/BFpilot/pull/34) to BFpilot.
 - **Echo Stretch** added 14.23, 14.40 and 14.42 to the
   [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk) by **John Törnblom** and contributors.
+- **Igor Pavlov** for [7-Zip](https://www.7-zip.org/), and **Ronnie Sahlberg** and contributors
+  for [libsmb2](https://github.com/sahlberg/libsmb2).
 
 ## Before you start
 

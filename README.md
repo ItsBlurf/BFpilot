@@ -177,7 +177,7 @@ to rebuild it. See [NOTICE.md](NOTICE.md) for the full credits and licenses.
 Thanks to [ItsPLK](https://github.com/itsPLK), [igorwojda](https://github.com/igorwojda/ps5-disk-space-analyzer)
 and [drakmor](https://github.com/drakmor/fan_target) for the projects that inspired the optional features,
 [strongt1me](https://github.com/strongt1me) for translations, SMB, sidebar and Exit improvements
-and most of the fixes in 0.5.2 Beta 1, [eymenhuda](https://github.com/eymenhuda) for firmware 14.42 support,
+and many of the fixes in 0.5.2 Beta 1, [eymenhuda](https://github.com/eymenhuda) for firmware 14.42 support,
 and [oz5hk](https://github.com/oz5hk) for work on RAR cancellation.
 
 ## Support
