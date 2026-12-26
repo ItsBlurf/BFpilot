@@ -341,7 +341,7 @@ impl Writer {
         // Audit allocated MFT records and derive a generation above all live
         // record LSNs, not just the first file selected by a caller.
         let records = mft_data.initialized_size()? / record_span;
-        if records > 1_048_576 || mft_bitmap.data_size()? * 8 < records {
+        if records > 1_048_576 || mft_bitmap.data_size()?.checked_mul(8).ok_or(Error::Overflow)? < records {
             rejection("MFT exceeds the writer audit limit or has an insufficient allocation bitmap");
             return Err(Error::Unsupported);
         }

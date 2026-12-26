@@ -156,6 +156,10 @@ def drive_writes(dev, image, slot, sector, start, size, previous):
                 f"{sector}: wrong or stale drive confirmation {status} {j}")
     check(True, f"{sector}: wrong and stale write confirmations refused")
     confirm_device(dev, image)
+    # Package records opened by a recursive 0777 on /data say nothing about the drive.
+    registry = os.path.join(fix, "data/BFpilot/pkg-sources")
+    os.makedirs(registry, exist_ok=True)
+    os.chmod(registry, 0o777)
     status, j = call(VOLUME, b"", enableWrites=old)
     require(status == 200 and j["selected"] and j["path"] == dev and j["writable"],
             f"{sector}: explicit write opt-in {status} {j}")

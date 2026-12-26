@@ -1181,7 +1181,8 @@ static int remote_require_empty_directory(bfpilot_io_t *endpoint, const char *pa
   if (rc) return rc;
   char name[256];
   struct stat member;
-  int found = bfpilot_io_readdir(directory, name, sizeof(name), &member);
+  int found = bfpilot_io_dir_partial(directory) ? -EPROTO :
+              bfpilot_io_readdir(directory, name, sizeof(name), &member);
   rc = bfpilot_io_closedir(directory);
   return found < 0 ? found : found ? -ENOTEMPTY : rc;
 }
@@ -1969,6 +1970,10 @@ static int remote_copy_run(struct copy_arg *arg) {
   bfpilot_io_end(copy.destination);
   return rc;
 }
+static const char *net_job_error_text(int rc) {
+  return rc == -EPROTO ? "The server sent an incomplete or unreadable folder list. Try the items one at a time." :
+                         strerror(-rc);
+}
 static void *remote_copy_worker(void *context) {
   struct copy_arg *arg = context;
   int rc = remote_copy_run(arg);
@@ -1976,7 +1981,7 @@ static void *remote_copy_worker(void *context) {
     errno = -rc;
   else
     bfpilot_search_mark_stale(arg->is_move ? "network move" : "network copy");
-  job_end(rc, rc ? strerror(-rc) : NULL);
+  job_end(rc, rc ? net_job_error_text(rc) : NULL);
   free(arg);
   return NULL;
 }

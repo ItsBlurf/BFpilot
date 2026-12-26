@@ -13,16 +13,16 @@ int bfps_journal_filename(const char *name) {
     return strlen(name) == 36 && !strcmp(name + 32, ".src") && bfps_token_valid(name, 32);
 }
 
-int bfps_journal_read_at(int directory, const char *name, char token[33],
-                         uint64_t *seen, char *path, size_t capacity,
-                         bfpilot_pkg_source_stamp_t *stamp) {
+static int read_record(int directory, const char *name, mode_t refused, char token[33],
+                       uint64_t *seen, char *path, size_t capacity,
+                       bfpilot_pkg_source_stamp_t *stamp) {
     int fd = bfpilot_fs_openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
     if (fd < 0)
         return -errno;
     struct stat st;
     unsigned char data[BFPS_SOURCE_JOURNAL_MAX];
     int rc = fstat(fd, &st) ? -errno : 0;
-    if (!rc && (!S_ISREG(st.st_mode) || (st.st_mode & 077) || st.st_size < 0 ||
+    if (!rc && (!S_ISREG(st.st_mode) || (st.st_mode & refused) || st.st_size < 0 ||
                 (uint64_t)st.st_size > sizeof(data) || (st.st_uid != geteuid() && st.st_uid != 0)))
         rc = -EBADMSG;
     size_t used = 0;
@@ -43,6 +43,14 @@ int bfps_journal_read_at(int directory, const char *name, char token[33],
     return rc;
 }
 
+int bfps_journal_read_at(int directory, const char *name, char token[33],
+                         uint64_t *seen, char *path, size_t capacity,
+                         bfpilot_pkg_source_stamp_t *stamp) {
+    return read_record(directory, name, 077, token, seen, path, capacity, stamp);
+}
+
+/* This only looks for a reason to refuse a write. Records opened by a recursive
+ * permission change still count, and must not block every NTFS drive. */
 int bfps_journal_check_image(const char *path, const char *root, size_t length) {
     if (!path || !root || !length || length >= BFPILOT_PKG_SOURCE_PATH_SIZE)
         return -EINVAL;
@@ -51,8 +59,7 @@ int bfps_journal_check_image(const char *path, const char *root, size_t length) 
         return errno == ENOENT ? 0 : -errno;
     struct stat st;
     int rc = fstat(fd, &st) ? -errno : 0;
-    if (!rc && (!S_ISDIR(st.st_mode) || (st.st_mode & 077) ||
-                (st.st_uid != geteuid() && st.st_uid != 0)))
+    if (!rc && (!S_ISDIR(st.st_mode) || (st.st_uid != geteuid() && st.st_uid != 0)))
         rc = -EACCES;
     DIR *directory = rc ? NULL : fdopendir(fd);
     if (!directory) {
@@ -78,7 +85,7 @@ int bfps_journal_check_image(const char *path, const char *root, size_t length) 
         char token[33], source[BFPILOT_PKG_SOURCE_PATH_SIZE];
         uint64_t seen;
         bfpilot_pkg_source_stamp_t stamp;
-        rc = bfps_journal_read_at(fd, item->d_name, token, &seen, source, sizeof(source), &stamp);
+        rc = read_record(fd, item->d_name, 0, token, &seen, source, sizeof(source), &stamp);
         if (rc == -ENOENT)
             continue;
         if (rc)

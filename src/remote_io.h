@@ -110,6 +110,8 @@ int bfpilot_io_rename(bfpilot_io_t *, const char *, const char *, int replace);
 int bfpilot_io_opendir(bfpilot_io_t *, const char *, bfpilot_io_dir_t **);
 /* 1 for a child, 0 for end, negative errno for failure. Never returns . or ...
  */
+/* The server left something out of this list (see bfpilot_net_list_partial). */
+int bfpilot_io_dir_partial(const bfpilot_io_dir_t *);
 int bfpilot_io_readdir(bfpilot_io_dir_t *, char *name, size_t, struct stat *);
 int bfpilot_io_closedir(bfpilot_io_dir_t *);
 int bfpilot_io_walk(bfpilot_io_t *, const char *root, int postorder,

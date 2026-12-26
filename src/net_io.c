@@ -35,6 +35,7 @@ struct bfpilot_net {
   int ftp_typed_walk, ftp_relay;
   long login; /* the login the WebDAV server asked for, or 0 while unknown */
   time_t read_modified; /* Last-Modified of the latest WebDAV read, or 0 */
+  int list_partial; /* the latest listing held an item that could not be used */
 };
 
 struct body {
@@ -353,8 +354,11 @@ struct listing {
 
 static int emit_entry(const struct listing *list, const char *name,
                       int dir, uint64_t size, time_t modified) {
-  if (!valid_name(name))
-    return -EPROTO;
+  /* One name that cannot be used must not hide the rest of the folder. */
+  if (!valid_name(name)) {
+    list->net->list_partial = 1;
+    return 0;
+  }
   char child[NET_PATH_MAX];
   const char *separator = list->path[strlen(list->path) - 1] == '/' ? "" : "/";
   int n = snprintf(child, sizeof(child), "%s%s%s", list->path, separator, name);
@@ -626,21 +630,25 @@ static int strong_etag(const char *value) {
 static int dav_entry(const struct listing *list, const char *requested,
                      const char *href, const struct dav_props *properties,
                      struct stat *direct) {
-  if (!properties->success || !href[0])
+  if (!properties->success || !href[0]) {
+    list->net->list_partial = 1;
     return 0;
+  }
   /* DAV permits an absolute URI or a path. Keep the configured origin fixed. */
   size_t origin_size = strlen(list->net->origin);
   if (!strncmp(href, list->net->origin, origin_size) && href[origin_size] == '/')
     href += origin_size;
-  if (*href != '/' || strchr(href, '?') || strchr(href, '#'))
+  if (*href != '/' || strchr(href, '?') || strchr(href, '#')) {
+    list->net->list_partial = 1;
     return 0;
+  }
   int path_size = 0;
   char *path = curl_easy_unescape(list->net->session, href, 0, &path_size);
   if (!path)
     return -ENOMEM;
   int rc = 0;
   if ((size_t)path_size != strlen(path) || !valid_path(path)) {
-    rc = -EPROTO;
+    list->net->list_partial = 1;
   } else {
     if (path_size > 1 && path[path_size - 1] == '/')
       path[--path_size] = 0;
@@ -879,7 +887,12 @@ int bfpilot_net_list(bfpilot_net_t *net, const char *path,
     .net = net, .path = *path ? path : "/", .entry = entry, .context = context,
     .ftp_tree_entries = net->ftp_typed_walk,
   };
+  net->list_partial = 0;
   return listing_request(&list, NULL);
+}
+
+int bfpilot_net_list_partial(const bfpilot_net_t *net) {
+  return net && net->list_partial;
 }
 
 struct stat_search {
@@ -1162,6 +1175,9 @@ int bfpilot_net_download(bfpilot_net_t *net, const char *path, const struct stat
   SETOPT(CURLOPT_LOW_SPEED_TIME, 45L);
   long status;
   rc = perform(net, &status);
+  /* The text of a server error is not a changed file. */
+  if (net->protocol == BFPILOT_NET_WEBDAV && status >= 400 && download.error != -ECANCELED)
+    return rc ? rc : -EIO;
   if (download.error) return download.error;
   if (rc) return rc;
   if (download.remaining) return -ESTALE; /* shorter than listed */

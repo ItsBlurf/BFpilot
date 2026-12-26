@@ -74,6 +74,10 @@ static int joined(char *out, size_t capacity, const char *parent,
   memcpy(out + left, name, right + 1);
   return 0;
 }
+static int open_complete(bfpilot_io_t *endpoint, const char *path, bfpilot_io_dir_t **out) {
+  int rc = bfpilot_io_opendir(endpoint, path, out);
+  return !rc && bfpilot_io_dir_partial(*out) ? -EPROTO : rc;
+}
 int bfpilot_io_walk(bfpilot_io_t *endpoint, const char *root, int postorder,
                     int (*entry)(const char *, const char *,
                                  const struct stat *, void *),
@@ -102,7 +106,7 @@ int bfpilot_io_walk(bfpilot_io_t *endpoint, const char *root, int postorder,
   if (!rc && !postorder)
     rc = entry(root, "", &first, context);
   if (!rc)
-    rc = bfpilot_io_opendir(endpoint, root, &frames[0].directory);
+    rc = open_complete(endpoint, root, &frames[0].directory);
   while (!rc) {
     if (cancelled && cancelled(context)) {
       rc = -ECANCELED;
@@ -151,7 +155,7 @@ int bfpilot_io_walk(bfpilot_io_t *endpoint, const char *root, int postorder,
       if (!rc && !postorder)
         rc = entry(child->path, child->relative, &st, context);
       if (!rc)
-        rc = bfpilot_io_opendir(endpoint, child->path, &child->directory);
+        rc = open_complete(endpoint, child->path, &child->directory);
       if (!rc)
         depth++;
     } else

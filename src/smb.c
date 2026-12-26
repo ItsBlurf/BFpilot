@@ -203,6 +203,8 @@ static int connect_record(const char *id,const char *share,bfpilot_smb_session_t
  if(!rc){scrub(&record,sizeof(record));*out=session;return 0;}
  pthread_mutex_lock(&context_lock);smb2_destroy_context(s);context_count--;pthread_mutex_unlock(&context_lock);
  session->smb=NULL;
+ /* A server that does not answer is no reason to try another login. */
+ if(rc==-ETIMEDOUT||rc==-EHOSTUNREACH)break;
  }
  scrub(&record,sizeof(record));free(session);return rc;
 }
@@ -237,10 +239,12 @@ static int record_entry(const bfpilot_smb_record_t *record,void *context){
 int bfpilot_smb_list(const char *path,int (*entry)(const bfpilot_smb_entry_t *,void *),void *context){
  char id[24],share[256],relative[1024];int rc=split_path(path,id,share,relative);if(rc)return rc;
  if(!id[0]){struct root_entries root={entry,context};return bfpilot_smb_records(record_entry,&root);}
+ /* Ends after the session: closing it answers requests that are still open. */
+ struct enumeration result={.entry=entry,.context=context};
  bfpilot_smb_session_t *session=NULL;rc=connect_record(id,share[0]?share:"IPC$",&session);if(rc)return rc;
  struct smb2_context *s=session->smb;
  if(!share[0]){
-  struct enumeration result={.entry=entry,.context=context};rc=smb2_share_enum_async(s,SHARE_INFO_1,shares_done,&result);
+  rc=smb2_share_enum_async(s,SHARE_INFO_1,shares_done,&result);
   for(unsigned i=0;!rc&&!result.done&&i<120;i++){
    struct pollfd ready={smb2_get_fd(s),smb2_which_events(s),0};
    if(poll(&ready,1,100)<0){if(errno==EINTR)continue;rc=-errno;break;}
@@ -251,7 +255,9 @@ int bfpilot_smb_list(const char *path,int (*entry)(const bfpilot_smb_entry_t *,v
   else {struct smb2dirent *child;unsigned count=0;
    while(!rc&&(child=smb2_readdir(s,dir))){
     if(!strcmp(child->name,".")||!strcmp(child->name,".."))continue;
-    if(++count>100000||!text_valid(child->name,256,0)||strpbrk(child->name,"/\\")){rc=-E2BIG;break;}
+    if(++count>100000){rc=-E2BIG;break;}
+    /* 255 characters can take 765 bytes. An unusable name must not hide the rest. */
+    if(!text_valid(child->name,1024,0)||strpbrk(child->name,"/\\"))continue;
     bfpilot_smb_entry_t item={.name=child->name,.size=child->st.smb2_size,.mtime=child->st.smb2_mtime,.inode=child->st.smb2_ino,.directory=child->st.smb2_type==SMB2_TYPE_DIRECTORY,.link=child->st.smb2_type==SMB2_TYPE_LINK};
     rc=entry(&item,context);
    }smb2_closedir(s,dir);

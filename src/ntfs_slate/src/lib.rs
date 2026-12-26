@@ -257,7 +257,12 @@ fn index_item(
     }
     let mut used = 0;
     for ch in decode_utf16(entry.name.code_units()) {
-        let ch = ch.map_err(|_| Status::Unsupported)?;
+        // Linux can store names that Windows and this interface cannot use. Show
+        // a replacement mark, so that one such name does not hide its folder.
+        let ch = match ch {
+            Ok(ch) if ch != '/' && ch != '\\' && !ch.is_ascii_control() => ch,
+            _ => char::REPLACEMENT_CHARACTER,
+        };
         let end = used + ch.len_utf8();
         if end > buffer.len() {
             return Err(Status::Unsupported);

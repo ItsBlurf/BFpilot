@@ -11,3 +11,6 @@ BFpilot's adapter in `src/ntfs_slate` has a separate reader and writer. Disk ima
 To include NTFS support in a BFpilot build, install the Rust `x86_64-unknown-freebsd` target and pass `BFPILOT_NTFS_IMAGE=1` to Make. Cargo runs offline with the vendored core and lockfile.
 
 Set `BFPILOT_NTFS_IMAGE_PATH` to the absolute path of a regular NTFS image in the BFpilot process environment. Use `BFPILOT_NTFS_IMAGE_SECTOR` to override the default 512-byte sector size. `BFPILOT_NTFS_IMAGE_PARTITION` selects a partition. Use `0` for a bare volume, a 1-based slot for GPT, or MBR primary slots `1`–`4` and logical partitions `5` onward in chain order. Enter `/@ntfs-image` in the file manager path field and open **NTFS image**. You can browse directories, inspect file details, and download one file at a time. Direct file reads also accept HTTP ranges. Restart BFpilot to attach a replaced image. This experimental build exposes the configured image to clients of the BFpilot file server.
+
+BFpilot change, 26 December 2026: the writer refuses a damaged size of the MFT
+bitmap instead of overflowing (`src/engine/resident_writer.rs`).

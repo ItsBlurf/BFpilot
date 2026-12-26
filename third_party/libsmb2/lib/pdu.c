@@ -1023,6 +1023,14 @@ void smb2_timeout_pdus(struct smb2_context *smb2)
                 pdu = next;
         }
 
+        /* A reply that stopped halfway has already left the queue. Ending the
+         * later parts of its compound request first would free the record that
+         * the unfinished part still uses. smb2_destroy_context ends all of them
+         * in order, and the synchronous calls give up on the silent server. */
+        if (smb2->pdu && !smb2_is_server(smb2)) {
+                return;
+        }
+
         pdu = smb2->waitqueue;
         while (pdu) {
                 next = pdu->next;

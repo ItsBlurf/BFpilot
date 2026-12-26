@@ -71,6 +71,7 @@ struct bfpilot_io_dir {
   DIR *local;
   struct smb2dir *remote;
   unsigned count;
+  int partial;
 #ifdef BFPILOT_ENABLE_NTFS_IMAGE
   uint64_t ntfs_id;
 #endif
@@ -1125,6 +1126,7 @@ int bfpilot_io_opendir(bfpilot_io_t *endpoint, const char *path,
     if (network_endpoint(endpoint)) {
       const char *relative = network_relative(endpoint, path);
       rc = relative ? bfpilot_net_list(endpoint->network, relative, network_row, dir) : -EXDEV;
+      dir->partial = bfpilot_net_list_partial(endpoint->network);
     }
 #endif
     if (rc) {
@@ -1171,6 +1173,9 @@ int bfpilot_io_opendir(bfpilot_io_t *endpoint, const char *path,
   }
   *out = dir;
   return 0;
+}
+int bfpilot_io_dir_partial(const bfpilot_io_dir_t *dir) {
+  return dir && dir->partial;
 }
 int bfpilot_io_readdir(bfpilot_io_dir_t *dir, char *name, size_t capacity,
                        struct stat *st) {

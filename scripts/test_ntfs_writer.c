@@ -288,10 +288,50 @@ static void test_file_ops(const char *path) {
     bfpilot_ntfs_image_close(reader);
 }
 
+/* A damaged size of the $MFT bitmap must be refused. It used to overflow and
+ * end the whole program. */
+struct memory {
+    unsigned char *bytes;
+    uint64_t length;
+};
+
+static int memory_read(void *ctx, uint64_t at, void *data, size_t size) {
+    const struct memory *m = ctx;
+    if (at > m->length || size > m->length - at) return -1;
+    memcpy(data, m->bytes + at, size);
+    return 0;
+}
+
+static void test_damaged_bitmap(const char *path, void *work) {
+    int fd = open(path, O_RDONLY);
+    struct stat st;
+    assert(fd >= 0 && !fstat(fd, &st));
+    struct memory m = {malloc((size_t)st.st_size), (uint64_t)st.st_size};
+    assert(m.bytes && pread(fd, m.bytes, (size_t)st.st_size, 0) == st.st_size && !close(fd));
+    struct bfntfs_source source = {&m, memory_read, m.length};
+    uint64_t cluster = (uint64_t)(m.bytes[11] | m.bytes[12] << 8) * m.bytes[13], lcn = 0;
+    memcpy(&lcn, m.bytes + 48, sizeof(lcn));
+    unsigned char *record = m.bytes + lcn * cluster;
+    assert(!memcmp(record, "FILE", 4));
+    unsigned char *attr = record + (record[20] | record[21] << 8);
+    while (attr[0] != 0xb0) {
+        assert(attr[0] != 0xff);
+        attr += attr[4] | attr[5] << 8;
+    }
+    assert(attr[8] == 1);
+    attr[0x30 + 7] = 0x20; /* data size of 2^61 bytes */
+    attr[0x28 + 7] = 0x20;
+    uint32_t stage = 0;
+    int rc = bfntfs_check_write(&source, work, BFNTFS_WRITE_WORKSPACE_BYTES, &stage);
+    assert(rc != BFNTFS_OK);
+    free(m.bytes);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 8);
     void *work = malloc(BFNTFS_WRITE_WORKSPACE_BYTES);
     assert(work);
+    test_damaged_bitmap(argv[5], work);
     run(argv[1], 1, 0, work);
     run(argv[2], 0, 0, work);
     run(argv[3], 0, 0, work);

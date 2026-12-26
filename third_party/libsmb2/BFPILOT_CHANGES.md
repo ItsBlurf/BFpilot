@@ -31,6 +31,12 @@ non-replacing `rename` behavior is preserved.
   reads as -EPERM, "Operation not permitted".
 - A synchronous close or opendir that gives up leaves its wait record to the late
   reply. It freed the record while the request could still use it.
+- A flush keeps its callback in its own record. It used the file handle, which
+  the close after a lost connection frees first, and then called through it.
+- A request that ends without a reply has no reply structure. `smb2_fstat` read
+  one before it looked at the status.
+- While one part of a compound reply is still being received, the later parts do
+  not time out. Their last callback freed the record that the first still uses.
 
 These flags express the client's request. A server can resolve native POSIX
 symlinks without exposing a Windows reparse point. Native Samba 4.19.5 controls

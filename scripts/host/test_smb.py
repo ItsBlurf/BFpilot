@@ -10,9 +10,11 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -81,6 +83,38 @@ def samba():
                          stderr=subprocess.DEVNULL, start_new_session=True)
     time.sleep(1.5)
     return p
+
+
+def cut_at(command):
+    """A port that forwards to Samba and drops the connection instead of the reply to one command."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def forward(a, b, replies):
+        try:
+            while True:
+                head = a.recv(4, socket.MSG_WAITALL)
+                if len(head) < 4:
+                    break
+                body = a.recv(int.from_bytes(head[1:], "big"), socket.MSG_WAITALL)
+                if replies and body[:4] == b"\xfeSMB" and int.from_bytes(body[12:14], "little") == command:
+                    break
+                b.sendall(head + body)
+        except OSError:
+            pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def serve():
+        while True:
+            client = server.accept()[0]
+            samba_side = socket.create_connection(("127.0.0.1", PORT))
+            threading.Thread(target=forward, args=(client, samba_side, False), daemon=True).start()
+            threading.Thread(target=forward, args=(samba_side, client, True), daemon=True).start()
+    threading.Thread(target=serve, daemon=True).start()
+    return server.getsockname()[1]
 
 
 def kill(p):
@@ -297,6 +331,21 @@ try:
             smbd = samba()
         left = [f for _, _, fs in os.walk(os.path.join(fix, "data/lost")) for f in fs]
         check(not left, f"no partial file under the final name {left}")
+    # The server disappears while one request waits for its answer.
+    for command, label, upload in ((0x07, "the final flush", True), (0x10, "a file check", False)):
+        s, j = call("/api/fs/smb/save", {"id": "", "label": "cut", "server": f"127.0.0.1:{cut_at(command)}", "user": "guest",
+                                         "domain": "", "password": "", "dialect": "0", "encrypt": "0",
+                                         "allowUnsigned": "1", "replacePassword": "1"})
+        cut_share, saved = f"/smb/{j['id']}/owned", j["id"]
+        open(os.path.join(fix, "data/in/cut.bin"), "wb").write(b"cut")
+        j, t = job(*(("/data/in/cut.bin", cut_share + "/lost") if upload else (cut_share + "/small.bin", "/data/lost")))
+        alive = True
+        try:
+            alive = call("/api/status")[0] == 200
+        except OSError:
+            alive = False
+        check(alive and j.get("error"), f"server lost during {label}: {j.get('error')} BFpilot {'answers' if alive else 'ended'}")
+        call("/api/fs/smb/remove", {"id": saved})
     # The server stops answering but the connection stays open.
     frozen = []
 

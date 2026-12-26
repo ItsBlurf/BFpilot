@@ -1374,20 +1374,26 @@ smb2_close_async(struct smb2_context *smb2, struct smb2fh *fh,
         return 0;
 }
 
+/* Not kept in the file handle: after a lost connection a flush can still be
+ * unanswered when the handle is closed, reused for that request and freed. */
+struct flush_data {
+        smb2_command_cb cb;
+        void *cb_data;
+};
+
 static void
 fsync_cb(struct smb2_context *smb2, int status,
          void *command_data, void *private_data)
 {
-        struct smb2fh *fh = private_data;
+        struct flush_data *fd = private_data;
 
         if (status != SMB2_STATUS_SUCCESS) {
                 smb2_set_nterror(smb2, status, "Flush failed with (0x%08x) %s",
                                status, nterror_to_str(status));
-                fh->cb(smb2, -nterror_to_errno(status), NULL, fh->cb_data);
-                return;
         }
-
-        fh->cb(smb2, 0, NULL, fh->cb_data);
+        fd->cb(smb2, status != SMB2_STATUS_SUCCESS ?
+               -nterror_to_errno(status) : 0, NULL, fd->cb_data);
+        free(fd);
 }
 
 int
@@ -1395,6 +1401,7 @@ smb2_fsync_async(struct smb2_context *smb2, struct smb2fh *fh,
                  smb2_command_cb cb, void *cb_data)
 {
         struct smb2_flush_request req;
+        struct flush_data *fd;
         struct smb2_pdu *pdu;
 
         if (smb2 == NULL) {
@@ -1405,14 +1412,20 @@ smb2_fsync_async(struct smb2_context *smb2, struct smb2fh *fh,
             return -EINVAL;
         }
 
-        fh->cb = cb;
-        fh->cb_data = cb_data;
+        fd = malloc(sizeof(*fd));
+        if (fd == NULL) {
+                smb2_set_error(smb2, "Failed to allocate flush data");
+                return -ENOMEM;
+        }
+        fd->cb = cb;
+        fd->cb_data = cb_data;
 
         memset(&req, 0, sizeof(struct smb2_flush_request));
         memcpy(req.file_id, fh->file_id, SMB2_FD_SIZE);
 
-        pdu = smb2_cmd_flush_async(smb2, &req, fsync_cb, fh);
+        pdu = smb2_cmd_flush_async(smb2, &req, fsync_cb, fd);
         if (pdu == NULL) {
+                free(fd);
                 smb2_set_error(smb2, "Failed to create flush command");
                 return -ENOMEM;
         }
@@ -1889,7 +1902,7 @@ fstat_cb_1(struct smb2_context *smb2, int status,
 {
         struct stat_cb_data *stat_data = private_data;
         struct smb2_query_info_reply *rep = command_data;
-        struct smb2_file_all_info *fs = rep->output_buffer;
+        struct smb2_file_all_info *fs;
         struct smb2_stat_64 *st = stat_data->st;
 
         if (status != SMB2_STATUS_SUCCESS) {
@@ -1898,6 +1911,8 @@ fstat_cb_1(struct smb2_context *smb2, int status,
                 free(stat_data);
                 return;
         }
+        /* A timed out or cancelled request has no reply structure at all */
+        fs = rep->output_buffer;
         /* A server can claim success and still send no output buffer */
         if (fs == NULL) {
                 smb2_set_error(smb2, "Query info reply has no data");

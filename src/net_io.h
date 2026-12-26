@@ -36,6 +36,10 @@ typedef void (*bfpilot_net_sink_t)(void *, const void *, size_t);
 int bfpilot_net_ftp_readback(bfpilot_net_t *, const char *, off_t,
                              bfpilot_net_sink_t, int (*cancelled)(void), void *);
 int bfpilot_net_list(bfpilot_net_t *, const char *, bfpilot_net_entry_t, void *);
+/* True when the server named an item in the latest list without its details,
+   or said that the list was cut. Such a folder can be shown, but it must not
+   be copied as complete or removed after a move. */
+int bfpilot_net_list_partial(const bfpilot_net_t *);
 int bfpilot_net_stat(bfpilot_net_t *, const char *, struct stat *);
 int bfpilot_net_source_stat(bfpilot_net_t *, const char *, struct stat *,
                              uint64_t *, char [BFPILOT_NET_ETAG_MAX]);
