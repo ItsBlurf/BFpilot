@@ -85,6 +85,8 @@ void bfps_http_serve(int fd) {
   if (strcmp(version, "HTTP/1.1") && strcmp(version, "HTTP/1.0")) { error_reply(fd, 400, "Bad Request", 0); return; }
   int head = !strcmp(request, "HEAD");
   if (!head && strcmp(request, "GET")) { error_reply(fd, 405, "Method Not Allowed", 0); return; }
+  /* The PS5 installer adds its own query, such as ?product=0287&serverIpAddr=127.0.0.1&r=000000. */
+  space[strcspn(space, "?")] = 0;
   if (strlen(space) != 8 + 32 + 4 || strncmp(space, "/source/", 8) || strcmp(space + 40, ".pkg") || !bfps_token_valid(space + 8, 32)) { error_reply(fd, 404, "Not Found", 0); return; }
   char token[33]; memcpy(token, space + 8, 32); token[32] = 0;
   char *range = NULL;
