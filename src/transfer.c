@@ -324,6 +324,8 @@ path_starts_with_root(const char *path, const char *root) {
 }
 
 
+static const char archive_outside[] =
+  "Archives can be extracted in /data and on USB or extended drives. Copy the archive there first.";
 static int
 archive_path_allowed(const char *path) {
   if(!path_is_safe(path) || path_has_dotdot_segment(path)) return 0;
@@ -6300,7 +6302,8 @@ transfer_archive_prepare_request(const http_request_t *req,
      !password_text_ok || !threads_text_ok || !nice_text_ok ||
      !cleanup_text_ok) {
     char err[256];
-    snprintf(err, sizeof(err),
+    if(ok && (!src_allowed || !dst_allowed)) snprintf(err, sizeof(err), "%s", archive_outside);
+    else snprintf(err, sizeof(err),
              "bad archive request fields ok=%d src_allowed=%d "
              "dst_allowed=%d src_text=%d dst_text=%d password_text=%d "
              "threads_text=%d nice_text=%d cleanup_text=%d",
@@ -6493,7 +6496,7 @@ transfer_archive_batch_request(const http_request_t *req, const char *initial,
       (void)bfpilot_path_decode_byte_tokens(value);
       if(strlen(value) >= BFAB_PATH_SIZE || !archive_path_allowed(value) ||
          !config_value_safe(value, 0)) {
-        error = !archive_remote_path(value) ? "archive batch paths must be within local allowed roots" :
+        error = !archive_remote_path(value) ? archive_outside :
                 source ? "copy archives to local storage before extracting" :
                          "extract to local storage, then copy the completed folder";
         goto fail;
