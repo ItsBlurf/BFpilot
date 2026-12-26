@@ -432,6 +432,8 @@ pkg_worker(void *argument) {
     message = BFPILOT_PKG_INSTALLER_BUSY;
   } else if(!totals.rejected) {
     message = "AppInst accepted the queue; monitor PS5 notifications";
+  } else if(!totals.accepted && result == -EBUSY) {
+    message = "An earlier BFpilot is still serving a package from the network. Let that installation finish or restart the PS5, then try again.";
   } else {
     message = "Package submissions failed; see Logs for details";
   }

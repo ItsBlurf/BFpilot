@@ -34,7 +34,7 @@ Nobody has confirmed it on these versions yet. If you try it, please
   interrupted copy are cleaned up after a restart.
 - Saved connections, the list of drives and NTFS writing keep working after a
   recursive `777` on the data folder.
-- A damaged NTFS drive can no longer end BFpilot.
+- Fixed a case where a damaged NTFS drive ended BFpilot.
 - Moving a folder onto itself through `/data` and `/user/data` is refused.
 
 ### Files
@@ -62,6 +62,7 @@ Nobody has confirmed it on these versions yet. If you try it, please
 
 - **Install straight from SMB, FTP and WebDAV.** PS5 packages on a network share were
   always rejected before. The same fix covers packages on NTFS drives.
+  If a network install fails right after updating, restart the PS5 once.
 - A damaged install queue no longer blocks every later installation. BFpilot
   sets the old one aside and starts a new one. If an installation was running,
   check the PS5 notifications before installing the same package again.
@@ -96,7 +97,7 @@ console and from the network, a queue of five packages, payloads, settings and
 fullscreen on the TV. A 25-minute run of random
 file operations, checked as it went, lost nothing and used no extra memory.
 
-On a PC, more than 280,000 random file operations with sudden kills, full drives and
+On a PC, more than 240,000 random file operations with sudden kills, full drives and
 simulated disk errors ran without losing a file.
 
 Not tested on a console yet: firmware 14.23, 14.40 and 14.42. If you use one of them,

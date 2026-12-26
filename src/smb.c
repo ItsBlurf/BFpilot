@@ -204,7 +204,7 @@ static int connect_record(const char *id,const char *share,bfpilot_smb_session_t
  pthread_mutex_lock(&context_lock);smb2_destroy_context(s);context_count--;pthread_mutex_unlock(&context_lock);
  session->smb=NULL;
  /* A server that does not answer is no reason to try another login. */
- if(rc==-ETIMEDOUT||rc==-EHOSTUNREACH)break;
+ if(rc==-ETIMEDOUT)break;
  }
  scrub(&record,sizeof(record));free(session);return rc;
 }

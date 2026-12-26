@@ -354,6 +354,8 @@ struct listing {
 
 static int emit_entry(const struct listing *list, const char *name,
                       int dir, uint64_t size, time_t modified) {
+  if (!strcmp(name, ".") || !strcmp(name, ".."))
+    return 0;
   /* One name that cannot be used must not hide the rest of the folder. */
   if (!valid_name(name)) {
     list->net->list_partial = 1;
@@ -664,16 +666,19 @@ static int dav_entry(const struct listing *list, const char *requested,
         if (list->direct_quota)
           *list->direct_quota = properties->quota;
       }
-    } else if (!direct && !strncmp(path, requested, size) &&
-               ((size == 1 && requested[0] == '/') || path[size] == '/')) {
-      const char *name = path + size + (size != 1);
-      if (*name && !strchr(name, '/')) {
-        if (!properties->directory && !properties->has_size)
-          rc = -ENOTSUP;
-        else
-          rc = emit_entry(list, name, properties->directory, properties->size,
-                          properties->modified);
-      }
+    } else if (!direct && strcmp(requested, path)) {
+      /* Everything besides the folder itself has to be an item in it. A name
+       * with a slash or an address elsewhere could stand for a file that
+       * would be missing from a copy and then be deleted with the folder. */
+      const char *name = !strncmp(path, requested, size) &&
+                         (size == 1 || path[size] == '/') ? path + size + (size != 1) : "";
+      if (!*name || strchr(name, '/'))
+        list->net->list_partial = 1;
+      else if (!properties->directory && !properties->has_size)
+        rc = -ENOTSUP;
+      else
+        rc = emit_entry(list, name, properties->directory, properties->size,
+                        properties->modified);
     }
   }
   curl_free(path);

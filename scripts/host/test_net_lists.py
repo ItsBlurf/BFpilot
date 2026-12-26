@@ -81,7 +81,11 @@ class Dav(http.server.BaseHTTPRequestHandler):
     def entry(self, url, path):
         st, folder = os.stat(path), os.path.isdir(path)
         hidden = os.path.basename(path) == "hidden.bin"
-        href = escape(url) if lie == "unescaped" else urllib.parse.quote(url)
+        href = escape(url) if lie in ("unescaped", "percent") else urllib.parse.quote(url)
+        if hidden and lie == "slash in a name":
+            href = href.replace("hidden", "hid%2Fden")
+        if lie == "other address":
+            href = href.replace("/games", "/Games")
         if hidden and lie == "status":
             return f"<D:response><D:href>{href}</D:href><D:status>HTTP/1.1 403 Forbidden</D:status></D:response>"
         code = "403 Forbidden" if hidden and lie == "forbidden" else "200 OK"
@@ -145,11 +149,13 @@ class Dav(http.server.BaseHTTPRequestHandler):
         self.reply(204)
 
 
-def fresh():
+def fresh(percent=False):
     shutil.rmtree(share, ignore_errors=True)
     os.makedirs(os.path.join(share, "games/sub"))
     for name in ("a.bin", "hidden.bin", "part #1.bin", "z.bin", "sub/c.bin"):
         open(os.path.join(share, "games", name), "wb").write(name.encode() * 500)
+    if percent:  # sent as it is, "%2F" reads as a slash
+        open(os.path.join(share, "games", "AC%2FDC.mp3"), "wb").write(b"music")
 
 
 def names(where):
@@ -170,13 +176,14 @@ try:
         except OSError:
             time.sleep(0.2)
     remote = call("/api/fs/net/save", {"protocol": "webdav", "server": "127.0.0.1:8088", "base": "/", "label": "t"})[1]["path"]
-    for lie in ("", "forbidden", "status", "truncated", "unescaped"):
+    for lie in ("", "forbidden", "status", "truncated", "unescaped", "slash in a name", "other address", "percent"):
         for verb in ("copy", "move"):
-            fresh()
-            out = f"/data/{lie or 'honest'}-{verb}"
+            fresh(lie == "percent")
+            out = f"/data/{(lie or 'honest').replace(' ', '-')}-{verb}"
             os.makedirs(fix + out)
             error = job(verb, remote + "/games", out)
             here, there = names(fix + out), names(share)
+            everything = names(share) if verb == "copy" else everything
             if lie:
                 check(error and there == everything, f"{verb} from a {lie} list is refused, all originals stay: {error!r}")
             else:
