@@ -104,6 +104,8 @@ static int directory_open(int create) {
     return -errno;
   struct stat st;
   int rc = fstat(directory, &st) ? -errno : 0;
+  if (!rc && st.st_uid != geteuid() && st.st_uid != 0)
+    rc = -EACCES;
   /* A recursive permission change on /data opens this folder too. Close it
      again, as the SMB list beside it does. Refusing would hide every
      saved connection until the mode is corrected by hand. */
@@ -158,6 +160,7 @@ static int record_read(int directory, const char *id, bfpilot_net_record_t *out)
   struct stat st;
   int rc = fstat(fd, &st) ? -errno : 0;
   if (!rc && (!S_ISREG(st.st_mode) || st.st_nlink != 1 ||
+              (st.st_uid != geteuid() && st.st_uid != 0) ||
               st.st_size != sizeof(disk)))
     rc = -EINVAL;
   if (!rc && (st.st_mode & 077u) && fchmod(fd, 0600))
