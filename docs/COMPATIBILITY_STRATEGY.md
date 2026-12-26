@@ -68,8 +68,8 @@ before retrying. Queue acceptance is separate from installation completion.
 
 ## Testing
 
-0.5.1 was tested on firmware 11.60. 0.5.2 Beta 1 was tested on a PC only and has not
-run on a PS5 yet, including firmware 14.23, 14.40 and 14.42. The page is also checked on a PC in current Chrome and in
+Tested on firmware 11.60. Firmware 14.23, 14.40 and 14.42 are included but not
+confirmed on a console yet. The page is also checked on a PC in current Chrome and in
 a WebKit version from 2020, close to the browser of older firmwares. System functions
 that some firmwares lack are optional: BFpilot starts without them and leaves out
 what needs them, such as fast file reservation or temperatures.

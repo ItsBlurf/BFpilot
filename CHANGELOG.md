@@ -2,12 +2,25 @@
 
 ## v0.5.2-beta.1
 
-[Release notes](docs/RELEASE_NOTES_v0.5.2-beta.1.md) · Pre-release, tested on a PC only
+[Release notes](docs/RELEASE_NOTES_v0.5.2-beta.1.md) · Pre-release
 
 - Build with PS5 payload SDK commit `dfcd88c`, which adds firmware 14.23,
   14.40 and 14.42 (#34 by eymenhuda, SDK offsets by Echo Stretch).
+- Update the archive engine to 7-Zip 26.06 (CVE-2026-125742) and libsmb2 to 6.3
+  with five later memory fixes.
+- Refuse to write to a USB or extended drive that is not connected, and to
+  delete a whole drive or its mount folder.
 - Keep the original when the destination drive reports an error, is gone or
-  is full at the end of a move to another drive.
+  is full at the end of a move, also from SMB. Flush every moved folder first.
+- Recover after a restart during an extraction, and set aside damaged
+  archive queue records.
+- Ignore a damaged upload record instead of refusing every upload. Remove
+  unfinished copies from before a restart.
+- Refuse to move an item onto itself through `/data` and `/user/data`.
+- Keep running when the PC that sent the payload stops reading its output.
+- Extract renamed `.tar.gz` files, `.Z`, `.taz`, `.tpz` and `.tar.lzma` in one step.
+- Send long download names in other scripts complete. Explain names that
+  differ only in case, folders with too many items and a busy PS5 installer.
 - Keep long silent extractions running and report damaged archives that
   were counted as extracted. Rotate two more logs and remove leftovers of
   unfinished payload downloads (#29 by strongt1me).

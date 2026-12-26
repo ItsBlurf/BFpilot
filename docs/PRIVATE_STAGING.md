@@ -18,6 +18,8 @@ keeps unrelated files and replaces files one at a time. Replacements completed
 before a later error remain in place; the merge cannot undo all earlier changes.
 Cross-filesystem moves finish the copy before removing the source. If the
 destination drive then reports an error, is gone or is full, the source stays.
+Nothing is written to `/mnt/usb` or `/mnt/ext` folders without a connected drive,
+because those are in the console's memory.
 
 Extraction checks permissions and flushes output before placing it at the final
 path. RAR reports output bytes separately from compressed input; its final output

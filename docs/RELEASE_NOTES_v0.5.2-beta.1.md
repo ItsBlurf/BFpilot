@@ -1,12 +1,10 @@
 # BFpilot 0.5.2 Beta 1
 
-**Pre-release · Tested on a PC only, not on a PS5** · [Changes since 0.5.1](https://github.com/ItsBlurf/BFpilot/compare/v0.5.1...v0.5.2-beta.1)
+**Pre-release · Tested on PS5 firmware 11.6** · [Changes since 0.5.1](https://github.com/ItsBlurf/BFpilot/compare/v0.5.1...v0.5.2-beta.1)
 
-This beta adds startup support for newer PS5 firmware and fixes problems with
-moves, archives, packages and network logins.
-
-I don't have access to my PS5 right now, so I haven't run this version on a
-console. If you need something proven, stay on
+This beta adds startup support for newer PS5 firmware, protects your files in
+several rare situations and updates the archive and SMB libraries with their
+latest security fixes. If you prefer a stable release, stay on
 [0.5.1](https://github.com/ItsBlurf/BFpilot/releases/tag/v0.5.1).
 
 Download **`bfpilot.elf`** from **Assets** below. It's the only file you need.
@@ -24,17 +22,34 @@ Nobody has confirmed it on these versions yet. If you try it, please
 
 ## What changed since 0.5.1
 
-### Files and moves
+### Protecting your files
 
-- When you move files to another drive and that drive reports an error, is
-  disconnected or is full at the last step, BFpilot now keeps the original and tells you.
+- **USB drive not connected:** BFpilot refuses to copy, move, upload or extract to it.
+  Before, the files went to the console's memory and were lost at power off.
+- **Moves:** if the destination drive reports an error, is unplugged or is full at the
+  last step, the original stays and BFpilot tells you. This includes moves from SMB.
+- **Deleting a whole drive** from the list is refused. Open the drive to choose what to delete.
+- **Console switched off during an extraction:** file jobs work again after the restart.
+  Before, BFpilot could stay busy until its records were removed by hand.
+- A damaged upload record no longer blocks every upload, and leftovers of an
+  interrupted copy are cleaned up after a restart.
+- Moving a folder onto itself through `/data` and `/user/data` is refused.
+
+### Files
+
 - **Up** always opens the parent folder. **Refresh** reloads the open folder,
   even if you typed another path.
 - Large folders sort much faster.
 - The delete prompt names the items you selected.
+- Long file names in Japanese, Arabic and other scripts download complete.
+- Clearer messages when a name differs only in upper and lower case, or a folder has too many items to move at once.
 
 ### Archives
 
+- Updated from 7-Zip 26.03 to **26.06**, which fixes
+  [CVE-2026-125742](https://www.7-zip.org/history.txt) in CAB files and other problems.
+  RAR files still use rars.
+- A `.tar.gz` or `.tgz` that was renamed after it was made now extracts. So do `.Z` and `.taz`.
 - BFpilot looks inside the file instead of trusting its name. A ZIP saved
   as `.cbr` or a 7z named `.rar` now extracts.
 - Damaged archives that were reported as extracted now show an error.
@@ -48,12 +63,15 @@ Nobody has confirmed it on these versions yet. If you try it, please
   check the PS5 notifications before installing the same package again.
 - Packages keep working after a recursive `777` on `/data` or `/data/BFpilot`.
 - The package helper no longer changes system folder settings that are already right.
+- If the PS5 is still busy with an earlier package, BFpilot now says so and what to do.
 
 ### Network
 
+- Updated libsmb2 to **6.3**, which fixes crashes caused by damaged server replies.
 - Uploading small files to a WebDAV server with a user name and password works.
 - A wrong SMB password now says so instead of blaming the address.
 - Uploads to network drives wait longer for slow connections.
+- BFpilot keeps running when the PC that sent it goes to sleep.
 
 ### Security
 
@@ -64,17 +82,19 @@ Nobody has confirmed it on these versions yet. If you try it, please
 
 ## Tested and not tested
 
-The full set of PC tests passed: the server, archives, moves with simulated drive
-errors, network logins and the page in a real browser.
+On my PS5 with firmware 11.6 I tested uploads, resume, copies, moves, permissions,
+24 archive types, damaged archives, SMB, FTP and WebDAV, payloads, settings and
+fullscreen on the TV. The full set of PC tests passed too, including simulated drive
+errors and thousands of damaged archives.
 
-Not tested: this version on any PS5. **strongt1me** uses similar versions of these fixes
-in their own build on firmware 13. Please check these first and report what you see:
+Not tested on a console yet:
 
-- BFpilot starts and its Media tile opens
-- installing a PKG, then restarting the console normally
-- extracting an archive and moving a folder to a USB drive
+- firmware 14.23, 14.40 and 14.42
+- installing a PKG with this version
+- moving files to a real USB drive, and unplugging one during a job
+- switching the console off during an extraction
 
-Keep backups of important files.
+If you try one of these, please report what you see. Keep backups of important files.
 
 ## Thanks
 
