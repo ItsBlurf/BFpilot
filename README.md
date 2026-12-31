@@ -98,8 +98,8 @@ Reopening starts read-only. See [drive checks and limits](docs/COMPATIBILITY_STR
 ## Make it yours
 
 In **Settings**, choose a text size and language for each browser. English is
-the default. **Deutsch**, **Français**, **Italiano** and **العربية** are also
-available. Arabic uses a right-to-left layout.
+the default. **Deutsch**, **Français**, **Italiano**, **العربية** and **فارسی**
+are also available. Arabic and Persian use a right-to-left layout.
 
 ![Settings with English and Clipboard selected and all four optional features off](docs/images/settings.png)
 
@@ -122,7 +122,7 @@ under **Settings → Features**. Updates keep your saved choices.
 | D-pad | Move through files and controls |
 | R1 | Open the highlighted item or press the focused button |
 | Square | Select or clear the highlighted file |
-| L2 / R2 | Switch between visible sections, with directions mirrored in Arabic |
+| L2 / R2 | Switch between visible sections, with directions mirrored in Arabic and Persian |
 | X | Click in the browser |
 
 ## Compatibility
