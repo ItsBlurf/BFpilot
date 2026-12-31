@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from ui_harness import Path, VIEWPORTS, overflow, run_axe, session
 
 assets = Path(__file__).resolve().parents[2] / 'assets'
-labels = {'en': 'Settings', 'de': 'Einstellungen', 'fr': 'Réglages', 'it': 'Impostazioni', 'ar': 'الإعدادات'}
+labels = {'en': 'Settings', 'de': 'Einstellungen', 'fr': 'Réglages', 'it': 'Impostazioni', 'ar': 'الإعدادات', 'fa': 'تنظیمات'}
 url = 'http://127.0.0.1:18746/'
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 if out:
@@ -48,7 +48,7 @@ def check(viewport):
         page.click('[data-section=settings]')
         page.wait_for_selector('#sx-language')
         assert '/languages.js' not in requests
-        for lang in ('de', 'fr', 'it', 'ar', 'en', 'de'):
+        for lang in ('de', 'fr', 'it', 'ar', 'fa', 'en', 'de'):
             button = '#sx-language [data-key=' + lang + ']'
             page.click(button)
             page.wait_for_selector(button + '[aria-pressed=true]')
@@ -59,7 +59,7 @@ def check(viewport):
             assert page.evaluate('''[...document.querySelectorAll(".sx-opt.choice > .sx-main")]
                 .every(el => el.clientWidth > 100)''')
             assert not overflow(page), (name, lang, overflow(page))
-            assert page.evaluate("getComputedStyle(document.body).direction") == ("rtl" if lang == "ar" else "ltr")
+            assert page.evaluate("getComputedStyle(document.body).direction") == ("rtl" if lang in ("ar", "fa") else "ltr")
             # Package cancellation, live progress and filenames in each locale.
             labels_now = page.evaluate("""() => {
                 const t = BF.formatText;

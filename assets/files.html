@@ -582,6 +582,7 @@
     [dir="rtl"] .place-meta, [dir="rtl"] .name, [dir="rtl"] .sx-facts dd { text-align: right; }
     [dir="rtl"] #search-query, [dir="rtl"] #folder-filter { font-family: inherit; }
     [dir="rtl"] .rail-title { letter-spacing: normal; }
+    [dir="rtl"] #pkg-overlay span[style*="letter-spacing"] { letter-spacing: normal !important; }
     [dir="rtl"] .rail-toggle svg { transform: rotate(180deg); }
     [dir="rtl"].places-closed .rail-toggle svg { transform: none; }
 
@@ -1888,7 +1889,7 @@
     // Capture only labels present in the template. Never translate user data,
     // filenames, editor text, shortcuts or the contents of a newly drawn row.
     const LANG_KEY = 'bfpilot:lang:v1';
-    const languages = [['en', 'English'], ['de', 'Deutsch'], ['fr', 'Français'], ['it', 'Italiano'], ['ar', 'العربية']];
+    const languages = [['en', 'English'], ['de', 'Deutsch'], ['fr', 'Français'], ['it', 'Italiano'], ['ar', 'العربية'], ['fa', 'فارسی']];
     const templateLabels = [];
     let language = 'en', languageScript = null, languageRequest = 0;
     function captureLabels() {
@@ -1927,7 +1928,7 @@
       if (request !== languageRequest) return;
       language = key;
       document.documentElement.lang = key;
-      document.documentElement.dir = key === 'ar' ? 'rtl' : 'ltr';
+      document.documentElement.dir = key === 'ar' || key === 'fa' ? 'rtl' : 'ltr';
       for (const [node, attr, label, source] of templateLabels) {
         if (!node.parentNode) continue;
         const translated = formatText(label);
@@ -2961,9 +2962,9 @@
       return Array.from(grouped.values());
     }
 
-    /* Dates follow the chosen language; Arabic keeps the English form. */
+    /* Dates follow the chosen language; Arabic and Persian keep the English form. */
     function dateLocale() {
-      return language === 'ar' ? 'en' : language;
+      return language === 'ar' || language === 'fa' ? 'en' : language;
     }
 
     function formatDate(seconds) {

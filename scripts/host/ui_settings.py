@@ -81,10 +81,10 @@ for view in VIEWPORTS[:3]:
     # Language choices must be reachable without changing the language.
     page.focus('#sx-language [data-key=en]')
     languages = [page.evaluate(ident)]
-    for _ in range(4):
+    for _ in range(5):
         page.keyboard.press("ArrowRight")
         languages.append(page.evaluate(ident))
-    check(languages == ["English", "Deutsch", "Français", "Italiano", "العربية"], name + " D-pad visits all languages", languages)
+    check(languages == ["English", "Deutsch", "Français", "Italiano", "العربية", "فارسی"], name + " D-pad visits all languages", languages)
     # The fan: step, apply, also at start, restore.
     page.fill("#sx-fan-target", "80")
     page.click('[aria-label="Lower"]')

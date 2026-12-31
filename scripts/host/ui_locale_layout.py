@@ -15,7 +15,7 @@ FOLDER = '/mnt/usb0/Backups/' + LABEL + '/الصور العائلية'
 FILE = 'Urlaubsfotos_2026_العائلة.jpg'
 MODIFIED = 1797251400
 OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else None
-LANGUAGES = ('en', 'de', 'fr', 'it', 'ar')
+LANGUAGES = ('en', 'de', 'fr', 'it', 'ar', 'fa')
 SIZES = ('normal', 'large', 'xlarge')
 
 # Distinguish intentional ellipses on user names from clipped controls.
@@ -25,8 +25,8 @@ MEASURE = r"""({lang, size, label, folder, filename, modified}) => {
   const one = selector => document.querySelector(selector);
   const root = document.documentElement;
   if (root.lang !== lang || root.dataset.text !== size ||
-      getComputedStyle(root).direction !== (lang === 'ar' ? 'rtl' : 'ltr')) failures.push('wrong locale or size');
-  const locale = lang === 'ar' ? 'en' : lang;
+      getComputedStyle(root).direction !== (lang === 'ar' || lang === 'fa' ? 'rtl' : 'ltr')) failures.push('wrong locale or size');
+  const locale = lang === 'ar' || lang === 'fa' ? 'en' : lang;
   const date = new Date(modified * 1000);
   if (BF.dateLocale() !== locale || formatDate(modified) !== date.toLocaleString(locale) ||
       one('.file-row:not(.parent) .mtime').textContent !== date.toLocaleDateString(locale)) {
@@ -41,7 +41,7 @@ MEASURE = r"""({lang, size, label, folder, filename, modified}) => {
   }
   // A path can have the correct textContent while displaying as data/.
   // Check the actual glyph order of the leading slash and first letter.
-  if (lang === 'ar') {
+  if (lang === 'ar' || lang === 'fa') {
     for (const selector of ['#target-grid button', '.target-meta', '.detail-row span:last-child', '.place-meta']) {
       const el = [...document.querySelectorAll(selector)].find(n => /^\/[a-z]/.test(n.textContent));
       if (!el) { failures.push(selector + ' missing path'); continue; }
@@ -142,4 +142,4 @@ if __name__ == '__main__':
     if failures:
         print('Failed:', failures)
         sys.exit(1)
-    print('Files sidebar and transfer layout passed at 5 viewports × 3 sizes × 5 languages')
+    print(f'Files sidebar and transfer layout passed at 5 viewports × 3 sizes × {len(LANGUAGES)} languages')
